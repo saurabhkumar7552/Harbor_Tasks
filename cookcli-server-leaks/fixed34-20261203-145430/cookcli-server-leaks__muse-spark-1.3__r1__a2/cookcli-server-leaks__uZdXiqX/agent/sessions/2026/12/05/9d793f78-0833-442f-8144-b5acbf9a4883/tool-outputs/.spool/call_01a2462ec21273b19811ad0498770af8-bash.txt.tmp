@@ -1,0 +1,62 @@
+/workspace/templates/edit.html:249:const basePath = {{ base_path|json|safe }};
+/workspace/templates/edit.html:1018:            rootUri: 'file://' + basePath,
+===
+100:                    .and_then(|img| get_image_path(base_path, url_prefix, img));
+443:        .and_then(|img_path| get_image_path(base_path, url_prefix, img_path));
+665:                                get_image_path(base_path, url_prefix, img_path.to_string())
+993:        .and_then(|img_path| get_image_path(base_path, url_prefix, img_path));
+1214:pub(crate) fn get_image_path(
+1274:    use super::get_image_path;
+1278:        get_image_path(Utf8Path::new(base), prefix, image.to_string())
+===
+/// cloned repository — so it can hold anything a name can: `"` and `'`, which
+/// end an attribute; `#` and `?`, which cut the URL short; `%`, which the
+/// server would decode. Encoded, it is inert wherever it lands, and those
+/// pictures load at all (#548).
+pub(crate) fn get_image_path(
+    base_path: &Utf8Path,
+    prefix: &str,
+    img_path: String,
+) -> Option<String> {
+    tracing::debug!("Recipe image path from entry: {}", img_path);
+    // If it's a URL, use it directly
+    if img_path.starts_with("http://") || img_path.starts_with("https://") {
+        Some(img_path)
+    } else {
+        // For file paths, we need to make them relative to the base path and accessible via /api/static
+        let img_path = camino::Utf8Path::new(&img_path);
+
+        // Try to strip the base_path prefix to get a relative path
+        if let Ok(relative) = img_path.strip_prefix(base_path) {
+            let result = static_url(prefix, relative);
+            tracing::debug!("Image path relative to base: {}", result);
+            Some(result)
+        } else if !img_path.is_absolute() {
+            Some(static_url(prefix, img_path))
+        } else {
+            img_path
+                .file_name()
+                .map(|name| static_url(prefix, Utf8Path::new(name)))
+        }
+    }
+}
+
+/// The picture file shown for step `step` of section `section`, both
+/// one-based, with `steps_before` steps in the sections ahead of it.
+///
+/// Step pictures come in two naming conventions (#374): `Recipe.S.N.ext`
+/// (section S, step N within it — what the iOS app writes) and `Recipe.G.ext`
+/// (step G counted across every section). The section-specific one wins.
+/// `section` counts every section of the parsed recipe, empty ones included.
+pub(crate) fn step_image(
+    entry: &cooklang_find::RecipeEntry,
+    section: usize,
+    step: usize,
+    steps_before: usize,
+) -> Option<&String> {
+    let images = entry.step_images();
+    images
+        .get(section, step)
+        .or_else(|| images.get(0, steps_before + step))
+}
+

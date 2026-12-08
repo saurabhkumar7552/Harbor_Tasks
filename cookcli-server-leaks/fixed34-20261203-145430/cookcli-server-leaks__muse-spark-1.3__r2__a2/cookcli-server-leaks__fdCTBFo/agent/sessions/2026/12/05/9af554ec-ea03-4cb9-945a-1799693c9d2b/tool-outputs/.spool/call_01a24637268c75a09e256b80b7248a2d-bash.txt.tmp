@@ -1,0 +1,111 @@
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("cook server on port {port} never became ready");
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let picture = RgbImage::from_fn(width, height, |x, y| {
+        Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+    });
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(picture)
+        .write_to(&mut out, ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+/// Pixel noise barely compresses, so the PNG is about as large as its raw
+/// pixels: 900 × 900 × 3 is some 2.4 MB.
+fn noisy_png() -> Vec<u8> {
+    let mut state: u32 = 0x2545_f491;
+    let picture = RgbImage::from_fn(900, 900, |_, _| {
+        let mut channel = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
+        };
+        Rgb([channel(), channel(), channel()])
+    });
+    let mut out = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(picture)
+        .write_to(&mut out, ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+async fn put(server: &ServerGuard, recipe: &str, body: Vec<u8>) -> (reqwest::StatusCode, Value) {
+    let resp = reqwest::Client::new()
+        .put(server.url(&format!("/api/recipe_image/{recipe}")))
+        .header("content-type", "application/octet-stream")
+        .body(body)
+        .send()
+        .await
+        .expect("PUT request");
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+async fn get(server: &ServerGuard, recipe: &str) -> (reqwest::StatusCode, Value) {
+    let resp = reqwest::get(server.url(&format!("/api/recipe_image/{recipe}")))
+        .await
+        .expect("GET request");
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+async fn delete(server: &ServerGuard, recipe: &str) -> (reqwest::StatusCode, Value) {
+    let resp = reqwest::Client::new()
+        .delete(server.url(&format!("/api/recipe_image/{recipe}")))
+        .send()
+        .await
+        .expect("DELETE request");
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+fn assert_is_jpeg(file: &Path) {
+    let bytes = std::fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    assert_eq!(
+        image::guess_format(&bytes).unwrap(),
+        ImageFormat::Jpeg,
+        "{} must hold JPEG bytes",
+        file.display()
+    );
+}
+
+#[tokio::test]
+async fn an_upload_is_stored_as_the_recipes_jpeg_and_reported() {
+    let server = start_server().await;
+
+    let (status, body) = put(&server, "Pancakes", png(64, 32)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "file");
+    assert_eq!(body["image"], "/api/static/Pancakes.jpg");
+    assert_is_jpeg(&server.file("Pancakes.jpg"));
+
+    let (status, body) = get(&server, "Pancakes.cook").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["source"], "file");
+    assert_eq!(body["image"], "/api/static/Pancakes.jpg");
+}
+
+/// A JPEG that needs no resizing is still rebuilt from its pixels, so what
+/// rode along after the image never reaches the recipe folder.
+#[tokio::test]
+async fn a_jpeg_is_stored_re_encoded_not_as_sent() {
+    const SMUGGLED: &[u8] = b"<script>alert(1)</script>";
+    let server = start_server().await;
+
+    let mut sent = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([200, 120, 40])))
+        .write_to(&mut sent, ImageFormat::Jpeg)
+        .unwrap();
+    let mut sent = sent.into_inner();
+    sent.extend_from_slice(SMUGGLED);
+
+    let (status, body) = put(&server, "Pancakes", sent.clone()).await;
+    assert_eq!(status, 200, "{body}");
+
+    let stored = std::fs::read(server.file("Pancakes.jpg")).unwrap();

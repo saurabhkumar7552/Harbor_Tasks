@@ -1,0 +1,212 @@
+        CheckEntry::Unchecked(name) => writeln!(w, "- {name}"),
+    }
+}
+
+/// Compact a checked log against the set of ingredient names currently in
+/// the shopping list: keep only `+ name` entries for ingredients that are
+/// still present.
+///
+/// `current_ingredients` must be the actual ingredient names as they would
+/// be rendered to the user — after aggregating referenced recipes, applying
+/// any pantry/aisle filtering, etc. A raw on-disk `ShoppingList` usually
+/// contains only recipe *references* (not `Ingredient` items), so callers
+/// that persist lists that way must expand them first. Passing an iterator
+/// rather than a `ShoppingList` makes this contract explicit.
+///
+/// Matching is case-insensitive; returned `+ name` entries preserve the
+/// lowercased form stored in `checked_set`.
+pub fn compact_checked<'a, I>(entries: &[CheckEntry], current_ingredients: I) -> Vec<CheckEntry>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let current = checked_set(entries);
+    let list_ingredients: std::collections::HashSet<String> = current_ingredients
+        .into_iter()
+        .map(|n| n.to_lowercase())
+        .collect();
+
+    let mut compacted: Vec<CheckEntry> = current
+        .into_iter()
+        .filter(|name| list_ingredients.contains(name))
+        .map(CheckEntry::Checked)
+        .collect();
+    compacted.sort_by(|a, b| {
+        // Only `Checked` entries are ever pushed above, but match both arms
+        // so this stays correct if the collection logic ever changes.
+        let name_of = |e: &CheckEntry| match e {
+            CheckEntry::Checked(n) | CheckEntry::Unchecked(n) => n.clone(),
+        };
+        name_of(a).cmp(&name_of(b))
+    });
+    compacted
+}
+
+/// Collect all ingredient names from a shopping list (recursively).
+///
+/// This only finds `Ingredient` items. Lists that only store recipe
+/// *references* will produce an empty result — in that case, caller must
+/// expand the references via their own recipe parser before feeding names
+/// into [`compact_checked`].
+pub fn collect_ingredient_names(list: &ShoppingList) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_ingredient_names_from_items(&list.items, &mut names);
+    names
+}
+
+fn collect_ingredient_names_from_items(items: &[ShoppingListItem], names: &mut Vec<String>) {
+    for item in items {
+        match item {
+            ShoppingListItem::Ingredient(i) => names.push(i.name.clone()),
+            ShoppingListItem::Recipe(r) => {
+                collect_ingredient_names_from_items(&r.children, names);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_input() {
+        let list = parse("").unwrap();
+        assert!(list.items.is_empty());
+    }
+
+    #[test]
+    fn single_recipe() {
+        let list = parse("./Breakfast/Easy Pancakes{2}").unwrap();
+        assert_eq!(list.items.len(), 1);
+        match &list.items[0] {
+            ShoppingListItem::Recipe(r) => {
+                assert_eq!(r.path, "Breakfast/Easy Pancakes");
+                assert_eq!(r.multiplier, Some(2.0));
+                assert!(r.children.is_empty());
+            }
+            _ => panic!("expected recipe"),
+        }
+    }
+
+    #[test]
+===
+//! Recipe tree building for directory hierarchies.
+//!
+//! This module provides functionality to build hierarchical tree structures
+//! that represent the organization of recipe files within a directory tree.
+
+use crate::model::{RecipeEntry, RecipeEntryError};
+use crate::walk::glob_visible;
+use camino::{Utf8Path, Utf8PathBuf};
+use thiserror::Error;
+
+mod listing;
+mod model;
+pub use listing::{count_recipes, list_dir, DirEntry, DirListing};
+pub use model::RecipeTree;
+
+/// Errors that can occur when building a recipe tree.
+#[derive(Error, Debug)]
+pub enum TreeError {
+    #[error("Directory does not exist: {0}")]
+    DirectoryNotFound(String),
+
+    #[error("Path is not a directory: {0}")]
+    NotADirectory(String),
+
+    #[error("Failed to read directory: {0}")]
+    GlobError(#[from] glob::GlobError),
+
+    #[error("Failed to read directory: {0}")]
+    IoError(#[from] std::io::Error),
+
+    #[error("Failed to create glob pattern: {0}")]
+    PatternError(#[from] glob::PatternError),
+
+    #[error("Failed to process recipe: {0}")]
+    RecipeEntryError(#[from] RecipeEntryError),
+
+    #[error("Failed to strip prefix from path: {0}")]
+    StripPrefixError(String),
+}
+
+/// Builds a hierarchical tree structure of all recipes in a directory.
+///
+/// This function recursively scans the specified directory and all its
+/// subdirectories for .cook and .menu files, organizing them into a tree
+/// structure that mirrors the filesystem hierarchy.
+///
+/// # Arguments
+///
+/// * `base_dir` - The root directory to build the tree from
+///
+/// # Returns
+///
+/// Returns a `RecipeTree` representing the directory structure with all
+/// recipes loaded, or a `TreeError` if the operation fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use cooklang_find::build_tree;
+/// use camino::Utf8Path;
+///
+/// // Build a tree of all recipes in a directory
+/// let tree = build_tree(Utf8Path::new("./recipes"))?;
+///
+/// // Access recipes in the tree
+/// for (name, node) in &tree.children {
+///     if let Some(recipe) = &node.recipe {
+///         println!("Found recipe: {}", name);
+///     }
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// This opens every recipe in the subtree. To show one folder at a time,
+/// use [`list_dir`] instead.
+pub fn build_tree<P: AsRef<Utf8Path>>(base_dir: P) -> Result<RecipeTree, TreeError> {
+    let base_dir = base_dir.as_ref();
+
+    // Check if directory exists
+    if !base_dir.exists() {
+        return Err(TreeError::DirectoryNotFound(base_dir.to_string()));
+    }
+    if !base_dir.is_dir() {
+        return Err(TreeError::NotADirectory(base_dir.to_string()));
+    }
+
+    let base_name = base_dir
+        .file_name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| String::from("./"));
+
+    let mut root = RecipeTree::new(base_name, base_dir.to_path_buf());
+
+    // First, find all .cook and .menu files in this directory and subdirectories
+    let patterns = vec![
+        base_dir.join("**/*.cook").to_string(),
+        base_dir.join("**/*.menu").to_string(),
+    ];
+
+    for pattern in patterns {
+        for entry in glob_visible(&pattern)? {
+            let path = entry?;
+            let path = Utf8PathBuf::from_path_buf(path).map_err(|_| {
+                TreeError::StripPrefixError("Path contains invalid UTF-8".to_string())
+            })?;
+            let recipe = match RecipeEntry::from_path(path.clone()) {
+                Ok(r) => r,
+                Err(_) => continue, // Skip files whose content isn't available (e.g. iCloud)
+            };
+
+            // Calculate the relative path from the base directory
+            let rel_path = path
+                .strip_prefix(base_dir)
+                .map_err(|_| TreeError::StripPrefixError(path.to_string()))?;
+
+            // Build the tree structure
+            let mut current = &mut root;
+            let components: Vec<_> = rel_path
+                .parent()
+                .map(|p| p.components().collect())

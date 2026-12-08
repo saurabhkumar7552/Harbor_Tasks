@@ -1,0 +1,81 @@
+/// user can read, and one able to drop it could steer the fallback.
+///
+/// The editor already names the base path, so it loses nothing. On Windows
+/// its `'file://' + basePath` never parsed (the canonical `\\?\` prefix turns
+/// into a query string), and it got the fallback instead.
+struct Workspace {
+    uri: String,
+    path: String,
+    name: String,
+}
+
+impl Workspace {
+    fn new(base_path: &Utf8Path) -> Option<Self> {
+        let uri = url::Url::from_file_path(base_path).ok()?;
+        Some(Self {
+            uri: uri.to_string(),
+            path: base_path.to_string(),
+            name: base_path.file_name().unwrap_or_default().to_string(),
+        })
+    }
+
+    /// The message to forward in place of `text`, or `None` to drop it.
+    ///
+    /// Every forwarded message is re-serialized from what was parsed here, so
+    /// the language server reads exactly what this function inspected. A
+    /// duplicate `"method"` key, say, cannot mean one thing here and another
+    /// there. JSON-RPC batches and anything else that is not a single object
+    /// are dropped: the editor never sends them, and they would be one more
+    /// shape to inspect.
+    fn pin(&self, text: &str) -> Option<String> {
+        let mut message: Value = serde_json::from_str(text).ok()?;
+        let object = message.as_object_mut()?;
+        match object.get("method").and_then(Value::as_str) {
+            Some("initialize") => {
+                // Positional (array) params cannot be rewritten by name, so
+                // those are dropped along with a missing `params`.
+                let params = object.get_mut("params")?.as_object_mut()?;
+                params.insert("rootUri".into(), json!(self.uri));
+                params.insert("rootPath".into(), json!(self.path));
+                params.insert(
+                    "workspaceFolders".into(),
+                    json!([{ "uri": self.uri, "name": self.name }]),
+                );
+            }
+            Some("workspace/didChangeWorkspaceFolders") => return None,
+            _ => {}
+        }
+        Some(message.to_string())
+    }
+}
+
+/// Spawn the cooklang-language-server subprocess
+async fn spawn_lsp_process(base_path: &Utf8Path) -> Result<Child, std::io::Error> {
+    // Get the path to the current executable
+    let exe_path = std::env::current_exe()?;
+
+    debug!("Spawning LSP process: {} lsp", exe_path.display());
+
+    Command::new(exe_path)
+        .arg("lsp")
+        .current_dir(base_path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit()) // Pass stderr through for debugging
+        // `run_bridge` kills the child on every path it returns from, but it
+        // can also be dropped mid-await — its task is aborted at shutdown, and
+        // an early `?` returns before the kill. A child that outlives its
+        // permit would make the session cap a cap on nothing, so tie the
+        // process to the handle that holds the permit.
+        .kill_on_drop(true)
+        .spawn()
+}
+
+/// Bridge messages between WebSocket and LSP subprocess
+async fn run_bridge(
+    socket: WebSocket,
+    mut lsp_process: Child,
+    workspace: Workspace,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let stdin = lsp_process.stdin.take().ok_or("Failed to get stdin")?;
+    let stdout = lsp_process.stdout.take().ok_or("Failed to get stdout")?;

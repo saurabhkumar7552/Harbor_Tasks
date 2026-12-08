@@ -1,0 +1,60 @@
+34:    /// Directory whose recipes to validate. Defaults to the context base path.
+36:    /// Every [`RecipeValidation::path`] is expressed against this, so it
+37:    /// doubles as the root results are reported relative to.
+38:    pub base_dir: Option<Utf8PathBuf>,
+57:    /// Always relative to that root, and the same path [`diagnostics`] and
+58:    /// [`rendered`] name. `cooklang-find` takes every path relative to the root
+60:    /// is no way for an absolute path to reach this field.
+64:    pub path: Utf8PathBuf,
+118:    /// The root that was walked: [`ValidateRequest::base_dir`], or the
+119:    /// context's base path when that was unset.
+122:    /// [`RecipeValidation::path`] is relative to this, and
+125:    pub base_dir: Utf8PathBuf,
+126:    /// Every recipe found under the root, clean ones included, in path order.
+170:    /// The references each recipe makes, keyed by recipe path, for callers that
+187:            .map(|r| (r.path.as_path(), r.references.as_slice()))
+194:/// The root is [`ValidateRequest::base_dir`], or [`Context::base_path`] when
+254:    let base_dir = req
+255:        .base_dir
+256:        .unwrap_or_else(|| ctx.base_path().to_path_buf());
+258:    tracing::trace!("validating recipes under {base_dir}");
+260:    let tree = build_tree(&base_dir)?;
+264:        .map(|entry| validate_entry(entry, &base_dir, req.style))
+266:    // `walk` already orders the entries by their full path, which under one
+267:    // root is the same order; sorted again on the path as reported, because
+270:    recipes.sort_by(|a, b| a.path.cmp(&b.path));
+278:        ValidationReport { base_dir, recipes },
+285:fn validate_entry(entry: &RecipeEntry, base_dir: &Utf8Path, style: Style) -> RecipeValidation {
+294:    let full_path = entry.path().cloned().unwrap_or_else(|| base_dir.join(name));
+295:    let path = relative_to(base_dir, &full_path);
+297:    let content = match std::fs::read_to_string(&full_path) {
+301:                // Phrased as the CLI has always printed it. The path is not
+305:                    Diagnostic::error(format!("Failed to read file: {e}")).at_file(path.clone())
+307:                path,
+315:    let mut diagnostics = collect_diagnostics(parsed.report(), Some(&path));
+321:        textual_timer_warnings(&content, &path)
+333:        path.as_str(),
+352:                        reference.path("/")
+360:        path,
+367:/// Express `path` relative to `base_dir`, leaving it whole when it does not
+371:/// `build_tree` takes the same prefix off every path it yields, and fails the
+375:/// back as [`CoreError::Search`] from [`validate`], never as a path here.
+376:/// Returning the path whole still beats unwrapping, in a crate a NAPI addon
+378:fn relative_to(base_dir: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {
+379:    path.strip_prefix(base_dir).unwrap_or(path).to_owned()
+391:fn textual_timer_warnings(source: &str, path: &Utf8Path) -> Vec<Diagnostic> {
+413:            Diagnostic::warning(format!("Timer value is text: {text}")).at_file(path);
+431:    display_path: &str,
+441:        render_report(report, display_path, content, style.is_ansi())
+458:                format!("{display_path}:{line}")
+460:            None => display_path.to_string(),
+481:/// the shopping list follows one: from [`ValidationReport::base_dir`], the root
+500:            // `recipe` is the referring file, relative to the validated root;
+507:                    crate::find::resolve_reference(&from, reference).is_none_or(|path| {
+508:                        crate::find::get_recipe(&report.base_dir, path.as_str()).is_err()
+528:    /// Directory whose recipes to scan. Defaults to the context base path.
+529:    pub base_dir: Option<Utf8PathBuf>,
+545:    /// The recipes that write this ingredient, as paths relative to the
+546:    /// scanned directory, in path order and without repeats.
+672:        diagnostics.extend(collect_diagnostics(parsed.report(), source.path()));
+711:        diagnostics.extend(collect_diagnostics(parsed.report(), source.path()));

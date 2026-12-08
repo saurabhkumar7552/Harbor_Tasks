@@ -1,0 +1,82 @@
+---
+            return row;
+        }));
+        syncSelectAll();
+        renderUncategorizedBulk();
+    }
+
+    async function loadUncategorized() {
+        if (uncategorized) return;
+        renderUncategorized();
+        try {
+            uncategorized = await request('GET', '/api/aisles/uncategorized');
+        } catch (e) {
+            showError(e.message);
+            return;
+        }
+        renderUncategorized();
+    }
+
+    // ---- Text tab, and the page as a whole ----------------------------------
+
+    async function loadText() {
+        const textarea = document.getElementById('aisles-text');
+        try {
+            const raw = await request('GET', '/api/aisles/raw');
+            textarea.value = raw.content;
+            textarea.dataset.revision = raw.revision;
+            delete textarea.dataset.dirty;
+        } catch (e) {
+            showError(e.message);
+        }
+    }
+
+    function render() {
+        document.getElementById('aisles-unconfigured').classList.toggle('hidden', state.configured);
+        document.getElementById('aisles-configured').classList.toggle('hidden', !state.configured);
+        document.getElementById('aisles-path').textContent = state.path || '';
+        if (!state.configured) return;
+
+        const warnings = document.getElementById('aisles-warnings');
+        warnings.classList.toggle('hidden', !state.warnings.length);
+        document.getElementById('aisles-warning-list')
+            .replaceChildren(...state.warnings.map(w => el('li', {}, w)));
+
+        // Picks of ingredients that are gone, or have changed, are dropped.
+        const entries = new Map();
+        for (const aisle of state.aisles) {
+            for (const ingredient of aisle.ingredients) {
+                entries.set(ingredient.names[0], { names: ingredient.names, aisle: aisle.name });
+            }
+        }
+        for (const name of [...picked.keys()]) {
+            if (entries.has(name)) picked.set(name, entries.get(name));
+            else picked.delete(name);
+        }
+
+        document.getElementById('aisle-list')
+            .replaceChildren(...state.aisles.map((aisle, index) => aisleCard(aisle, index)));
+        document.getElementById('aisles-empty').classList.toggle('hidden', state.aisles.length > 0);
+        renderBulk();
+
+        document.getElementById('aisle-ingredient-names').replaceChildren(
+            ...[...entries.values()].flatMap(entry => entry.names).map(name => el('option', { value: name })));
+
+        if (uncategorized) renderUncategorized();
+        // The text tab shows the file as loaded; reload it once it changes,
+        // unless it holds typing not saved yet.
+        const textarea = document.getElementById('aisles-text');
+        if (textarea.dataset.revision && textarea.dataset.revision !== state.revision && !textarea.dataset.dirty) {
+            delete textarea.dataset.revision;
+            if (currentTab === 'text') loadText();
+        }
+    }
+
+    let currentTab = 'aisles';
+    function selectTab(tab) {
+        currentTab = tab;
+        for (const button of document.querySelectorAll('[role="tab"]')) {
+            const selected = button.dataset.tab === tab;
+            button.classList.toggle('active', selected);
+            button.setAttribute('aria-selected', selected);
+            button.tabIndex = selected ? 0 : -1;

@@ -1,0 +1,141 @@
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:3://! [`build_tree`](super::build_tree) opens and parses every recipe in a
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:58:/// they are by `build_tree`.
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:107:/// [`build_tree`](super::build_tree). Subdirectories that can't be read
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:142:/// aren't valid UTF-8 (which `build_tree` can't represent either).
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:159:    use crate::build_tree;
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:245:    fn folder_counts_are_recursive_and_match_build_tree() {
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:254:        let tree = build_tree(&root).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/listing.rs:312:            build_tree(&root).unwrap().recipe_count()
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:19:    #[error("Directory does not exist: {0}")]
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:59:/// use cooklang_find::build_tree;
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:63:/// let tree = build_tree(Utf8Path::new("./recipes"))?;
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:76:pub fn build_tree<P: AsRef<Utf8Path>>(base_dir: P) -> Result<RecipeTree, TreeError> {
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:169:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:192:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:217:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:266:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:304:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:329:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:353:        let tree = build_tree(&temp_dir_path).unwrap();
+/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cooklang-find-0.10.0/src/tree/mod.rs:366:        let tree = build_tree(&temp_dir_path).unwrap();
+===
+//! Recipe tree building for directory hierarchies.
+//!
+//! This module provides functionality to build hierarchical tree structures
+//! that represent the organization of recipe files within a directory tree.
+
+use crate::model::{RecipeEntry, RecipeEntryError};
+use crate::walk::glob_visible;
+use camino::{Utf8Path, Utf8PathBuf};
+use thiserror::Error;
+
+mod listing;
+mod model;
+pub use listing::{count_recipes, list_dir, DirEntry, DirListing};
+pub use model::RecipeTree;
+
+/// Errors that can occur when building a recipe tree.
+#[derive(Error, Debug)]
+pub enum TreeError {
+    #[error("Directory does not exist: {0}")]
+    DirectoryNotFound(String),
+
+    #[error("Path is not a directory: {0}")]
+    NotADirectory(String),
+
+    #[error("Failed to read directory: {0}")]
+    GlobError(#[from] glob::GlobError),
+
+    #[error("Failed to read directory: {0}")]
+    IoError(#[from] std::io::Error),
+
+    #[error("Failed to create glob pattern: {0}")]
+    PatternError(#[from] glob::PatternError),
+
+    #[error("Failed to process recipe: {0}")]
+    RecipeEntryError(#[from] RecipeEntryError),
+
+    #[error("Failed to strip prefix from path: {0}")]
+    StripPrefixError(String),
+}
+
+/// Builds a hierarchical tree structure of all recipes in a directory.
+///
+/// This function recursively scans the specified directory and all its
+/// subdirectories for .cook and .menu files, organizing them into a tree
+/// structure that mirrors the filesystem hierarchy.
+///
+/// # Arguments
+///
+/// * `base_dir` - The root directory to build the tree from
+///
+/// # Returns
+///
+/// Returns a `RecipeTree` representing the directory structure with all
+/// recipes loaded, or a `TreeError` if the operation fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use cooklang_find::build_tree;
+/// use camino::Utf8Path;
+///
+/// // Build a tree of all recipes in a directory
+/// let tree = build_tree(Utf8Path::new("./recipes"))?;
+///
+/// // Access recipes in the tree
+/// for (name, node) in &tree.children {
+///     if let Some(recipe) = &node.recipe {
+///         println!("Found recipe: {}", name);
+///     }
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// This opens every recipe in the subtree. To show one folder at a time,
+/// use [`list_dir`] instead.
+pub fn build_tree<P: AsRef<Utf8Path>>(base_dir: P) -> Result<RecipeTree, TreeError> {
+    let base_dir = base_dir.as_ref();
+
+    // Check if directory exists
+    if !base_dir.exists() {
+        return Err(TreeError::DirectoryNotFound(base_dir.to_string()));
+    }
+    if !base_dir.is_dir() {
+        return Err(TreeError::NotADirectory(base_dir.to_string()));
+    }
+
+    let base_name = base_dir
+        .file_name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| String::from("./"));
+
+    let mut root = RecipeTree::new(base_name, base_dir.to_path_buf());
+
+    // First, find all .cook and .menu files in this directory and subdirectories
+    let patterns = vec![
+        base_dir.join("**/*.cook").to_string(),
+        base_dir.join("**/*.menu").to_string(),
+    ];
+
+    for pattern in patterns {
+        for entry in glob_visible(&pattern)? {
+            let path = entry?;
+            let path = Utf8PathBuf::from_path_buf(path).map_err(|_| {
+                TreeError::StripPrefixError("Path contains invalid UTF-8".to_string())
+            })?;
+            let recipe = match RecipeEntry::from_path(path.clone()) {
+                Ok(r) => r,
+                Err(_) => continue, // Skip files whose content isn't available (e.g. iCloud)
+            };
+
+            // Calculate the relative path from the base directory
+            let rel_path = path
+                .strip_prefix(base_dir)
+                .map_err(|_| TreeError::StripPrefixError(path.to_string()))?;
+
+            // Build the tree structure
+            let mut current = &mut root;
+            let components: Vec<_> = rel_path
+                .parent()
+                .map(|p| p.components().collect())

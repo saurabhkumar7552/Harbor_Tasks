@@ -1,0 +1,51 @@
+
+    let state_clone = state.clone();
+    let device_code = dc.device_code.clone();
+    tokio::spawn(async move {
+        let result =
+            device_flow::poll_for_token(&client, &device_code, interval, expires_at, cancel).await;
+
+        *state_clone.pending_device_flow.lock().await = None;
+
+        match result {
+            Ok(jwt) => match SyncSession::from_jwt(jwt) {
+                Ok(session) => {
+                    if let Err(e) = session.save(&state_clone.session_path) {
+                        tracing::error!("Failed to save session: {e}");
+                        return;
+                    }
+                    *state_clone.sync_session.lock().unwrap() = Some(session.clone());
+
+                    match sync::sync_db_path() {
+                        Ok(db_path) => match sync::start_sync(
+                            &session,
+                            state_clone.base_path.to_string(),
+                            db_path,
+                        ) {
+                            Ok(handle) => {
+                                *state_clone.last_sync_reason.lock().unwrap() = None;
+                                *state_clone.sync_handle.lock().await = Some(handle);
+                                tracing::info!("Sync started after login");
+                            }
+                            Err(e) => tracing::warn!("Failed to start sync after login: {e}"),
+                        },
+                        Err(e) => tracing::error!("Failed to resolve sync db path: {e}"),
+                    }
+                }
+                Err(e) => tracing::error!("Failed to build SyncSession from JWT: {e}"),
+            },
+            Err(device_flow::DeviceFlowError::Cancelled) => {
+                tracing::info!("Login cancelled by user");
+            }
+            Err(e) => tracing::error!("Login failed: {e}"),
+        }
+    });
+
+    activity::record(&viewer, "started linking this server to cook.md");
+
+    Ok(Json(LoginResponse {
+        user_code: dc.user_code,
+        verification_uri: dc.verification_uri,
+        verification_uri_complete: dc.verification_uri_complete,
+        expires_in_secs: dc.expires_in,
+    }))

@@ -1,0 +1,168 @@
+                .map(|p| p.components().collect())
+                .unwrap_or_default();
+
+            // Create directory nodes
+            for component in components {
+                let name = component.to_string();
+                let path = current.path.join(&name);
+                current = current
+                    .children
+                    .entry(name.clone())
+                    .or_insert_with(|| RecipeTree::new(name, path));
+            }
+
+            // Add the recipe as a leaf node
+            let name = recipe.name().clone().unwrap();
+
+            current.children.insert(
+                name.clone(),
+                RecipeTree::new_with_recipe(name, path, recipe),
+            );
+        }
+    }
+
+    Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use indoc::indoc;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn create_test_recipe(dir: &Utf8Path, name: &str, content: &str) -> Utf8PathBuf {
+        let path = dir.join(format!("{name}.cook"));
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn create_test_image(dir: &Utf8Path, name: &str, ext: &str) -> Utf8PathBuf {
+        let path = dir.join(format!("{name}.{ext}"));
+        fs::write(&path, "dummy image content").unwrap();
+        path
+    }
+
+    #[test]
+    fn test_empty_directory() {
+        let temp_dir = TempDir::new().unwrap();
+        let temp_dir_path = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf()).unwrap();
+        let tree = build_tree(&temp_dir_path).unwrap();
+
+        assert_eq!(tree.name, temp_dir_path.file_name().unwrap().to_string());
+        assert_eq!(tree.path, temp_dir_path);
+        assert!(tree.recipe.is_none());
+        assert!(tree.children.is_empty());
+    }
+
+    #[test]
+    fn test_single_recipe() {
+        let temp_dir = TempDir::new().unwrap();
+        let temp_dir_path = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf()).unwrap();
+        create_test_recipe(
+            &temp_dir_path,
+            "pancakes",
+            indoc! {r#"
+                ---
+                servings: 4
+                ---
+
+                Make pancakes"#},
+        );
+
+        let tree = build_tree(&temp_dir_path).unwrap();
+
+        assert_eq!(tree.children.len(), 1);
+        let recipe_node = tree.children.get("pancakes").unwrap();
+        assert_eq!(recipe_node.name, "pancakes");
+        assert!(recipe_node.recipe.is_some());
+        assert!(recipe_node.children.is_empty());
+    }
+
+    #[test]
+    fn test_recipe_with_image() {
+        let temp_dir = TempDir::new().unwrap();
+        let temp_dir_path = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf()).unwrap();
+        create_test_recipe(
+            &temp_dir_path,
+            "pancakes",
+            indoc! {r#"
+                ---
+                servings: 4
+                ---
+
+                Make pancakes"#},
+        );
+        create_test_image(&temp_dir_path, "pancakes", "jpg");
+
+        let tree = build_tree(&temp_dir_path).unwrap();
+
+        let recipe_node = tree.children.get("pancakes").unwrap();
+        assert!(recipe_node.recipe.as_ref().unwrap().title_image().is_some());
+===MODEL===
+use crate::model::RecipeEntry;
+use camino::Utf8PathBuf;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Represents a node in a hierarchical recipe directory tree.
+///
+/// Each node can represent either:
+/// - A directory (with `recipe` = None and potentially non-empty `children`)
+/// - A recipe file (with `recipe` = Some and empty `children`)
+///
+/// The tree structure mirrors the filesystem hierarchy, making it easy to
+/// navigate and display recipes organized by their directory structure.
+///
+/// # Fields
+///
+/// * `name` - The name of this node (directory or recipe name)
+/// * `path` - The full filesystem path to this node
+/// * `recipe` - Optional recipe data if this node represents a recipe file
+/// * `children` - Child nodes indexed by their names
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RecipeTree {
+    /// Name of the current node (directory name or recipe name)
+    pub name: String,
+    /// Full path to this node
+    pub path: Utf8PathBuf,
+    /// If this is a recipe, contains the Recipe struct
+    pub recipe: Option<RecipeEntry>,
+    /// Child directories and recipes
+    pub children: HashMap<String, RecipeTree>,
+}
+
+impl RecipeTree {
+    pub(crate) fn new(name: String, path: Utf8PathBuf) -> Self {
+        RecipeTree {
+            name,
+            path,
+            recipe: None,
+            children: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn new_with_recipe(name: String, path: Utf8PathBuf, recipe: RecipeEntry) -> Self {
+        RecipeTree {
+            name,
+            path,
+            recipe: Some(recipe),
+            children: HashMap::new(),
+        }
+    }
+
+    /// Number of recipes in this subtree.
+    ///
+    /// Counts this node when it carries a recipe, plus every recipe below it.
+    /// A recipe node therefore counts as `1`, and a directory node reports all
+    /// the recipes it holds however deeply they are nested — which is what a
+    /// browsing UI needs to show next to a folder.
+    pub fn recipe_count(&self) -> usize {
+        let own = usize::from(self.recipe.is_some());
+        own + self
+            .children
+            .values()
+            .map(RecipeTree::recipe_count)
+            .sum::<usize>()
+    }
+}

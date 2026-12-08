@@ -1,0 +1,81 @@
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        showPictureModal();
+    }
+});
+
+// LSP WebSocket connection
+let lspSocket = null;
+let lspMessageId = 1;
+let documentUri = null;
+let documentVersion = 0;
+let lspInitialized = false;
+let pendingCompletions = new Map();
+let lspDebounceTimer = null;
+const LSP_DEBOUNCE_MS = 150;
+
+function connectLsp() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}{{ prefix }}/api/ws/lsp`;
+
+    console.log('Connecting to LSP at:', wsUrl);
+    lspSocket = new WebSocket(wsUrl);
+
+    lspSocket.onopen = function() {
+        console.log('LSP WebSocket connected');
+        updateLspStatus('connected');
+        // Send initialize request
+        sendLspRequest('initialize', {
+            processId: null,
+            rootUri: 'file://' + basePath,
+            capabilities: {
+                textDocument: {
+                    completion: {
+                        completionItem: {
+                            snippetSupport: false
+                        }
+                    },
+                    publishDiagnostics: {
+                        relatedInformation: true
+                    }
+                }
+            }
+        });
+    };
+
+    lspSocket.onclose = function() {
+        console.log('LSP WebSocket closed');
+        updateLspStatus('disconnected');
+        // Reconnect after delay
+        setTimeout(connectLsp, LSP_RECONNECT_DELAY_MS);
+    };
+
+    lspSocket.onerror = function(error) {
+        console.error('LSP WebSocket error:', error);
+        updateLspStatus('error');
+    };
+
+    lspSocket.onmessage = function(event) {
+        try {
+            const message = JSON.parse(event.data);
+            handleLspMessage(message);
+        } catch (e) {
+            console.error('Failed to parse LSP message:', e);
+        }
+    };
+}
+
+function sendLspRequest(method, params) {
+    if (!lspSocket || lspSocket.readyState !== WebSocket.OPEN) {
+        return null;
+    }
+    const id = lspMessageId++;
+    const message = {
+        jsonrpc: '2.0',
+        id: id,
+        method: method,
+        params: params
+    };
+    console.log('Sending LSP request:', method);
+    lspSocket.send(JSON.stringify(message));
+    return id;
+}

@@ -1,0 +1,192 @@
+    if (renaming || !name || name === currentName) return;
+
+    // Write what is in the editor first, under the old name, and keep any
+    // later autosave from writing that name again.
+    if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+    }
+    while (isSaving) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!(await saveRecipe())) {
+        renameFailed('Save failed');
+        return;
+    }
+    renaming = true;
+    updateRenameSubmit();
+
+    let result;
+    try {
+        const response = await fetch(`{{ prefix }}/api/recipe_rename/${encodePath(recipePath)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name })
+        });
+        if (!response.ok) {
+            renameFailed(await errorMessage(response));
+            return;
+        }
+        result = await response.json();
+    } catch (error) {
+        renameFailed(error.message);
+        return;
+    }
+
+    const notices = [];
+
+    // Typed while the rename was on its way: save it under the new name.
+    const content = window.CooklangEditor.getContent(editorView);
+    if (content !== originalContent) {
+        let saved = false;
+        try {
+            const response = await fetch(`{{ prefix }}/api/recipes/${encodeURIComponent(result.path)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'text/plain' },
+                body: content
+            });
+            saved = response.ok;
+        } catch (error) {
+            console.error('Save after rename failed:', error.message);
+        }
+        if (!saved) {
+            notices.push(renameMessages.writeFailed.replace('%s', result.path));
+        }
+    }
+
+    if (result.references_skipped && result.references_skipped.length) {
+        const files = result.references_skipped.map(s => s.line ? `${s.file}:${s.line}` : s.file);
+        notices.push(renameMessages.skipped.replace('%s', [...new Set(files)].join(', ')));
+    }
+    if (result.references_failed && result.references_failed.length) {
+        notices.push(renameMessages.writeFailed.replace('%s', result.references_failed.join(', ')));
+    }
+    if (result.shopping_list_stale) {
+        notices.push(renameMessages.shoppingList);
+    }
+    if (notices.length) {
+        try {
+            sessionStorage.setItem(RENAME_NOTICE_KEY, notices.join(' '));
+        } catch (error) {
+            // No storage: the notices are lost, not the rename.
+        }
+    }
+    window.location.href = `{{ prefix }}/edit/${encodePath(result.path)}`;
+}
+
+document.getElementById('rename-form').addEventListener('submit', renameRecipe);
+document.getElementById('rename-input').addEventListener('input', updateRenameSubmit);
+document.getElementById('rename-modal').addEventListener('click', function(e) {
+    if (e.target === this) {
+===TAIL===
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        showPictureModal();
+    }
+});
+
+// LSP WebSocket connection
+let lspSocket = null;
+let lspMessageId = 1;
+let documentUri = null;
+let documentVersion = 0;
+let lspInitialized = false;
+let pendingCompletions = new Map();
+let lspDebounceTimer = null;
+const LSP_DEBOUNCE_MS = 150;
+
+function connectLsp() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}{{ prefix }}/api/ws/lsp`;
+
+    console.log('Connecting to LSP at:', wsUrl);
+    lspSocket = new WebSocket(wsUrl);
+
+    lspSocket.onopen = function() {
+        console.log('LSP WebSocket connected');
+        updateLspStatus('connected');
+        // Send initialize request
+        sendLspRequest('initialize', {
+            processId: null,
+            rootUri: 'file://' + basePath,
+            capabilities: {
+                textDocument: {
+                    completion: {
+                        completionItem: {
+                            snippetSupport: false
+                        }
+                    },
+                    publishDiagnostics: {
+                        relatedInformation: true
+                    }
+                }
+            }
+        });
+    };
+
+    lspSocket.onclose = function() {
+        console.log('LSP WebSocket closed');
+        updateLspStatus('disconnected');
+        // Reconnect after delay
+        setTimeout(connectLsp, LSP_RECONNECT_DELAY_MS);
+    };
+
+    lspSocket.onerror = function(error) {
+        console.error('LSP WebSocket error:', error);
+        updateLspStatus('error');
+    };
+
+    lspSocket.onmessage = function(event) {
+        try {
+            const message = JSON.parse(event.data);
+            handleLspMessage(message);
+        } catch (e) {
+            console.error('Failed to parse LSP message:', e);
+        }
+    };
+}
+
+function sendLspRequest(method, params) {
+    if (!lspSocket || lspSocket.readyState !== WebSocket.OPEN) {
+        return null;
+    }
+    const id = lspMessageId++;
+    const message = {
+        jsonrpc: '2.0',
+        id: id,
+        method: method,
+        params: params
+    };
+    console.log('Sending LSP request:', method);
+    lspSocket.send(JSON.stringify(message));
+    return id;
+}
+
+function sendLspNotification(method, params) {
+    if (!lspSocket || lspSocket.readyState !== WebSocket.OPEN) {
+        return;
+    }
+    const message = {
+        jsonrpc: '2.0',
+        method: method,
+        params: params
+    };
+    lspSocket.send(JSON.stringify(message));
+}
+
+function openDocument() {
+    documentUri = 'file://' + recipePath;
+    documentVersion = 1;
+    sendLspNotification('textDocument/didOpen', {
+        textDocument: {
+            uri: documentUri,
+            languageId: 'cooklang',
+            version: documentVersion,
+            text: window.CooklangEditor.getContent(editorView)
+        }
+    });
+    console.log('Document opened:', documentUri);
+}
+
+function handleDiagnostics(params) {
+    if (!editorView) return;
+

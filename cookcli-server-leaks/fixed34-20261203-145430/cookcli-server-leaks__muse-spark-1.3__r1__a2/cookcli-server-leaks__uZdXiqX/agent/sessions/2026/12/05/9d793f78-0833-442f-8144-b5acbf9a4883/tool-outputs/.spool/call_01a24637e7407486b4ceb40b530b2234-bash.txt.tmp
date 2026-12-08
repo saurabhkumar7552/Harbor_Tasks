@@ -1,0 +1,41 @@
+411:async fn recipe_files_are_served_for_revalidation() {
+412-    let server = start_server().await;
+413-
+414-    let resp = reqwest::get(server.url("/api/static/Pancakes.cook"))
+415-        .await
+416-        .expect("GET static file");
+417-    assert_eq!(resp.status(), 200);
+418-    assert_eq!(
+419-        resp.headers()
+420-            .get("cache-control")
+421-            .and_then(|v| v.to_str().ok()),
+422-        Some("no-cache")
+423-    );
+424-}
+425-
+426-// Step pictures (#562): `?section=S&step=N` on the same route.
+427-
+428-#[tokio::test]
+429-async fn a_step_upload_is_stored_under_its_section_and_step() {
+430-    let server = start_server().await;
+431-
+432-    let (status, body) = put(&server, "Layered?section=2&step=1", png(32, 16)).await;
+433-    assert_eq!(status, 200, "{body}");
+434-    assert_eq!(body["section"], 2);
+435-    assert_eq!(body["step"], 1);
+436-    assert_eq!(body["source"], "file");
+437-    assert_eq!(body["image"], "/api/static/Layered.2.1.jpg");
+438-    assert_is_jpeg(&server.file("Layered.2.1.jpg"));
+439-    assert!(
+440-        !server.file("Layered.jpg").exists(),
+441-        "a step upload must not set the title picture"
+442-    );
+443-
+444-    let (status, body) = get(&server, "Layered.cook?section=2&step=1").await;
+445-    assert_eq!(status, 200, "{body}");
+446-    assert_eq!(body["image"], "/api/static/Layered.2.1.jpg");
+447-
+448-    // The recipe page shows it on that step, and on no other.
+449-    let page = reqwest::get(server.url("/recipe/Layered.cook"))
+450-        .await
+451-        .expect("GET recipe page")
