@@ -1,0 +1,140 @@
+662:func collectLowerBounds(collection *SchemaCollection) []numericBound {
+663-	var bounds []numericBound
+664-	for i, m := range collection.Min {
+665-		eb := collection.ExclusiveMin[i]
+666-		if m != nil {
+667-			// 3.0: `minimum` plus optional boolean `exclusiveMinimum`.
+668-			// 3.1 with `minimum`: never has Bool set, so IsTrue()==false → inclusive.
+669-			bounds = append(bounds, numericBound{
+670-				value:     *m,
+671-				exclusive: eb.IsTrue(),
+672-				source:    sourceMinMax,
+673-			})
+674-		}
+675-		if eb.Value != nil {
+676-			// 3.1: numeric `exclusiveMinimum`. Always strict.
+677-			bounds = append(bounds, numericBound{
+678-				value:     *eb.Value,
+679-				exclusive: true,
+680-				source:    sourceExclusive,
+681-			})
+682-		}
+683-	}
+684-	return bounds
+685-}
+686-
+687:func collectUpperBounds(collection *SchemaCollection) []numericBound {
+688-	var bounds []numericBound
+689-	for i, m := range collection.Max {
+690-		eb := collection.ExclusiveMax[i]
+691-		if m != nil {
+692-			bounds = append(bounds, numericBound{
+693-				value:     *m,
+694-				exclusive: eb.IsTrue(),
+695-				source:    sourceMinMax,
+696-			})
+697-		}
+698-		if eb.Value != nil {
+699-			bounds = append(bounds, numericBound{
+700-				value:     *eb.Value,
+701-				exclusive: true,
+702-				source:    sourceExclusive,
+703-			})
+704-		}
+705-	}
+706-	return bounds
+707-}
+708-
+709-// pickMostRestrictive returns the lower-bound candidate that excludes the most
+710-// values. For lower bounds (`upper=false`), the most-restrictive bound is the
+711-// highest one; ties break in favor of the strict (exclusive) variant.
+712-func pickMostRestrictive(bounds []numericBound, upper bool) (numericBound, bool) {
+713-	if len(bounds) == 0 {
+714-		return numericBound{}, false
+715-	}
+716-	best := bounds[0]
+717-	for _, b := range bounds[1:] {
+718-		if upper {
+719-			if b.value < best.value || (b.value == best.value && b.exclusive && !best.exclusive) {
+720-				best = b
+721-			}
+722-		} else {
+723-			if b.value > best.value || (b.value == best.value && b.exclusive && !best.exclusive) {
+724-				best = b
+725-			}
+726-		}
+727-	}
+728-	return best, true
+729-}
+730-
+731-// emitLower writes the chosen lower bound back to the schema in its original
+732-// form: 3.0 boolean style if the winner came from `minimum`, 3.1 numeric
+733-// exclusive style if it came from `exclusiveMinimum`.
+734-func emitLower(schema *openapi3.Schema, b numericBound) {
+735-	v := b.value
+736-	if b.source == sourceExclusive {
+737-		schema.Min = nil
+738-		schema.ExclusiveMin = openapi3.ExclusiveBound{Value: &v}
+739-		return
+740-	}
+741-	schema.Min = &v
+742-	if b.exclusive {
+743-		t := true
+744-		schema.ExclusiveMin = openapi3.ExclusiveBound{Bool: &t}
+745-	} else {
+746-		schema.ExclusiveMin = openapi3.ExclusiveBound{}
+747-	}
+--
+1354:func collect(schemas []*openapi3.SchemaRef) SchemaCollection {
+1355-	collection := SchemaCollection{}
+1356-	for _, s := range schemas {
+1357-		if s == nil {
+1358-			continue
+1359-		}
+1360-		collection.Not = append(collection.Not, s.Value.Not)
+1361-		collection.AnyOf = append(collection.AnyOf, s.Value.AnyOf)
+1362-		collection.OneOf = append(collection.OneOf, s.Value.OneOf)
+1363-		collection.Title = append(collection.Title, s.Value.Title)
+1364-		if s.Value.Type != nil {
+1365-			collection.Type = append(collection.Type, *s.Value.Type)
+1366-		}
+1367-		collection.Format = append(collection.Format, s.Value.Format)
+1368-		collection.Description = append(collection.Description, s.Value.Description)
+1369-		collection.Enum = append(collection.Enum, s.Value.Enum)
+1370-		collection.UniqueItems = append(collection.UniqueItems, s.Value.UniqueItems)
+1371-		collection.ExclusiveMin = append(collection.ExclusiveMin, s.Value.ExclusiveMin)
+1372-		collection.ExclusiveMax = append(collection.ExclusiveMax, s.Value.ExclusiveMax)
+1373-		collection.Min = append(collection.Min, s.Value.Min)
+1374-		collection.Max = append(collection.Max, s.Value.Max)
+1375-		collection.MultipleOf = append(collection.MultipleOf, s.Value.MultipleOf)
+1376-		collection.MinLength = append(collection.MinLength, s.Value.MinLength)
+1377-		collection.MaxLength = append(collection.MaxLength, s.Value.MaxLength)
+1378-		collection.Pattern = append(collection.Pattern, s.Value.Pattern)
+1379-		collection.MinItems = append(collection.MinItems, s.Value.MinItems)
+1380-		collection.MaxItems = append(collection.MaxItems, s.Value.MaxItems)
+1381-		collection.Items = append(collection.Items, s.Value.Items)
+1382-		collection.Required = append(collection.Required, s.Value.Required)
+1383-		collection.Properties = append(collection.Properties, s.Value.Properties)
+1384-		collection.MinProps = append(collection.MinProps, s.Value.MinProps)
+1385-		collection.MaxProps = append(collection.MaxProps, s.Value.MaxProps)
+1386-		collection.AdditionalProperties = append(collection.AdditionalProperties, s.Value.AdditionalProperties)
+1387-		collection.Nullable = append(collection.Nullable, s.Value.Nullable)
+1388-		collection.ReadOnly = append(collection.ReadOnly, s.Value.ReadOnly)
+1389-		collection.WriteOnly = append(collection.WriteOnly, s.Value.WriteOnly)
+1390-		collection.Default = append(collection.Default, s.Value.Default)
+1391-		collection.Const = append(collection.Const, s.Value.Const)
+1392-		collection.MinContains = append(collection.MinContains, s.Value.MinContains)
+1393-		collection.MaxContains = append(collection.MaxContains, s.Value.MaxContains)
+1394-		collection.Contains = append(collection.Contains, s.Value.Contains)
+1395-		collection.PropertyNames = append(collection.PropertyNames, s.Value.PropertyNames)
+1396-		collection.ContentMediaType = append(collection.ContentMediaType, s.Value.ContentMediaType)
+1397-		collection.ContentEncoding = append(collection.ContentEncoding, s.Value.ContentEncoding)
+1398-		collection.DependentRequired = append(collection.DependentRequired, s.Value.DependentRequired)
+1399-	}
+1400-	return collection
+1401-}
+1402-
+1403-// getCombinations calculates the cartesian product of groups of SchemaRefs.
+1404-func getCombinations(groups []openapi3.SchemaRefs) []openapi3.SchemaRefs {
+1405-	if len(groups) == 0 {
+1406-		return []openapi3.SchemaRefs{}

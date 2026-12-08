@@ -1,0 +1,132 @@
+package formatters
+
+import (
+	"bytes"
+	"fmt"
+	"text/tabwriter"
+
+	"strconv"
+	"strings"
+
+	"github.com/TwiN/go-color"
+	"github.com/oasdiff/oasdiff/checker"
+	"github.com/oasdiff/oasdiff/checker/coverage"
+	"github.com/oasdiff/oasdiff/colorize"
+	"github.com/oasdiff/oasdiff/diff"
+	"github.com/oasdiff/oasdiff/report"
+)
+
+type TEXTFormatter struct {
+	notImplementedFormatter
+	Localizer checker.Localizer
+}
+
+func newTEXTFormatter(l checker.Localizer) TEXTFormatter {
+	return TEXTFormatter{
+		Localizer: l,
+	}
+}
+
+func (f TEXTFormatter) RenderDiff(diff *diff.Diff, opts RenderOpts) ([]byte, error) {
+	return []byte(report.GetTextReportAsString(diff)), nil
+}
+
+func (f TEXTFormatter) RenderChangelog(changes checker.Changes, opts RenderOpts) ([]byte, error) {
+	result := bytes.NewBuffer(nil)
+
+	if len(changes) == 0 {
+		if opts.DiffEmpty {
+			_, _ = fmt.Fprint(result, "No changes detected")
+		} else if opts.IsBreaking {
+			_, _ = fmt.Fprint(result, "No breaking changes to report, but the specs are different.\nRun 'oasdiff diff' to see structural differences.")
+		} else {
+			_, _ = fmt.Fprint(result, "No changes to report, but the specs are different.\nRun 'oasdiff diff' to see structural differences.")
+		}
+		return result.Bytes(), nil
+	}
+
+	_, _ = fmt.Fprint(result, getChangelogTitle(changes, f.Localizer, opts.ColorMode))
+
+	for _, c := range changes {
+		_, _ = fmt.Fprintf(result, "%s\n\n", c.MultiLineError(f.Localizer, opts.ColorMode))
+	}
+
+	return result.Bytes(), nil
+}
+
+func (f TEXTFormatter) RenderCoverage(edits []coverage.Edit, opts RenderOpts) ([]byte, error) {
+	result := bytes.NewBuffer(nil)
+
+	// the checks and the suggested id never both apply, so they share the
+	// last column, which tabwriter leaves ragged rather than padding every
+	// row to the longest list of checks
+	w := tabwriter.NewWriter(result, 1, 1, 1, ' ', 0)
+	_, _ = fmt.Fprintln(w, "LOCATION\tACTION\tSTATUS\tCHECKS OR SUGGESTION")
+	for _, edit := range edits {
+		detail := edit.SuggestedId
+		if len(edit.Checks) > 0 {
+			detail = strings.Join(edit.Checks, ",")
+		}
+		_, _ = fmt.Fprintln(w, edit.Location+"\t"+edit.Action+"\t"+string(edit.Status)+"\t"+detail)
+	}
+	_ = w.Flush()
+
+	return result.Bytes(), nil
+}
+
+func (f TEXTFormatter) RenderCoveragePatterns(patterns []coverage.Pattern, opts RenderOpts) ([]byte, error) {
+	result := bytes.NewBuffer(nil)
+
+	w := tabwriter.NewWriter(result, 1, 1, 1, ' ', 0)
+	_, _ = fmt.Fprintln(w, "KIND\tPATTERN\tEDITS\tREASON")
+	for _, p := range patterns {
+		_, _ = fmt.Fprintln(w, p.Kind+"\t"+p.Pattern+"\t"+strconv.Itoa(p.Edits)+"\t"+p.Reason)
+	}
+	_ = w.Flush()
+
+	return result.Bytes(), nil
+}
+
+func (f TEXTFormatter) RenderChecks(checks Checks, opts RenderOpts) ([]byte, error) {
+	result := bytes.NewBuffer(nil)
+
+	// the description is the widest and most variable column, so it goes
+	// last, where tabwriter leaves it ragged rather than padding every row
+	// to the longest description
+	w := tabwriter.NewWriter(result, 1, 1, 1, ' ', 0)
+	_, _ = fmt.Fprintln(w, "ID\tLEVEL\tGUARDS\tGENERATED\tDESCRIPTION")
+	for _, check := range checks {
+		generated := ""
+		if check.Generated {
+			generated = "yes"
+		}
+		_, _ = fmt.Fprintln(w, check.Id+"\t"+check.Level+"\t"+strings.Join(check.Guards, ",")+"\t"+generated+"\t"+f.Localizer(check.Description))
+	}
+	_ = w.Flush()
+
+	return result.Bytes(), nil
+}
+
+// RenderValidate emits a summary line ("N findings: ...") followed by one
+// changelog-style block per finding. Each block is:
+//
+//	error	[<rule-id>] at <file:line:column>
+//		<text>
+//
+// Findings with operation context add an "in API METHOD /path" line and
+// indent the message one level deeper. Level is colorized and the rule ID
+// rendered yellow when --color is on, matching changelog / breaking.
+func (f TEXTFormatter) RenderValidate(findings Findings, opts RenderOpts) ([]byte, error) {
+	result := bytes.NewBuffer(nil)
+formatters/changes.go:39:func NewChanges(originalChanges checker.Changes, l checker.Localizer) Changes {
+formatters/findings.go:45:// GetLevelCount returns the number of findings at each severity level,
+formatters/findings.go:46:// mirroring checker.Changes.GetLevelCount.
+formatters/findings.go:47:func (findings Findings) GetLevelCount() map[checker.Level]int {
+formatters/format_githubactions.go:35:		"error_count":   fmt.Sprint(changes.GetLevelCount()[checker.ERR]),
+formatters/format_githubactions.go:36:		"warning_count": fmt.Sprint(changes.GetLevelCount()[checker.WARN]),
+formatters/format_githubactions.go:37:		"info_count":    fmt.Sprint(changes.GetLevelCount()[checker.INFO]),
+formatters/format_githubactions.go:99:	count := findings.GetLevelCount()
+formatters/format_json.go:34:	return printJSON(adaptStructure(NewChanges(changes, f.Localizer), opts))
+formatters/format_singleline.go:49:	count := changes.GetLevelCount()
+formatters/format_text.go:129:	count := findings.GetLevelCount()
+formatters/format_yaml.go:34:	return printYAML(adaptStructure(NewChanges(changes, f.Localizer), opts))

@@ -1,0 +1,100 @@
+751:func collectLowerBounds(collection *SchemaCollection) []numericBound {
+752-	var bounds []numericBound
+753-	for i, m := range collection.Min {
+754-		eb := collection.ExclusiveMin[i]
+755-		if m != nil {
+756-			// 3.0: `minimum` plus optional boolean `exclusiveMinimum`.
+757-			// 3.1 with `minimum`: never has Bool set, so IsTrue()==false → inclusive.
+758-			bounds = append(bounds, numericBound{
+759-				value:     *m,
+760-				exclusive: eb.IsTrue(),
+761-				source:    sourceMinMax,
+762-			})
+763-		}
+764-		if eb.Value != nil {
+765-			// 3.1: numeric `exclusiveMinimum`. Always strict.
+766-			bounds = append(bounds, numericBound{
+767-				value:     *eb.Value,
+768-				exclusive: true,
+769-				source:    sourceExclusive,
+770-			})
+771-		}
+772-	}
+773-	return bounds
+774-}
+775-
+776:func collectUpperBounds(collection *SchemaCollection) []numericBound {
+777-	var bounds []numericBound
+778-	for i, m := range collection.Max {
+779-		eb := collection.ExclusiveMax[i]
+780-		if m != nil {
+781-			bounds = append(bounds, numericBound{
+782-				value:     *m,
+783-				exclusive: eb.IsTrue(),
+784-				source:    sourceMinMax,
+785-			})
+786-		}
+787-		if eb.Value != nil {
+788-			bounds = append(bounds, numericBound{
+789-				value:     *eb.Value,
+790-				exclusive: true,
+791-				source:    sourceExclusive,
+792-			})
+793-		}
+794-	}
+795-	return bounds
+796-}
+797-
+798-// pickMostRestrictive returns the lower-bound candidate that excludes the most
+799-// values. For lower bounds (`upper=false`), the most-restrictive bound is the
+800-// highest one; ties break in favor of the strict (exclusive) variant.
+801-func pickMostRestrictive(bounds []numericBound, upper bool) (numericBound, bool) {
+802-	if len(bounds) == 0 {
+803-		return numericBound{}, false
+804-	}
+805-	best := bounds[0]
+806-	for _, b := range bounds[1:] {
+807-		if upper {
+808-			if b.value < best.value || (b.value == best.value && b.exclusive && !best.exclusive) {
+809-				best = b
+810-			}
+811-		} else {
+812-			if b.value > best.value || (b.value == best.value && b.exclusive && !best.exclusive) {
+813-				best = b
+814-			}
+815-		}
+816-	}
+817-	return best, true
+818-}
+819-
+820-// emitLower writes the chosen lower bound back to the schema in its original
+821-// form: 3.0 boolean style if the winner came from `minimum`, 3.1 numeric
+822-// exclusive style if it came from `exclusiveMinimum`.
+823-func emitLower(schema *openapi3.Schema, b numericBound) {
+824-	v := b.value
+825-	if b.source == sourceExclusive {
+826-		schema.Min = nil
+827-		schema.ExclusiveMin = openapi3.ExclusiveBound{Value: &v}
+828-		return
+829-	}
+830-	schema.Min = &v
+831-	if b.exclusive {
+832-		t := true
+833-		schema.ExclusiveMin = openapi3.ExclusiveBound{Bool: &t}
+834-	} else {
+835-		schema.ExclusiveMin = openapi3.ExclusiveBound{}
+836-	}
+837-}
+838-
+839-func emitUpper(schema *openapi3.Schema, b numericBound) {
+840-	v := b.value
+841-	if b.source == sourceExclusive {
+842-		schema.Max = nil
+843-		schema.ExclusiveMax = openapi3.ExclusiveBound{Value: &v}
+844-		return
+845-	}
+846-	schema.Max = &v
+847-	if b.exclusive {
+848-		t := true
+849-		schema.ExclusiveMax = openapi3.ExclusiveBound{Bool: &t}
+850-	} else {

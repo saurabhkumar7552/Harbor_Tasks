@@ -1,0 +1,54 @@
+// walkProperties invokes processor for every modified property under
+// info.schemaDiff. The recursion is checkModifiedPropertiesDiff's, so sub-schema
+// coverage stays whatever that primitive does.
+func (info mediaTypeInfo) walkProperties(processor func(p propertyInfo)) {
+	if info.schemaDiff == nil {
+		return
+	}
+	subschemaWalk{enter: func(propertyPath, propertyName string, propertyDiff, parent *diff.SchemaDiff, underAllOf bool) {
+		// A single-valued sub-schema present on one side only (items removed,
+		// say) has a nil Base or Revision. Every property check reads both and
+		// has nothing to say about a side that does not exist, so guard here
+		// rather than in each of them.
+		if propertyDiff == nil || propertyDiff.Base == nil || propertyDiff.Revision == nil {
+			return
+		}
+		trackVisit(propertyFullName(propertyPath, propertyName))
+		processor(propertyInfo{
+			mediaTypeInfo: info,
+			underAllOf:    underAllOf,
+			propertyPath:  propertyPath,
+			propertyName:  propertyName,
+			propertyDiff:  propertyDiff,
+			parent:        parent,
+		})
+	}}.walk("", "", info.schemaDiff, nil, false)
+}
+
+// propertyInfo is what walkProperties hands its processor. It embeds
+// mediaTypeInfo so the body-level helpers are promoted onto it.
+type propertyInfo struct {
+	mediaTypeInfo
+	propertyPath string
+	propertyName string
+	underAllOf   bool
+	propertyDiff *diff.SchemaDiff
+	parent       *diff.SchemaDiff
+}
+ checker/api_change.go                              | 40 ++++++++++++++++++++--
+ checker/changes.go                                 | 13 +++++++
+ .../check_new_requried_request_header_property.go  |  2 +-
+ .../check_request_header_property_became_enum.go   |  4 +--
+ ...heck_request_header_property_became_required.go |  4 +--
+ checker/check_types.go                             |  3 --
+ checker/checker.go                                 |  4 +++
+ checker/localizations/localizations.go             | 12 +++++++
+ checker/localizations_src/en/messages.yaml         |  3 ++
+ checker/localizations_src/es/messages.yaml         |  3 ++
+ checker/localizations_src/pt-br/messages.yaml      |  3 ++
+ checker/localizations_src/ru/messages.yaml         |  3 ++
+ checker/media_type_walker.go                       |  1 +
+ checker/subschema_walk.go                          |  7 ++++
+ diff/list_of_types_diff.go                         | 16 +++++----
+ formatters/changes.go                              | 34 ++++++++++--------
+ 16 files changed, 121 insertions(+), 31 deletions(-)
