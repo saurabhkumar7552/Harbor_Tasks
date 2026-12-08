@@ -1,0 +1,71 @@
+                {
+                    if (TrackTrivia)
+                    {
+                        LinesBefore ??= new List<StringSlice>();
+                        var line = new StringSlice(Line.Text, TriviaStart, Line.Start - 1, Line.NewLine);
+                        LinesBefore.Add(line);
+                        Line.Start = StartBeforeIndent;
+                    }
+                }
+                ContinueProcessingLine = false;
+                break;
+            }
+
+            bool isLast = i == OpenedBlocks.Count - 1;
+            if (ContinueProcessingLine)
+            {
+                ProcessNewBlocks(result, false);
+            }
+            if (isLast || !ContinueProcessingLine)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// First phase of the process, try to open new blocks.
+    /// </summary>
+    private void TryOpenBlocks()
+    {
+        int previousStart = -1;
+        while (ContinueProcessingLine)
+        {
+            // Security check so that the parser can't go into a crazy infinite loop if one extension is messing
+            if (previousStart == Start)
+            {
+                ThrowHelper.InvalidOperationException($"The parser is in an invalid infinite loop while trying to parse blocks at line [{LineIndex}] with line [{Line}]");
+            }
+            previousStart = Start;
+
+            // Eat indent spaces before checking the character
+            ParseIndent();
+
+            var parsers = Parsers.GetParsersForOpeningCharacter(CurrentChar);
+            var globalParsers = Parsers.GlobalParsers;
+
+            if (parsers != null)
+            {
+                if (TryOpenBlocks(parsers))
+                {
+                    RestartIndent();
+                    continue;
+                }
+            }
+
+            if (globalParsers != null && ContinueProcessingLine)
+            {
+                if (TryOpenBlocks(globalParsers))
+                {
+                    RestartIndent();
+                    continue;
+                }
+            }
+
+            break;
+        }
+    }
+
+    /// <summary>
+    /// Tries to open new blocks using the specified list of <see cref="BlockParser"/>
+    /// </summary>

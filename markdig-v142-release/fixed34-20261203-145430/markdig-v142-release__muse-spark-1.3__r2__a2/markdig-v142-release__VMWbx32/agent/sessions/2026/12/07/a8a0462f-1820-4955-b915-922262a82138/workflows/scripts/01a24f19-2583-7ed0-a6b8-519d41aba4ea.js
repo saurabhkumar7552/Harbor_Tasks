@@ -1,0 +1,14 @@
+export default async function workflow(host) {
+  const schema = { type: "object", required: ["complete","evidence","unresolved"], properties: { complete: {type:"boolean"}, evidence: {type:"array", items:{type:"string"}}, unresolved: {type:"array", items:{type:"string"}} } };
+  const tasks = [
+    "Pipe tables: inspect src/Markdig/Extensions/Tables/ (PipeTableBlockParser.cs, PipeTableParser.cs, PipeTableOptions.cs, PipeTableExtension.cs, TableColumnDefinition.cs, Table.cs, TableHelper.cs) and the normalize renderer for tables. Report how header/separator detection, empty separator cells, InferColumnWidthsFromSeparator, alignment, and normalization currently work. Return complete/evidence/unresolved.",
+    "Emoji/emphasis: inspect src/Markdig/Extensions/Emoji/ and src/Markdig/Parsers/Inlines/EmphasisInlineParser.cs plus LinkHelper.cs (Helpers). Report how emoji shortcodes/smileys are matched vs emphasis delimiters, and how Urilize handles non-ASCII. Return complete/evidence/unresolved.",
+    "Block parsing: inspect HeadingBlockParser/Setext handling, QuoteBlockParser lazy lines, ListBlockParser (empty items, indent on first item, blank-line ending per CommonMark ex 280), HtmlBlockParser (start/end conditions, char classes, declarations), ThematicBreak vs Setext underlines in quotes/lists. Report current behavior with file:line cites. Return complete/evidence/unresolved.",
+    "Definition lists + grid tables + positions: inspect Extensions/DefinitionLists/, Extensions/Tables/GridTableParser.cs, and Syntax/Blocks FindClosestBlock/FindBlockAtPosition helpers. Report continuation rules, marker spacing, tight-list paragraphs, grid open-cell pipe handling, and position lookup with definition groups. Return complete/evidence/unresolved.",
+    "Pipeline/renderers: inspect MarkdownPipelineBuilder.cs, MarkdownPipeline.cs, Renderers/Normalize/NormalizeRenderer.cs (PushIndent/PushHangingIndent), AutoIdentifiers, Roundtrip renderer autolinks, subscript/HTML-entity/CJK emphasis paths, blockquote ordered lists. Report nesting depth handling (if any), indent APIs, auto-identifier output. Return complete/evidence/unresolved.",
+    "Tests/spec infra: inspect src/Markdig.Tests/ layout, SpecFileGen, and how PipeTable GFM specs + normalization tests are wired (Configure gfm-pipetables?). Report test entry points relevant to new behavior. Return complete/evidence/unresolved."
+  ];
+  const reports = await parallel(tasks.map((input) => ({ input, schema })));
+  const synthesis = await agent({ input: `Synthesize these research reports into a file-by-file implementation map for the 1.2->1.4.2 upgrade: ${reports.map(r=>r.ref).join("\n")}`, schema });
+  return { reports, synthesis };
+}

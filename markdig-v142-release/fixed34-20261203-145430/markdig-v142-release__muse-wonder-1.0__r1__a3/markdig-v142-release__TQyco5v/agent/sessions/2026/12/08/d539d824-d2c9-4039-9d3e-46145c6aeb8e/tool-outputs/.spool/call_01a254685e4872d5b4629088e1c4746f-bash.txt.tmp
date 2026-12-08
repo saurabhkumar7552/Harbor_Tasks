@@ -1,0 +1,99 @@
+src/Markdig/Extensions/AutoLinks/AutoLinkExtension.cs:8:namespace Markdig.Extensions.AutoLinks;
+src/Markdig/Extensions/AutoLinks/AutoLinkExtension.cs:14:public class AutoLinkExtension(AutoLinkOptions? options) : IMarkdownExtension
+src/Markdig/Extensions/AutoLinks/AutoLinkExtension.cs:19:    public readonly AutoLinkOptions Options = options ?? new AutoLinkOptions();
+src/Markdig/Extensions/AutoLinks/AutoLinkExtension.cs:26:        if (!pipeline.InlineParsers.Contains<AutoLinkParser>())
+src/Markdig/Extensions/AutoLinks/AutoLinkExtension.cs:29:            pipeline.InlineParsers.Insert(0, new AutoLinkParser(Options));
+src/Markdig/Extensions/AutoLinks/AutoLinkOptions.cs:7:namespace Markdig.Extensions.AutoLinks;
+src/Markdig/Extensions/AutoLinks/AutoLinkOptions.cs:10:/// Represents the AutoLinkOptions type.
+src/Markdig/Extensions/AutoLinks/AutoLinkOptions.cs:12:public class AutoLinkOptions : LinkOptions
+src/Markdig/Extensions/AutoLinks/AutoLinkOptions.cs:15:    /// Initializes a new instance of the AutoLinkOptions class.
+src/Markdig/Extensions/AutoLinks/AutoLinkOptions.cs:17:    public AutoLinkOptions()
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:12:namespace Markdig.Extensions.AutoLinks;
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:18:public class AutoLinkParser : InlineParser
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:21:    /// Initializes a new instance of the <see cref="AutoLinkParser"/> class.
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:23:    public AutoLinkParser(AutoLinkOptions options)
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:42:    public readonly AutoLinkOptions Options;
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:85:        if (!IsAutoLinkValidInCurrentContext(processor, ref pendingEmphasis))
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:176:            IsAutoLink = true,
+src/Markdig/Extensions/AutoLinks/AutoLinkParser.cs:206:    private static bool IsAutoLinkValidInCurrentContext(InlineProcessor processor, ref ValueStringBuilder pendingEmphasis)
+src/Markdig/Syntax/Inlines/LinkInline.cs:194:    public bool IsAutoLink { get; set; }
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// This file is licensed under the BSD-Clause 2 license. 
+// See the license.txt file in the project root for more information.
+
+using Markdig.Helpers;
+using Markdig.Parsers;
+using Markdig.Renderers.Html;
+using Markdig.Syntax.Inlines;
+using System.Buffers;
+using System.Diagnostics;
+
+namespace Markdig.Extensions.AutoLinks;
+
+/// <summary>
+/// The inline parser used to for autolinks.
+/// </summary>
+/// <seealso cref="InlineParser" />
+public class AutoLinkParser : InlineParser
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="AutoLinkParser"/> class.
+    /// </summary>
+    public AutoLinkParser(AutoLinkOptions options)
+    {
+        Options = options ?? throw new ArgumentNullException(nameof(options));
+
+        OpeningCharacters =
+        [
+            'h', // for http:// and https://
+            'f', // for ftp://
+            'm', // for mailto:
+            't', // for tel:
+            'w', // for www.
+        ];
+
+        _validPreviousCharacters = SearchValues.Create(options.ValidPreviousCharacters);
+    }
+
+    /// <summary>
+    /// Gets or sets the options.
+    /// </summary>
+    public readonly AutoLinkOptions Options;
+
+    private readonly SearchValues<char> _validPreviousCharacters;
+
+    // This is a particularly expensive parser as it gets called for many common letters.
+    /// <summary>
+    /// Attempts to match the parser at the current position.
+    /// </summary>
+    public override bool Match(InlineProcessor processor, ref StringSlice slice)
+    {
+        // Previous char must be a whitespace or a punctuation
+        var previousChar = slice.PeekCharExtra(-1);
+        if (!previousChar.IsWhiteSpaceOrZero() && !_validPreviousCharacters.Contains(previousChar))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> span = slice.AsSpan();
+
+        Debug.Assert(span[0] is 'h' or 'f' or 'm' or 't' or 'w');
+
+        // Precheck URL
+        bool mayBeValid = span.Length >= 4 && span[0] switch
+        {
+            'h' => span.StartsWith("https://", StringComparison.Ordinal) || span.StartsWith("http://", StringComparison.Ordinal),
+            'w' => span.StartsWith("www.", StringComparison.Ordinal), // We won't match http:/www. or /www.xxx
+            'f' => span.StartsWith("ftp://", StringComparison.Ordinal),
+            'm' => span.StartsWith("mailto:", StringComparison.Ordinal),
+            _ => span.StartsWith("tel:", StringComparison.Ordinal),
+        };
+
+        return mayBeValid && MatchCore(processor, ref slice);
+    }
+
+    private bool MatchCore(InlineProcessor processor, ref StringSlice slice)
+    {
+        char c = slice.CurrentChar;
+        var startPosition = slice.Start;
+

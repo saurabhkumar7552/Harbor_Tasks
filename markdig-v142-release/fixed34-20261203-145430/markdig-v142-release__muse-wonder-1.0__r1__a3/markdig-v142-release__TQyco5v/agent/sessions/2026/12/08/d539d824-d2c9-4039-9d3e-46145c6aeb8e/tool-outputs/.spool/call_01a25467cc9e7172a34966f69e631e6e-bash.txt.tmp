@@ -1,0 +1,106 @@
+    {
+        Options = options ?? throw new ArgumentNullException(nameof(options));
+        OpeningCharacters = ['[', ']', '!'];
+    }
+
+    /// <summary>
+    /// Gets or sets the options.
+    /// </summary>
+    public readonly LinkOptions Options;
+
+    /// <summary>
+    /// Attempts to match the parser at the current position.
+    /// </summary>
+    public override bool Match(InlineProcessor processor, ref StringSlice slice)
+    {
+        // The following methods are inspired by the "An algorithm for parsing nested emphasis and links"
+        // at the end of the CommonMark specs.
+
+        var c = slice.CurrentChar;
+
+        var startPosition = processor.GetSourcePosition(slice.Start, out int line, out int column);
+
+        bool isImage = false;
+        if (c == '!')
+        {
+            isImage = true;
+            c = slice.NextChar();
+            if (c != '[')
+            {
+                return false;
+            }
+        }
+        string? label;
+        SourceSpan labelWithTriviaSpan = SourceSpan.Empty;
+        switch (c)
+        {
+            case '[':
+                // If this is not an image, we may have a reference link shortcut
+                // so we try to resolve it here
+                var saved = slice;
+
+                SourceSpan labelSpan;
+                // If the label is followed by either a ( or a [, this is not a shortcut
+                if (processor.TrackTrivia)
+                {
+                    if (LinkHelper.TryParseLabelTrivia(ref slice, out label, out labelSpan))
+                    {
+                        labelWithTriviaSpan.Start = labelSpan.Start; // skip opening [
+                        labelWithTriviaSpan.End = labelSpan.End; // skip closing ]
+                        if (!processor.Document.ContainsLinkReferenceDefinition(label))
+                        {
+                            label = null;
+                        }
+                    }
+                }
+                else
+                {
+                    if (LinkHelper.TryParseLabel(ref slice, out label, out labelSpan))
+                    {
+                        if (!processor.Document.ContainsLinkReferenceDefinition(label))
+                        {
+                            label = null;
+                        }
+                    }
+                }
+                slice = saved;
+
+                // Else we insert a LinkDelimiter
+                slice.SkipChar();
+                var linkDelimiter = new LinkDelimiterInline(this)
+                {
+                    Type = DelimiterType.Open,
+                    Label = label,
+                    LabelSpan = processor.GetSourcePositionFromLocalSpan(labelSpan),
+                    IsImage = isImage,
+                    Span = new SourceSpan(startPosition, processor.GetSourcePosition(slice.Start - 1)),
+                    Line = line,
+                    Column = column
+                };
+
+                if (processor.TrackTrivia)
+                {
+                    linkDelimiter.LabelWithTrivia = new StringSlice(slice.Text, labelWithTriviaSpan.Start, labelWithTriviaSpan.End);
+                }
+
+                processor.Inline = linkDelimiter;
+                return true;
+
+            case ']':
+                slice.SkipChar();
+                if (processor.Inline != null)
+                {
+                    if (TryProcessLinkOrImage(processor, ref slice))
+                    {
+                        return true;
+                    }
+                }
+
+                // If we don’t find one, we return a literal slice node ].
+                // (Done after by the LiteralInline parser)
+                return false;
+        }
+
+        // We don't have an emphasis
+        return false;
+    }

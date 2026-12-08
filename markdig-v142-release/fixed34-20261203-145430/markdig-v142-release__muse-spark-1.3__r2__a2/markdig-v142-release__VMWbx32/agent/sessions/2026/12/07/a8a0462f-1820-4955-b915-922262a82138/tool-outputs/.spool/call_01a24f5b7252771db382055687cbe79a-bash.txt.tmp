@@ -1,0 +1,71 @@
+        // Process any current block potentially opened
+        for (int i = 1; i < OpenedBlocks.Count; i++)
+        {
+            var block = OpenedBlocks[i].Block;
+
+            ParseIndent();
+
+            // If we have a paragraph block, we want to try to match other blocks before trying the Paragraph
+            if (block.IsParagraphBlock)
+            {
+                break;
+            }
+
+            // Else tries to match the Default with the current line
+            var parser = block.Parser!;
+
+            // If we have a discard, we can remove it from the current state
+            UpdateLastBlockAndContainer(i);
+            var result = parser.TryContinue(this, block);
+            if (result == BlockState.Skip)
+            {
+                continue;
+            }
+
+            if (result == BlockState.None)
+            {
+                break;
+            }
+
+            RestartIndent();
+
+            // In case the BlockParser has modified the BlockProcessor we are iterating on
+            if (i >= OpenedBlocks.Count)
+            {
+                i = OpenedBlocks.Count - 1;
+            }
+
+            // If a parser is adding a block, it must be the last of the list
+            if ((i + 1) < OpenedBlocks.Count && NewBlocks.Count > 0)
+            {
+                ThrowHelper.InvalidOperationException("A pending parser cannot add a new block when it is not the last pending block");
+            }
+
+            // If we have a leaf block
+            if (block.IsLeafBlock && NewBlocks.Count == 0)
+            {
+                ContinueProcessingLine = false;
+                if (!result.IsDiscard())
+                {
+                    if (TrackTrivia)
+                    {
+                        if (block is FencedCodeBlock && block.Parent is ListItemBlock)
+                        {
+                            // the line was already given to the parent, rendering will ignore that parent line.
+                            // The child FencedCodeBlock should get the eaten whitespace at start of the line.
+                            UnwindAllIndents();
+                        }
+                    }
+
+                    Unsafe.As<LeafBlock>(block).AppendLine(ref Line, Column, LineIndex, CurrentLineStartPosition, TrackTrivia);
+                }
+            }
+
+            // A block is open only if it has a Continue state.
+            // otherwise it is a Break state, and we don't keep it opened
+            block.IsOpen = result == BlockState.Continue || result == BlockState.ContinueDiscard;
+
+            if (result == BlockState.BreakDiscard)
+            {
+                if (Line.IsEmpty)
+                {

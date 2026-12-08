@@ -1,0 +1,192 @@
+                if (processor.Inline != null)
+                {
+                    if (TryProcessLinkOrImage(processor, ref slice))
+                    {
+                        return true;
+                    }
+                }
+
+                // If we don’t find one, we return a literal slice node ].
+                // (Done after by the LiteralInline parser)
+                return false;
+        }
+
+        // We don't have an emphasis
+        return false;
+    }
+
+    private bool ProcessLinkReference(
+        InlineProcessor state,
+        StringSlice text,
+        string label,
+        SourceSpan labelWithriviaSpan,
+        bool isShortcut,
+        SourceSpan labelSpan,
+        LinkDelimiterInline parent,
+        int endPosition,
+        LocalLabel localLabel)
+    {
+        if (!state.Document.TryGetLinkReferenceDefinition(label, out LinkReferenceDefinition? linkRef))
+        {
+            return false;
+        }
+
+        Inline? link = null;
+        // Try to use a callback directly defined on the LinkReferenceDefinition
+        if (linkRef.CreateLinkInline != null)
+        {
+            link = linkRef.CreateLinkInline(state, linkRef, parent.FirstChild);
+            link.Span = new SourceSpan(parent.Span.Start, endPosition);
+            link.Line = parent.Line;
+            link.Column = parent.Column;
+        }
+
+        // Create a default link if the callback was not found
+        if (link is null)
+        {
+            // Inline Link
+            var linkInline = new LinkInline()
+            {
+                Url = HtmlHelper.Unescape(linkRef.Url, removeBackSlash: false),
+                Title = HtmlHelper.Unescape(linkRef.Title, removeBackSlash: false),
+                Label = label,
+                LabelSpan = labelSpan,
+                UrlSpan = linkRef.UrlSpan,
+                IsImage = parent.IsImage,
+                IsShortcut = isShortcut,
+                Reference = linkRef,
+                Span = new SourceSpan(parent.Span.Start, endPosition),
+                Line = parent.Line,
+                Column = parent.Column,
+            };
+
+            if (state.TrackTrivia)
+            {
+                linkInline.LabelWithTrivia = new StringSlice(text.Text, labelWithriviaSpan.Start, labelWithriviaSpan.End);
+                linkInline.LinkRefDefLabel = linkRef.Label;
+                linkInline.LinkRefDefLabelWithTrivia = linkRef.LabelWithTrivia;
+                linkInline.LocalLabel = localLabel;
+            }
+
+            if (Options.OpenInNewWindow)
+            {
+                linkInline.GetAttributes().AddPropertyIfNotExist("target", "_blank");
+            }
+
+            link = linkInline;
+        }
+
+        if (link is ContainerInline containerLink)
+        {
+            var child = parent.FirstChild;
+                if (LinkHelper.TryParseInlineLink(ref text, out string? url, out string? title, out SourceSpan linkSpan, out SourceSpan titleSpan))
+                {
+                    // Inline Link
+                    link = new LinkInline()
+                    {
+                        Url = HtmlHelper.Unescape(url, removeBackSlash: false),
+                        Title = title is null ? null : HtmlHelper.Unescape(title, removeBackSlash: false),
+                        IsImage = openParent.IsImage,
+                        LabelSpan = openParent.LabelSpan,
+                        UrlSpan = inlineState.GetSourcePositionFromLocalSpan(linkSpan),
+                        TitleSpan = inlineState.GetSourcePositionFromLocalSpan(titleSpan),
+                        Span = new SourceSpan(openParent.Span.Start, inlineState.GetSourcePosition(text.Start - 1)),
+                        Line = openParent.Line,
+                        Column = openParent.Column,
+                    };
+                }
+            }
+
+            if (link is not null)
+            {
+                openParent.ReplaceBy(link);
+                // Notifies processor as we are creating an inline locally
+                inlineState.Inline = link;
+
+                // Process emphasis delimiters
+                inlineState.PostProcessInlines(0, link, null, false);
+
+                // If we have a link (and not an image),
+                // we also set all [ delimiters before the opening delimiter to inactive.
+                // (This will prevent us from getting links within links.)
+                if (!openParent.IsImage)
+                {
+                    MarkParentAsInactive(parentDelimiter);
+                }
+
+                link.IsClosed = true;
+
+                return true;
+            }
+
+            text = savedText;
+        }
+
+        var labelSpan = SourceSpan.Empty;
+        string? label = null;
+        bool isLabelSpanLocal = true;
+
+        bool isShortcut = false;
+        LocalLabel localLabel = LocalLabel.Local;
+        // Handle Collapsed links
+        if (text.CurrentChar == '[')
+        {
+            if (text.PeekChar() == ']')
+            {
+                label = openParent.Label;
+                labelSpan = openParent.LabelSpan;
+                isLabelSpanLocal = false;
+                localLabel = LocalLabel.Empty;
+                text.SkipChar(); // Skip [
+                text.SkipChar(); // Skip ]
+            }
+        }
+        else
+        {
+            localLabel = LocalLabel.None;
+            label = openParent.Label;
+            isShortcut = true;
+        }
+
+        if (label != null || LinkHelper.TryParseLabelTrivia(ref text, true, out label, out labelSpan))
+        {
+            var labelWithTrivia = new SourceSpan(labelSpan.Start, labelSpan.End);
+            if (isLabelSpanLocal)
+            {
+                labelSpan = inlineState.GetSourcePositionFromLocalSpan(labelSpan);
+            }
+
+            if (ProcessLinkReference(inlineState, text, label!, labelWithTrivia, isShortcut, labelSpan, openParent, inlineState.GetSourcePosition(text.Start - 1), localLabel))
+            {
+                // Remove the open parent
+                openParent.Remove();
+                if (!openParent.IsImage)
+                {
+                    MarkParentAsInactive(parentDelimiter);
+                }
+                return true;
+            }
+            else if (text.CurrentChar != ']' && text.CurrentChar != '[')
+            {
+                return false;
+            }
+        }
+
+        // We have a nested [ ]
+        // firstParent.Remove();
+        // The opening [ will be transformed to a literal followed by all the children of the [
+
+        var literal = new LiteralInline()
+        {
+            Span = openParent.Span,
+            Content = new StringSlice(openParent.IsImage ? "![" : "[")
+        };
+
+        inlineState.Inline = openParent.ReplaceBy(literal);
+        return false;
+
+        static LinkInline? TryParseInlineLinkTrivia(ref StringSlice text, InlineProcessor inlineState, LinkDelimiterInline openParent)
+        {
+            if (LinkHelper.TryParseInlineLinkTrivia(
+                ref text,
+                out string? url,

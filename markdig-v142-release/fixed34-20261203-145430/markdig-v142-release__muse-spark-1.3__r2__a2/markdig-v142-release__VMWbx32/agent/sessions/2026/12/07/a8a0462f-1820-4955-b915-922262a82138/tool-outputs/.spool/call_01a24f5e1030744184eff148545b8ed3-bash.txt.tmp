@@ -1,0 +1,102 @@
+    private void ProcessNewBlocks(BlockState result, bool allowClosing)
+    {
+        var newBlocks = NewBlocks;
+        while (newBlocks.Count > 0)
+        {
+            var block = newBlocks.Pop();
+            Debug.Assert(block.Parser is not null, $"The new block [{block.GetType()}] must have a valid Parser property");
+
+            if (block.Parser is null)
+            {
+                ThrowHelper.InvalidOperationException($"The new block [{block.GetType()}] must have a valid Parser property");
+            }
+
+            block.Line = LineIndex;
+
+            // If we have a leaf block
+            if (block.IsLeafBlock)
+            {
+                if (!result.IsDiscard())
+                {
+                    if (TrackTrivia)
+                    {
+                        if (block.IsParagraphBlock || block is HtmlBlock)
+                        {
+                            UnwindAllIndents();
+                        }
+                    }
+
+                    Unsafe.As<LeafBlock>(block).AppendLine(ref Line, Column, LineIndex, CurrentLineStartPosition, TrackTrivia);
+                }
+
+                if (newBlocks.Count > 0)
+                {
+                    Debug.Assert(false, "The NewBlocks is not empty. This is happening if a LeafBlock is not the last to be pushed");
+                    ThrowHelper.InvalidOperationException(
+                        "The NewBlocks is not empty. This is happening if a LeafBlock is not the last to be pushed");
+                }
+            }
+
+            if (allowClosing)
+            {
+                // Close any previous blocks not opened
+                CloseAll(false);
+            }
+
+            // If previous block is a container, add the new block as a children of the previous block
+            if (block.Parent is null)
+            {
+                UpdateLastBlockAndContainer();
+                CurrentContainer!.Add(block);
+            }
+
+            block.IsOpen = result.IsContinue();
+
+            // Add a block BlockProcessor to the stack (and leave it opened)
+            OpenedBlocks.Add(block);
+
+            if (block.IsLeafBlock)
+            {
+                ContinueProcessingLine = false;
+                return;
+            }
+        }
+
+        ContinueProcessingLine = !result.IsDiscard();
+    }
+
+    private void ResetLine(StringSlice newLine, int column)
+    {
+        Line = newLine;
+        Column = column;
+        ColumnBeforeIndent = 0;
+        StartBeforeIndent = Start;
+        originalLineStart = newLine.Start - column;
+        TriviaStart = newLine.Start;
+    }
+
+
+    [MemberNotNull(nameof(Document), nameof(Parsers))]
+    internal void Setup(MarkdownDocument document, BlockParserList parsers, MarkdownParserContext? context, bool trackTrivia)
+    {
+        if (document is null) ThrowHelper.ArgumentNullException(nameof(document));
+        if (parsers is null) ThrowHelper.ArgumentNullException(nameof(parsers));
+
+        Document = document;
+        Parsers = parsers;
+        Context = context;
+        TrackTrivia = trackTrivia;
+    }
+
+    private void Reset()
+    {
+        Document = null!;
+        Parsers = null!;
+        Context = null;
+        CurrentContainer = null;
+        CurrentBlock = null;
+        LastBlock = null;
+
+        TrackTrivia = false;
+        SkipFirstUnwindSpace = false;
+        ContinueProcessingLine = false;

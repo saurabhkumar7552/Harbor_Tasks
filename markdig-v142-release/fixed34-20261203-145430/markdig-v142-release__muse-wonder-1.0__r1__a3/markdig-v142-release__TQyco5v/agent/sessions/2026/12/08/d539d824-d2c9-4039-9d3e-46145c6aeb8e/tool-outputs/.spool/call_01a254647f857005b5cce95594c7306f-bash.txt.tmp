@@ -1,0 +1,141 @@
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, false));
+    }
+
+    [TestCase("Header identifiers in HTML", "header-identifiers-in-html")]
+    [TestCase("* Dogs*?--in *my* house?", "-dogs--in-my-house")]
+    [TestCase("[HTML], [S5], or [RTF]?", "html-s5-or-rtf")]
+    [TestCase("3. Applications", "3-applications")]
+    [TestCase("33", "33")]
+    public void TestUrilizeGfm(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.UrilizeAsGfm(input));
+    }
+
+    [TestCase("abc", "abc")]
+    [TestCase("a-c", "a-c")]
+    [TestCase("a c", "a-c")]
+    [TestCase("a_c", "a_c")]
+    [TestCase("a.c", "a.c")]
+    [TestCase("a,c", "ac")]
+    [TestCase("a--", "a")] // Not Pandoc-equivalent: a--
+    [TestCase("a__", "a")] // Not Pandoc-equivalent: a__
+    [TestCase("a..", "a")] // Not Pandoc-equivalent: a..
+    [TestCase("a??", "a")]
+    [TestCase("a  ", "a")]
+    [TestCase("a--d", "a-d")]
+    [TestCase("a__d", "a_d")]
+    [TestCase("a??d", "ad")]
+    [TestCase("a  d", "a-d")]
+    [TestCase("a..d", "a.d")]
+    [TestCase("-bc", "bc")]
+    [TestCase("_bc", "bc")]
+    [TestCase(" bc", "bc")]
+    [TestCase("?bc", "bc")]
+    [TestCase(".bc", "bc")]
+    [TestCase("a-.-", "a")] // Not Pandoc equivalent: a-.-
+    public void TestUrilizeOnlyAscii_Simple(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+    }
+
+    [TestCase("bær", "baer")]
+    [TestCase("bør", "boer")]
+    [TestCase("bΘr", "br")]
+    [TestCase("四五", "")]
+    public void TestUrilizeOnlyAscii_NonAscii(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+    }
+
+    [TestCase("bár", "bar")]
+    [TestCase("àrrivé", "arrive")]
+    public void TestUrilizeOnlyAscii_Normalization(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+    }
+
+    // Tests for NormalizeScandinavianOrGermanChar method mappings
+    // These special characters are always normalized (both allowOnlyAscii=true and false)
+    // 
+    // Note: When allowOnlyAscii=true, NFD (Canonical Decomposition) is applied first:
+    // - German umlauts ä,ö,ü decompose to base letter + combining mark (ü -> u + ¨)
+    //   The combining mark is then stripped, leaving just the base letter (ü -> u)
+    // - å decomposes similarly (å -> a + ˚ -> a)
+    // - But ø, æ, ß, þ, ð do NOT decompose, so they use NormalizeScandinavianOrGermanChar
+    //
+    // When allowOnlyAscii=false, NormalizeScandinavianOrGermanChar is used for ALL special chars
+    
+    // German ß (Eszett/sharp s) - does NOT decompose with NFD
+    [TestCase("Straße", "strasse")]    // ß -> ss (both allowOnlyAscii=true and false)
+    
+    // Scandinavian æ, ø - do NOT decompose with NFD
+    [TestCase("æble", "aeble")]        // æ -> ae (both modes)
+    [TestCase("Ærø", "aeroe")]         // Æ -> Ae, ø -> oe (both modes, then lowercase)
+    [TestCase("København", "koebenhavn")] // ø -> oe (both modes)
+    [TestCase("Øresund", "oeresund")]  // Ø -> Oe (both modes, then lowercase)
+    
+    // Icelandic þ, ð - do NOT decompose with NFD
+    [TestCase("þing", "thing")]        // þ (thorn) -> th (both modes)
+    [TestCase("bað", "bad")]           // ð (eth) -> d (both modes)
+    
+    // Mixed special characters (only chars that behave same in both modes)
+    [TestCase("øst-æble", "oest-aeble")] // ø->oe, æ->ae (both modes)
+    public void TestUrilizeScandinavianGermanChars(string input, string expectedResult)
+    {
+        // These transformations apply regardless of allowOnlyAscii flag
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, false));
+    }
+    
+    // Tests specific to allowOnlyAscii=true behavior
+    // German umlauts (ä, ö, ü) and å decompose with NFD, so they become base letter only
+    [TestCase("schön", "schon")]       // ö decomposes to o (NFD strips combining mark)
+    [TestCase("Mädchen", "madchen")]   // ä decomposes to a
+    [TestCase("Übung", "ubung")]       // Ü decomposes to U (then lowercase to u)
+    [TestCase("Düsseldorf", "dusseldorf")] // ü decomposes to u
+    [TestCase("Käse", "kase")]         // ä decomposes to a
+    [TestCase("gå", "ga")]             // å decomposes to a
+    [TestCase("Ålesund", "alesund")]   // Å decomposes to A (then lowercase)
+    [TestCase("grüßen", "grussen")]    // ü decomposes to u, ß -> ss
+    [TestCase("Þór", "thor")]          // Þ -> Th, ó decomposes to o (then lowercase)
+    [TestCase("Íslandsbanki", "islandsbanki")] // Í decomposes to I (then lowercase)
+    public void TestUrilizeOnlyAscii_GermanUmlautsDecompose(string input, string expectedResult)
+    {
+        // With allowOnlyAscii=true, these characters decompose via NFD and lose their diacritics
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+    }
+    
+    // Tests specific to allowOnlyAscii=false behavior
+    // All special chars use NormalizeScandinavianOrGermanChar (including ä, ö, ü, å)
+    [TestCase("schön", "schoen")]      // ö -> oe (NormalizeScandinavianOrGermanChar)
+    [TestCase("Mädchen", "maedchen")]  // ä -> ae
+    [TestCase("Übung", "uebung")]      // Ü -> Ue (then lowercase)
+    [TestCase("Düsseldorf", "duesseldorf")] // ü -> ue
+    [TestCase("Käse", "kaese")]        // ä -> ae
+    [TestCase("gå", "gaa")]            // å -> aa
+    [TestCase("Ålesund", "aalesund")]  // Å -> Aa (then lowercase)
+    [TestCase("grüßen", "gruessen")]   // ü -> ue, ß -> ss
+    [TestCase("Þór", "thór")]          // Þ -> Th (then lowercase 'th'), ó is kept as-is
+    [TestCase("Íslandsbanki", "íslandsbanki")] // í is kept as-is when allowOnlyAscii=false
+    public void TestUrilizeNonAscii_GermanUmlautsExpanded(string input, string expectedResult)
+    {
+        // With allowOnlyAscii=false, these characters use NormalizeScandinavianOrGermanChar
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, false));
+    }
+    
+    [TestCase("123", "")]
+    [TestCase("1,-b", "b")]
+    [TestCase("b1,-", "b1")] // Not Pandoc equivalent: b1-
+    [TestCase("ab3", "ab3")]
+    [TestCase("ab3de", "ab3de")]
+    public void TestUrilizeOnlyAscii_Numeric(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, true));
+    }
+
+    [TestCase("一二三四五", "一二三四五")]
+    [TestCase("一,-b", "一-b")]
+    public void TestUrilizeNonAscii_NonAsciiNumeric(string input, string expectedResult)
+    {
+        Assert.AreEqual(expectedResult, LinkHelper.Urilize(input, false));
+    }
