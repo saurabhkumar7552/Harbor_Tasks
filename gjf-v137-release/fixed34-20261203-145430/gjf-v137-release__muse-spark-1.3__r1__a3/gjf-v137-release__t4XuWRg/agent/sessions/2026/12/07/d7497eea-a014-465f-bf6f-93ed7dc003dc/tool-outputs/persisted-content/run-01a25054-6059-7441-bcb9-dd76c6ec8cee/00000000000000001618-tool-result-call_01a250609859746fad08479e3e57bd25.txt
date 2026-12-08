@@ -1,0 +1,222 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/JavacTokens.java`.
+1|/*
+2| * Copyright 2016 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java;
+16|
+17|import static com.google.common.base.Preconditions.checkArgument;
+18|import static com.google.common.collect.ImmutableList.toImmutableList;
+19|
+20|import com.google.common.collect.ImmutableList;
+21|import com.sun.tools.javac.parser.JavaTokenizer;
+22|import com.sun.tools.javac.parser.Scanner;
+23|import com.sun.tools.javac.parser.ScannerFactory;
+24|import com.sun.tools.javac.parser.Tokens.Comment;
+25|import com.sun.tools.javac.parser.Tokens.Comment.CommentStyle;
+26|import com.sun.tools.javac.parser.Tokens.Token;
+27|import com.sun.tools.javac.parser.Tokens.TokenKind;
+28|import com.sun.tools.javac.util.Context;
+29|import java.util.HashMap;
+30|import java.util.Map;
+31|import java.util.Set;
+32|
+33|/** A wrapper around javac's lexer. */
+34|final class JavacTokens {
+35|
+36|  /** The lexer eats terminal comments, so feed it one we don't care about. */
+37|  // TODO(b/33103797): fix javac and remove the work-around
+38|  private static final CharSequence EOF_COMMENT = "\n//EOF";
+39|
+40|  /** An unprocessed input token, including whitespace and comments. */
+41|  static class RawTok {
+42|    private final String stringVal;
+43|    private final TokenKind kind;
+44|    private final int pos;
+45|    private final int endPos;
+46|
+47|    RawTok(String stringVal, TokenKind kind, int pos, int endPos) {
+48|      this.stringVal = stringVal;
+49|      this.kind = kind;
+50|      this.pos = pos;
+51|      this.endPos = endPos;
+52|    }
+53|
+54|    /** The token kind, or {@code null} for whitespace and comments. */
+55|    public TokenKind kind() {
+56|      return kind;
+57|    }
+58|
+59|    /** The start position. */
+60|    public int pos() {
+61|      return pos;
+62|    }
+63|
+64|    /** The end position. */
+65|    public int endPos() {
+66|      return endPos;
+67|    }
+68|
+69|    /** The escaped string value of a literal, or {@code null} for other tokens. */
+70|    public String stringVal() {
+71|      return stringVal;
+72|    }
+73|  }
+74|
+75|  /** Lex the input and return a list of {@link RawTok}s. */
+76|  public static ImmutableList<RawTok> getTokens(
+77|      String source, Context context, Set<TokenKind> stopTokens) {
+78|    if (source == null) {
+79|      return ImmutableList.of();
+80|    }
+81|    ScannerFactory fac = ScannerFactory.instance(context);
+82|    char[] buffer = (source + EOF_COMMENT).toCharArray();
+83|    CommentSavingTokenizer tokenizer = new CommentSavingTokenizer(fac, buffer, buffer.length);
+84|    Scanner scanner = new AccessibleScanner(fac, tokenizer);
+85|    ImmutableList.Builder<RawTok> tokens = ImmutableList.builder();
+86|    int end = source.length();
+87|    int last = 0;
+88|    do {
+89|      scanner.nextToken();
+90|      Token t = scanner.token();
+91|      if (t.comments != null) {
+92|        for (CommentWithTextAndPosition c : getComments(t, tokenizer.comments())) {
+93|          if (last < c.getSourcePos(0)) {
+94|            tokens.add(new RawTok(null, null, last, c.getSourcePos(0)));
+95|          }
+96|          tokens.add(
+97|              new RawTok(null, null, c.getSourcePos(0), c.getSourcePos(0) + c.getText().length()));
+98|          last = c.getSourcePos(0) + c.getText().length();
+99|        }
+100|      }
+101|      if (stopTokens.contains(t.kind)) {
+102|        if (t.kind != TokenKind.EOF) {
+103|          end = t.pos;
+104|        }
+105|        break;
+106|      }
+107|      if (last < t.pos) {
+108|        tokens.add(new RawTok(null, null, last, t.pos));
+109|      }
+110|      tokens.add(
+111|          new RawTok(
+112|              t.kind == TokenKind.STRINGLITERAL ? "\"" + t.stringVal() + "\"" : null,
+113|              t.kind,
+114|              t.pos,
+115|              t.endPos));
+116|      last = t.endPos;
+117|    } while (scanner.token().kind != TokenKind.EOF);
+118|    if (last < end) {
+119|      tokens.add(new RawTok(null, null, last, end));
+120|    }
+121|    return tokens.build();
+122|  }
+123|
+124|  private static ImmutableList<CommentWithTextAndPosition> getComments(
+125|      Token token, Map<Comment, CommentWithTextAndPosition> comments) {
+126|    if (token.comments == null) {
+127|      return ImmutableList.of();
+128|    }
+129|    // javac stores the comments in reverse declaration order
+130|    return token.comments.stream().map(comments::get).collect(toImmutableList()).reverse();
+131|  }
+132|
+133|  /** A {@link JavaTokenizer} that saves comments. */
+134|  static class CommentSavingTokenizer extends JavaTokenizer {
+135|
+136|    private final Map<Comment, CommentWithTextAndPosition> comments = new HashMap<>();
+137|
+138|    CommentSavingTokenizer(ScannerFactory fac, char[] buffer, int length) {
+139|      super(fac, buffer, length);
+140|    }
+141|
+142|    Map<Comment, CommentWithTextAndPosition> comments() {
+143|      return comments;
+144|    }
+145|
+146|    @Override
+147|    protected Comment processComment(int pos, int endPos, CommentStyle style) {
+148|      char[] buf = getRawCharactersReflectively(pos, endPos);
+149|      Comment comment = super.processComment(pos, endPos, style);
+150|      CommentWithTextAndPosition commentWithTextAndPosition =
+151|          new CommentWithTextAndPosition(pos, endPos, new String(buf));
+152|      comments.put(comment, commentWithTextAndPosition);
+153|      return comment;
+154|    }
+155|
+156|    private char[] getRawCharactersReflectively(int beginIndex, int endIndex) {
+157|      Object instance;
+158|      try {
+159|        instance = JavaTokenizer.class.getDeclaredField("reader").get(this);
+160|      } catch (ReflectiveOperationException e) {
+161|        instance = this;
+162|      }
+163|      try {
+164|        return (char[])
+165|            instance
+166|                .getClass()
+167|                .getMethod("getRawCharacters", int.class, int.class)
+168|                .invoke(instance, beginIndex, endIndex);
+169|      } catch (ReflectiveOperationException e) {
+170|        throw new LinkageError(e.getMessage(), e);
+171|      }
+172|    }
+173|  }
+174|
+175|  /** A {@link Comment} that saves its text and start position. */
+176|  static class CommentWithTextAndPosition {
+177|
+178|    private final int pos;
+179|    private final int endPos;
+180|    private final String text;
+181|
+182|    public CommentWithTextAndPosition(int pos, int endPos, String text) {
+183|      this.pos = pos;
+184|      this.endPos = endPos;
+185|      this.text = text;
+186|    }
+187|
+188|    /**
+189|     * Returns the source position of the character at index {@code index} in the comment text.
+190|     *
+191|     * <p>The handling of javadoc comments in javac has more logic to skip over leading whitespace
+192|     * and '*' characters when indexing into doc comments, but we don't need any of that.
+193|     */
+194|    public int getSourcePos(int index) {
+195|      checkArgument(
+196|          0 <= index && index < (endPos - pos),
+197|          "Expected %s in the range [0, %s)",
+198|          index,
+199|          endPos - pos);
+200|      return pos + index;
+201|    }
+202|
+203|    public String getText() {
+204|      return text;
+205|    }
+206|
+207|    @Override
+208|    public String toString() {
+209|      return String.format("Comment: '%s'", getText());
+210|    }
+211|  }
+212|
+213|  // Scanner(ScannerFactory, JavaTokenizer) is protected
+214|  static class AccessibleScanner extends Scanner {
+215|    protected AccessibleScanner(ScannerFactory fac, JavaTokenizer tokenizer) {
+216|      super(fac, tokenizer);
+217|    }
+218|  }
+219|
+220|  private JavacTokens() {}
+221|}

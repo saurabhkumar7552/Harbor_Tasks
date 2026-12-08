@@ -1,0 +1,149 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/javadoc/JavadocFormatter.java`.
+1|/*
+2| * Copyright 2016 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java.javadoc;
+16|
+17|import static com.google.googlejavaformat.java.javadoc.JavadocLexer.lex;
+18|import static com.google.googlejavaformat.java.javadoc.Token.Type.BR_TAG;
+19|import static com.google.googlejavaformat.java.javadoc.Token.Type.PARAGRAPH_OPEN_TAG;
+20|import static java.util.regex.Pattern.CASE_INSENSITIVE;
+21|import static java.util.regex.Pattern.compile;
+22|
+23|import com.google.common.collect.ImmutableList;
+24|import com.google.googlejavaformat.java.javadoc.JavadocLexer.LexException;
+25|import java.util.List;
+26|import java.util.regex.Matcher;
+27|import java.util.regex.Pattern;
+28|
+29|/**
+30| * Entry point for formatting Javadoc.
+31| *
+32| * <p>This stateless class reads tokens from the stateful lexer and translates them to "requests"
+33| * and "writes" to the stateful writer. It also munges tokens into "standardized" forms. Finally, it
+34| * performs postprocessing to convert the written Javadoc to a one-liner if possible or to leave a
+35| * single blank line if it's empty.
+36| */
+37|public final class JavadocFormatter {
+38|
+39|  static final int MAX_LINE_LENGTH = 100;
+40|
+41|  /**
+42|   * Formats the given Javadoc comment, which must start with ∕✱✱ and end with ✱∕. The output will
+43|   * start and end with the same characters.
+44|   */
+45|  public static String formatJavadoc(String input, int blockIndent) {
+46|    ImmutableList<Token> tokens;
+47|    try {
+48|      tokens = lex(input);
+49|    } catch (LexException e) {
+50|      return input;
+51|    }
+52|    String result = render(tokens, blockIndent);
+53|    return makeSingleLineIfPossible(blockIndent, result);
+54|  }
+55|
+56|  private static String render(List<Token> input, int blockIndent) {
+57|    JavadocWriter output = new JavadocWriter(blockIndent);
+58|    for (Token token : input) {
+59|      switch (token.getType()) {
+60|        case BEGIN_JAVADOC -> output.writeBeginJavadoc();
+61|        case END_JAVADOC -> {
+62|          output.writeEndJavadoc();
+63|          return output.toString();
+64|        }
+65|        case FOOTER_JAVADOC_TAG_START -> output.writeFooterJavadocTagStart(token);
+66|        case SNIPPET_BEGIN -> output.writeSnippetBegin(token);
+67|        case SNIPPET_END -> output.writeSnippetEnd(token);
+68|        case LIST_OPEN_TAG -> output.writeListOpen(token);
+69|        case LIST_CLOSE_TAG -> output.writeListClose(token);
+70|        case LIST_ITEM_OPEN_TAG -> output.writeListItemOpen(token);
+71|        case HEADER_OPEN_TAG -> output.writeHeaderOpen(token);
+72|        case HEADER_CLOSE_TAG -> output.writeHeaderClose(token);
+73|        case PARAGRAPH_OPEN_TAG -> output.writeParagraphOpen(standardizePToken(token));
+74|        case BLOCKQUOTE_OPEN_TAG, BLOCKQUOTE_CLOSE_TAG -> output.writeBlockquoteOpenOrClose(token);
+75|        case PRE_OPEN_TAG -> output.writePreOpen(token);
+76|        case PRE_CLOSE_TAG -> output.writePreClose(token);
+77|        case CODE_OPEN_TAG -> output.writeCodeOpen(token);
+78|        case CODE_CLOSE_TAG -> output.writeCodeClose(token);
+79|        case TABLE_OPEN_TAG -> output.writeTableOpen(token);
+80|        case TABLE_CLOSE_TAG -> output.writeTableClose(token);
+81|        case MOE_BEGIN_STRIP_COMMENT -> output.requestMoeBeginStripComment(token);
+82|        case MOE_END_STRIP_COMMENT -> output.writeMoeEndStripComment(token);
+83|        case HTML_COMMENT -> output.writeHtmlComment(token);
+84|        case BR_TAG -> output.writeBr(standardizeBrToken(token));
+85|        case WHITESPACE -> output.requestWhitespace();
+86|        case FORCED_NEWLINE -> output.writeLineBreakNoAutoIndent();
+87|        case LITERAL -> output.writeLiteral(token);
+88|        case PARAGRAPH_CLOSE_TAG, LIST_ITEM_CLOSE_TAG, OPTIONAL_LINE_BREAK -> {}
+89|      }
+90|    }
+91|    throw new AssertionError();
+92|  }
+93|
+94|  /*
+95|   * TODO(cpovirk): Is this really the right location for the standardize* methods? Maybe the lexer
+96|   * should include them as part of its own postprocessing? Or even the writer could make sense.
+97|   */
+98|
+99|  private static Token standardizeBrToken(Token token) {
+100|    return standardize(token, STANDARD_BR_TOKEN);
+101|  }
+102|
+103|  private static Token standardizePToken(Token token) {
+104|    return standardize(token, STANDARD_P_TOKEN);
+105|  }
+106|
+107|  private static Token standardize(Token token, Token standardToken) {
+108|    return SIMPLE_TAG_PATTERN.matcher(token.getValue()).matches() ? standardToken : token;
+109|  }
+110|
+111|  private static final Token STANDARD_BR_TOKEN = new Token(BR_TAG, "<br>");
+112|  private static final Token STANDARD_P_TOKEN = new Token(PARAGRAPH_OPEN_TAG, "<p>");
+113|  private static final Pattern SIMPLE_TAG_PATTERN = compile("^<\\w+\\s*/?\\s*>", CASE_INSENSITIVE);
+114|
+115|  private static final Pattern ONE_CONTENT_LINE_PATTERN = compile(" */[*][*]\n *[*] (.*)\n *[*]/");
+116|
+117|  /**
+118|   * Returns the given string or a one-line version of it (e.g., "∕✱✱ Tests for foos. ✱∕") if it
+119|   * fits on one line.
+120|   */
+121|  private static String makeSingleLineIfPossible(int blockIndent, String input) {
+122|    Matcher matcher = ONE_CONTENT_LINE_PATTERN.matcher(input);
+123|    if (matcher.matches()) {
+124|      String line = matcher.group(1);
+125|      if (line.isEmpty()) {
+126|        return "/** */";
+127|      } else if (oneLineJavadoc(line, blockIndent)) {
+128|        return "/** " + line + " */";
+129|      }
+130|    }
+131|    return input;
+132|  }
+133|
+134|  private static boolean oneLineJavadoc(String line, int blockIndent) {
+135|    int oneLinerContentLength = MAX_LINE_LENGTH - "/**  */".length() - blockIndent;
+136|    if (line.length() > oneLinerContentLength) {
+137|      return false;
+138|    }
+139|    // If the javadoc contains only a tag, use multiple lines to encourage writing a summary
+140|    // fragment, unless it's /* @hide */.
+141|    if (line.startsWith("@") && !line.equals("@hide")) {
+142|      return false;
+143|    }
+144|    return true;
+145|  }
+146|
+147|  private JavadocFormatter() {}
+148|}

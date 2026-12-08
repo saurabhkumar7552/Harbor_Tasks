@@ -1,0 +1,68 @@
+49:    return new ImportOrderer(text, toks, style).reorderImports();
+75:    ImportsAndIndex imports = scanImports(firstImportStart);
+283:  private static class ImportsAndIndex {
+287:    ImportsAndIndex(ImmutableSortedSet<Import> imports, int index) {
+307:  private ImportsAndIndex scanImports(int i) throws FormatterException {
+369:      imports.add(new Import(importedName, trailing.toString(), importType));
+378:    return new ImportsAndIndex(imports.build(), afterLastImport);
+    return sb.toString();
+  }
+
+  private static class ImportsAndIndex {
+    final ImmutableSortedSet<Import> imports;
+    final int index;
+
+    ImportsAndIndex(ImmutableSortedSet<Import> imports, int index) {
+      this.imports = imports;
+      this.index = index;
+    }
+  }
+
+  /**
+   * Scans a sequence of import lines. The parsing uses this approximate grammar:
+   *
+   * <pre>{@code
+   * <imports> -> (<end-of-line> | <import>)*
+   * <import> -> "import" <whitespace> ("static" <whitespace>)?
+   *    <identifier> ("." <identifier>)* ("." "*")? <whitespace>? ";"
+   *    <whitespace>? <end-of-line>? (<line-comment> <end-of-line>)*
+   * }</pre>
+   *
+   * @param i the index to start parsing at.
+   * @return the result of parsing the imports.
+   * @throws FormatterException if imports could not parsed according to the grammar.
+   */
+  private ImportsAndIndex scanImports(int i) throws FormatterException {
+    int afterLastImport = i;
+    ImmutableSortedSet.Builder<Import> imports = ImmutableSortedSet.orderedBy(importComparator);
+    // JavaInput.buildToks appends a zero-width EOF token after all tokens. It won't match any
+    // of our tests here and protects us from running off the end of the toks list. Since it is
+    // zero-width it doesn't matter if we include it in our string concatenation at the end.
+    while (i < toks.size() && tokenAt(i).equals("import")) {
+      i++;
+      if (isSpaceToken(i)) {
+        i++;
+      }
+      ImportType importType =
+          switch (tokenAt(i)) {
+            case "static" -> ImportType.STATIC;
+            case "module" -> ImportType.MODULE;
+            default -> ImportType.NORMAL;
+          };
+      if (!importType.equals(ImportType.NORMAL)) {
+        i++;
+        if (isSpaceToken(i)) {
+          i++;
+        }
+      }
+      if (!isIdentifierToken(i)) {
+        throw new FormatterException("Unexpected token after import: " + tokenAt(i));
+      }
+      StringAndIndex imported = scanImported(i);
+      String importedName = imported.string;
+      i = imported.index;
+      if (isSpaceToken(i)) {
+        i++;
+      }
+      if (!tokenAt(i).equals(";")) {
+        throw new FormatterException("Expected ; after import");

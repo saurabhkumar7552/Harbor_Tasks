@@ -1,0 +1,244 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/Formatter.java`.
+1|/*
+2| * Copyright 2015 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java;
+16|
+17|
+18|import com.google.common.collect.ImmutableList;
+19|import com.google.common.collect.Iterators;
+20|import com.google.common.collect.Range;
+21|import com.google.common.collect.RangeSet;
+22|import com.google.common.collect.TreeRangeSet;
+23|import com.google.common.io.CharSink;
+24|import com.google.common.io.CharSource;
+25|import com.google.errorprone.annotations.Immutable;
+26|import com.google.googlejavaformat.Doc;
+27|import com.google.googlejavaformat.DocBuilder;
+28|import com.google.googlejavaformat.FormattingError;
+29|import com.google.googlejavaformat.Newlines;
+30|import com.google.googlejavaformat.Op;
+31|import com.google.googlejavaformat.OpsBuilder;
+32|import com.sun.tools.javac.tree.JCTree.JCCompilationUnit;
+33|import com.sun.tools.javac.util.Context;
+34|import java.io.IOException;
+35|import java.util.ArrayList;
+36|import java.util.Collection;
+37|import java.util.List;
+38|import javax.tools.Diagnostic;
+39|import javax.tools.JavaFileObject;
+40|
+41|/**
+42| * This is google-java-format, a new Java formatter that follows the Google Java Style Guide quite
+43| * precisely---to the letter and to the spirit.
+44| *
+45| * <p>This formatter uses the javac parser to generate an AST. Because the AST loses information
+46| * about the non-tokens in the input (including newlines, comments, etc.), and even some tokens
+47| * (e.g., optional commas or semicolons), this formatter lexes the input again and follows along in
+48| * the resulting list of tokens. Its lexer splits all multi-character operators (like "&gt;&gt;")
+49| * into multiple single-character operators. Each non-token is assigned to a token---non-tokens
+50| * following a token on the same line go with that token; those following go with the next token---
+51| * and there is a final EOF token to hold final comments.
+52| *
+53| * <p>The formatter walks the AST to generate a Greg Nelson/Derek Oppen-style list of formatting
+54| * {@link Op}s [1--2] that then generates a structured {@link Doc}. Each AST node type has a visitor
+55| * to emit a sequence of {@link Op}s for the node.
+56| *
+57| * <p>Some data-structure operations are easier in the list of {@link Op}s, while others become
+58| * easier in the {@link Doc}. The {@link Op}s are walked to attach the comments. As the {@link Op}s
+59| * are generated, missing input tokens are inserted and incorrect output tokens are dropped,
+60| * ensuring that the output matches the input even in the face of formatter errors. Finally, the
+61| * formatter walks the {@link Doc} to format it in the given width.
+62| *
+63| * <p>This formatter also produces data structures of which tokens and comments appear where on the
+64| * input, and on the output, to help output a partial reformatting of a slightly edited input.
+65| *
+66| * <p>Instances of the formatter are immutable and thread-safe.
+67| *
+68| * <p>[1] Nelson, Greg, and John DeTreville. Personal communication.
+69| *
+70| * <p>[2] Oppen, Derek C. "Prettyprinting". ACM Transactions on Programming Languages and Systems,
+71| * Volume 2 Issue 4, Oct. 1980, pp. 465–483.
+72| */
+73|@Immutable
+74|public final class Formatter {
+75|
+76|  public static final int MAX_LINE_LENGTH = 100;
+77|
+78|  static final Range<Integer> EMPTY_RANGE = Range.closedOpen(-1, -1);
+79|
+80|  private final JavaFormatterOptions options;
+81|
+82|  /** A new Formatter instance with default options. */
+83|  public Formatter() {
+84|    this(JavaFormatterOptions.defaultOptions());
+85|  }
+86|
+87|  public Formatter(JavaFormatterOptions options) {
+88|    this.options = options;
+89|  }
+90|
+91|  /**
+92|   * Construct a {@code Formatter} given a Java compilation unit. Parses the code; builds a {@link
+93|   * JavaInput} and the corresponding {@link JavaOutput}.
+94|   *
+95|   * @param javaInput the input, a Java compilation unit
+96|   * @param javaOutput the {@link JavaOutput}
+97|   * @param options the {@link JavaFormatterOptions}
+98|   */
+99|  static void format(final JavaInput javaInput, JavaOutput javaOutput, JavaFormatterOptions options)
+100|      throws FormatterException {
+101|    Context context = new Context();
+102|    List<Diagnostic<? extends JavaFileObject>> errorDiagnostics = new ArrayList<>();
+103|    JCCompilationUnit unit =
+104|        Trees.parse(
+105|            context, errorDiagnostics, /* allowStringFolding= */ false, javaInput.getText());
+106|
+107|    javaInput.setCompilationUnit(unit);
+108|    if (!errorDiagnostics.isEmpty()) {
+109|      throw FormatterException.fromJavacDiagnostics(errorDiagnostics);
+110|    }
+111|    OpsBuilder builder = new OpsBuilder(javaInput, javaOutput);
+112|    // Output the compilation unit.
+113|    JavaInputAstVisitor visitor = new JavaInputAstVisitor(builder, options.indentationMultiplier());
+114|    visitor.scan(unit, null);
+115|    builder.sync(javaInput.getText().length());
+116|    builder.drain();
+117|    Doc doc = new DocBuilder().withOps(builder.build()).build();
+118|    doc.computeBreaks(javaOutput.getCommentsHelper(), MAX_LINE_LENGTH, new Doc.State(+0, 0));
+119|    doc.write(javaOutput);
+120|    javaOutput.flush();
+121|  }
+122|
+123|  static boolean errorDiagnostic(Diagnostic<?> input) {
+124|    if (input.getKind() != Diagnostic.Kind.ERROR) {
+125|      return false;
+126|    }
+127|    // accept constructor-like method declarations that don't match the name of their
+128|    // enclosing class
+129|    return !input.getCode().equals("compiler.err.invalid.meth.decl.ret.type.req");
+130|  }
+131|
+132|  /**
+133|   * Format the given input (a Java compilation unit) into the output stream.
+134|   *
+135|   * @throws FormatterException if the input cannot be parsed
+136|   */
+137|  public void formatSource(CharSource input, CharSink output)
+138|      throws FormatterException, IOException {
+139|    // TODO(cushon): proper support for streaming input/output. Input may
+140|    // not be feasible (parsing) but output should be easier.
+141|    output.write(formatSource(input.read()));
+142|  }
+143|
+144|  /**
+145|   * Format an input string (a Java compilation unit) into an output string.
+146|   *
+147|   * <p>Leaves import statements untouched.
+148|   *
+149|   * @param input the input string
+150|   * @return the output string
+151|   * @throws FormatterException if the input string cannot be parsed
+152|   */
+153|  public String formatSource(String input) throws FormatterException {
+154|    return formatSource(input, ImmutableList.of(Range.closedOpen(0, input.length())));
+155|  }
+156|
+157|  /**
+158|   * Formats an input string (a Java compilation unit) and fixes imports.
+159|   *
+160|   * <p>Fixing imports includes ordering, spacing, and removal of unused import statements.
+161|   *
+162|   * @param input the input string
+163|   * @return the output string
+164|   * @throws FormatterException if the input string cannot be parsed
+165|   * @see <a
+166|   *     href="https://google.github.io/styleguide/javaguide.html#s3.3.3-import-ordering-and-spacing">
+167|   *     Google Java Style Guide - 3.3.3 Import ordering and spacing</a>
+168|   */
+169|  public String formatSourceAndFixImports(String input) throws FormatterException {
+170|    input = ImportOrderer.reorderImports(input, options.style());
+171|    input = RemoveUnusedImports.removeUnusedImports(input);
+172|    String formatted = formatSource(input);
+173|    formatted = StringWrapper.wrap(formatted, this);
+174|    return formatted;
+175|  }
+176|
+177|  /**
+178|   * Format an input string (a Java compilation unit), for only the specified character ranges.
+179|   * These ranges are extended as necessary (e.g., to encompass whole lines).
+180|   *
+181|   * @param input the input string
+182|   * @param characterRanges the character ranges to be reformatted
+183|   * @return the output string
+184|   * @throws FormatterException if the input string cannot be parsed
+185|   */
+186|  public String formatSource(String input, Collection<Range<Integer>> characterRanges)
+187|      throws FormatterException {
+188|    return JavaOutput.applyReplacements(input, getFormatReplacements(input, characterRanges));
+189|  }
+190|
+191|  /**
+192|   * Emit a list of {@link Replacement}s to convert from input to output.
+193|   *
+194|   * @param input the input compilation unit
+195|   * @param characterRanges the character ranges to reformat
+196|   * @return a list of {@link Replacement}s, sorted from low index to high index, without overlaps
+197|   * @throws FormatterException if the input string cannot be parsed
+198|   */
+199|  public ImmutableList<Replacement> getFormatReplacements(
+200|      String input, Collection<Range<Integer>> characterRanges) throws FormatterException {
+201|    JavaInput javaInput = new JavaInput(input);
+202|
+203|    // TODO(cushon): this is only safe because the modifier ordering doesn't affect whitespace,
+204|    // and doesn't change the replacements that are output. This is not true in general for
+205|    // 'de-linting' changes (e.g. import ordering).
+206|    if (options.reorderModifiers()) {
+207|      javaInput = ModifierOrderer.reorderModifiers(javaInput, characterRanges);
+208|    }
+209|
+210|    String lineSeparator = Newlines.guessLineSeparator(input);
+211|    JavaOutput javaOutput =
+212|        new JavaOutput(lineSeparator, javaInput, new JavaCommentsHelper(lineSeparator, options));
+213|    try {
+214|      format(javaInput, javaOutput, options);
+215|    } catch (FormattingError e) {
+216|      throw new FormatterException(e.diagnostics());
+217|    }
+218|    RangeSet<Integer> tokenRangeSet = javaInput.characterRangesToTokenRanges(characterRanges);
+219|    return javaOutput.getFormatReplacements(tokenRangeSet);
+220|  }
+221|
+222|  /**
+223|   * Converts zero-indexed, [closed, open) line ranges in the given source file to character ranges.
+224|   */
+225|  public static RangeSet<Integer> lineRangesToCharRanges(
+226|      String input, RangeSet<Integer> lineRanges) {
+227|    List<Integer> lines = new ArrayList<>();
+228|    Iterators.addAll(lines, Newlines.lineOffsetIterator(input));
+229|    lines.add(input.length() + 1);
+230|
+231|    final RangeSet<Integer> characterRanges = TreeRangeSet.create();
+232|    for (Range<Integer> lineRange :
+233|        lineRanges.subRangeSet(Range.closedOpen(0, lines.size() - 1)).asRanges()) {
+234|      int lineStart = lines.get(lineRange.lowerEndpoint());
+235|      // Exclude the trailing newline. This isn't strictly necessary, but handling blank lines
+236|      // as empty ranges is convenient.
+237|      int lineEnd = lines.get(lineRange.upperEndpoint()) - 1;
+238|      Range<Integer> range = Range.closedOpen(lineStart, lineEnd);
+239|      characterRanges.add(range);
+240|    }
+241|    return characterRanges;
+242|  }
+243|}

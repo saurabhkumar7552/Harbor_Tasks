@@ -1,0 +1,209 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/SnippetFormatter.java`.
+1|/*
+2| * Copyright 2017 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java;
+16|
+17|import static com.google.common.collect.ImmutableList.toImmutableList;
+18|
+19|import com.google.common.base.CharMatcher;
+20|import com.google.common.base.Preconditions;
+21|import com.google.common.collect.DiscreteDomain;
+22|import com.google.common.collect.ImmutableList;
+23|import com.google.common.collect.Range;
+24|import com.google.common.collect.RangeSet;
+25|import com.google.common.collect.TreeRangeSet;
+26|import java.util.ArrayList;
+27|import java.util.List;
+28|
+29|/** Formats a subset of a compilation unit. */
+30|public class SnippetFormatter {
+31|
+32|  /** The kind of snippet to format. */
+33|  public enum SnippetKind {
+34|    COMPILATION_UNIT,
+35|    CLASS_BODY_DECLARATIONS,
+36|    STATEMENTS,
+37|    EXPRESSION
+38|  }
+39|
+40|  private class SnippetWrapper {
+41|    int offset;
+42|    final StringBuilder contents = new StringBuilder();
+43|
+44|    public SnippetWrapper append(String str) {
+45|      contents.append(str);
+46|      return this;
+47|    }
+48|
+49|    public SnippetWrapper appendSource(String source) {
+50|      this.offset = contents.length();
+51|      contents.append(source);
+52|      return this;
+53|    }
+54|
+55|    public void closeBraces(int initialIndent) {
+56|      for (int i = initialIndent; --i >= 0; ) {
+57|        contents.append("\n").append(createIndentationString(i)).append("}");
+58|      }
+59|    }
+60|  }
+61|
+62|  private static final int INDENTATION_SIZE = 2;
+63|  private final Formatter formatter;
+64|  private static final CharMatcher NOT_WHITESPACE = CharMatcher.whitespace().negate();
+65|
+66|  public SnippetFormatter() {
+67|    this(JavaFormatterOptions.defaultOptions());
+68|  }
+69|
+70|  public SnippetFormatter(JavaFormatterOptions formatterOptions) {
+71|    formatter = new Formatter(formatterOptions);
+72|  }
+73|
+74|  public String createIndentationString(int indentationLevel) {
+75|    Preconditions.checkArgument(
+76|        indentationLevel >= 0,
+77|        "Indentation level cannot be less than zero. Given: %s",
+78|        indentationLevel);
+79|    int spaces = indentationLevel * INDENTATION_SIZE;
+80|    StringBuilder buf = new StringBuilder(spaces);
+81|    for (int i = 0; i < spaces; i++) {
+82|      buf.append(' ');
+83|    }
+84|    return buf.toString();
+85|  }
+86|
+87|  private static Range<Integer> offsetRange(Range<Integer> range, int offset) {
+88|    range = range.canonical(DiscreteDomain.integers());
+89|    return Range.closedOpen(range.lowerEndpoint() + offset, range.upperEndpoint() + offset);
+90|  }
+91|
+92|  private static List<Range<Integer>> offsetRanges(List<Range<Integer>> ranges, int offset) {
+93|    List<Range<Integer>> result = new ArrayList<>();
+94|    for (Range<Integer> range : ranges) {
+95|      result.add(offsetRange(range, offset));
+96|    }
+97|    return result;
+98|  }
+99|
+100|  /** Runs the Google Java formatter on the given source, with only the given ranges specified. */
+101|  public ImmutableList<Replacement> format(
+102|      SnippetKind kind,
+103|      String source,
+104|      List<Range<Integer>> ranges,
+105|      int initialIndent,
+106|      boolean includeComments)
+107|      throws FormatterException {
+108|    RangeSet<Integer> rangeSet = TreeRangeSet.create();
+109|    for (Range<Integer> range : ranges) {
+110|      rangeSet.add(range);
+111|    }
+112|    if (includeComments) {
+113|      if (kind != SnippetKind.COMPILATION_UNIT) {
+114|        throw new IllegalArgumentException(
+115|            "comment formatting is only supported for compilation units");
+116|      }
+117|      return formatter.getFormatReplacements(source, ranges);
+118|    }
+119|    SnippetWrapper wrapper = snippetWrapper(kind, source, initialIndent);
+120|    ranges = offsetRanges(ranges, wrapper.offset);
+121|
+122|    String replacement = formatter.formatSource(wrapper.contents.toString(), ranges);
+123|    replacement =
+124|        replacement.substring(
+125|            wrapper.offset,
+126|            replacement.length() - (wrapper.contents.length() - wrapper.offset - source.length()));
+127|
+128|    return toReplacements(source, replacement).stream()
+129|        .filter(r -> rangeSet.encloses(r.getReplaceRange()))
+130|        .collect(toImmutableList());
+131|  }
+132|
+133|  /**
+134|   * Generates {@code Replacement}s rewriting {@code source} to {@code replacement}, under the
+135|   * assumption that they differ in whitespace alone.
+136|   */
+137|  private static List<Replacement> toReplacements(String source, String replacement) {
+138|    if (!NOT_WHITESPACE.retainFrom(source).equals(NOT_WHITESPACE.retainFrom(replacement))) {
+139|      throw new IllegalArgumentException(
+140|          "source = \"" + source + "\", replacement = \"" + replacement + "\"");
+141|    }
+142|    /*
+143|     * In the past we seemed to have problems touching non-whitespace text in the formatter, even
+144|     * just replacing some code with itself.  Retrospective attempts to reproduce this have failed,
+145|     * but this may be an issue for future changes.
+146|     */
+147|    List<Replacement> replacements = new ArrayList<>();
+148|    int i = NOT_WHITESPACE.indexIn(source);
+149|    int j = NOT_WHITESPACE.indexIn(replacement);
+150|    if (i != 0 || j != 0) {
+151|      replacements.add(Replacement.create(0, i, replacement.substring(0, j)));
+152|    }
+153|    while (i != -1 && j != -1) {
+154|      int i2 = NOT_WHITESPACE.indexIn(source, i + 1);
+155|      int j2 = NOT_WHITESPACE.indexIn(replacement, j + 1);
+156|      if (i2 == -1 || j2 == -1) {
+157|        break;
+158|      }
+159|      if ((i2 - i) != (j2 - j)
+160|          || !source.substring(i + 1, i2).equals(replacement.substring(j + 1, j2))) {
+161|        replacements.add(Replacement.create(i + 1, i2, replacement.substring(j + 1, j2)));
+162|      }
+163|      i = i2;
+164|      j = j2;
+165|    }
+166|    return replacements;
+167|  }
+168|
+169|  private SnippetWrapper snippetWrapper(SnippetKind kind, String source, int initialIndent) {
+170|    /*
+171|     * Synthesize a dummy class around the code snippet provided by Eclipse.  The dummy class is
+172|     * correctly formatted -- the blocks use correct indentation, etc.
+173|     */
+174|    return switch (kind) {
+175|      case COMPILATION_UNIT, CLASS_BODY_DECLARATIONS -> {
+176|        SnippetWrapper wrapper = new SnippetWrapper();
+177|        for (int i = 1; i <= initialIndent; i++) {
+178|          wrapper.append("class Dummy {\n").append(createIndentationString(i));
+179|        }
+180|        wrapper.appendSource(source);
+181|        wrapper.closeBraces(initialIndent);
+182|        yield wrapper;
+183|      }
+184|      case STATEMENTS -> {
+185|        SnippetWrapper wrapper = new SnippetWrapper();
+186|        wrapper.append("class Dummy {\n").append(createIndentationString(1));
+187|        for (int i = 2; i <= initialIndent; i++) {
+188|          wrapper.append("{\n").append(createIndentationString(i));
+189|        }
+190|        wrapper.appendSource(source);
+191|        wrapper.closeBraces(initialIndent);
+192|        yield wrapper;
+193|      }
+194|      case EXPRESSION -> {
+195|        SnippetWrapper wrapper = new SnippetWrapper();
+196|        wrapper.append("class Dummy {\n").append(createIndentationString(1));
+197|        for (int i = 2; i <= initialIndent; i++) {
+198|          wrapper.append("{\n").append(createIndentationString(i));
+199|        }
+200|        wrapper.append("Object o = ");
+201|        wrapper.appendSource(source);
+202|        wrapper.append(";");
+203|        wrapper.closeBraces(initialIndent);
+204|        yield wrapper;
+205|      }
+206|    };
+207|  }
+208|}

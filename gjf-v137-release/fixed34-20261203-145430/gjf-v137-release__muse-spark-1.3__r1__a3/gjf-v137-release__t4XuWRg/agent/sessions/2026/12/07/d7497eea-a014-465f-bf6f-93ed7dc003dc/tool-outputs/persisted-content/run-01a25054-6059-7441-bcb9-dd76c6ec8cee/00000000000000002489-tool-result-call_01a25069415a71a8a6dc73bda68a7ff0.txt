@@ -1,0 +1,139 @@
+edited
+changed lines: lines 62-120
+--- original
++++ updated
+@@
+-  /** Parses Markdown text, recording the positions of its block structures. */
+-  static MarkdownPositions parse(String text) {
+-    if (text.isEmpty()) {
+-      return EMPTY;
+-    }
+-    Parser parser =
+-        Parser.builder()
+-            .extensions(List.of(TablesExtension.create()))
+-            .includeSourceSpans(IncludeSourceSpans.BLOCKS)
+-            .build();
+-    Node document = parser.parse(text);
+-    ListMultimap<Integer, Token> tokens = com.google.common.collect.ArrayListMultimap.create();
+-    new TokenVisitor(text, tokens).visit(document);
+-    ImmutableRangeSet.Builder<Integer> tableRanges = ImmutableRangeSet.builder();
+-    boolean[] unsupported = new boolean[1];
+-    collectTablesAndUnsupported(document, tableRanges, unsupported);
+-    return new MarkdownPositions(
+-        ImmutableListMultimap.copyOf(tokens), tableRanges.build(), unsupported[0]);
+-  }
+-
+-  private static void collectTablesAndUnsupported(
+-      Node node, ImmutableRangeSet.Builder<Integer> tableRanges, boolean[] unsupported) {
+-    if (node instanceof ThematicBreak
+-        || node instanceof IndentedCodeBlock
+-        || node instanceof LinkReferenceDefinition) {
+-      unsupported[0] = true;
+-    } else if (node instanceof Heading heading) {
+-      List<SourceSpan> spans = heading.getSourceSpans();
+-      if (spans != null) {
+-        for (SourceSpan span : spans) {
+-          if (span.getLength() < 0) {
+-            continue;
+-          }
+-        }
+-        if (!spans.isEmpty()) {
+-          // A setext heading spans multiple lines; it cannot be formatted. A span's text
+-          // is checked by length: any heading whose source covers more than its first line.
+-          SourceSpan first = spans.get(0);
+-          SourceSpan last = spans.get(spans.size() - 1);
+-          if (last.getLineIndex() != first.getLineIndex()) {
+-            unsupported[0] = true;
+-          }
+-        }
+-      }
+-    } else if (node instanceof TableBlock table) {
+-      List<SourceSpan> spans = table.getSourceSpans();
+-      if (spans != null && !spans.isEmpty()) {
+-        TokenVisitor helper = null;
+-        int start = TokenVisitor.toOffsetStatic(table, spans, true);
+-        int end = TokenVisitor.toOffsetStatic(table, spans, false);
+-        if (start >= 0 && end >= start) {
+-          tableRanges.add(Range.closedOpen(start, end));
+-        }
+-      }
+-    }
+-    for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
+-      collectTablesAndUnsupported(child, tableRanges, unsupported);
+-    }
+-  }
++  /** Parses Markdown text, recording the positions of its block structures. */
++  static MarkdownPositions parse(String text) {
++    if (text.isEmpty()) {
++      return EMPTY;
++    }
++    Parser parser =
++        Parser.builder()
++            .extensions(List.of(TablesExtension.create()))
++            .includeSourceSpans(IncludeSourceSpans.BLOCKS)
++            .build();
++    Node document = parser.parse(text);
++    ListMultimap<Integer, Token> tokens = com.google.common.collect.ArrayListMultimap.create();
++    new TokenVisitor(text, tokens).visit(document);
++    List<Integer> starts = new ArrayList<>();
++    starts.add(0);
++    for (int i = 0; i < text.length(); i++) {
++      if (text.charAt(i) == '\n') {
++        starts.add(i + 1);
++      }
++    }
++    int[] lineStarts = starts.stream().mapToInt(Integer::intValue).toArray();
++    ImmutableRangeSet.Builder<Integer> tableRanges = ImmutableRangeSet.builder();
++    boolean[] unsupported = new boolean[1];
++    collectTablesAndUnsupported(text, lineStarts, document, tableRanges, unsupported);
++    return new MarkdownPositions(
++        ImmutableListMultimap.copyOf(tokens), tableRanges.build(), unsupported[0]);
++  }
++
++  private static int offsetOf(String text, int[] lineStarts, int lineIndex, int columnIndex) {
++    if (lineIndex < 0 || lineIndex >= lineStarts.length) {
++      return text.length();
++    }
++    int lineEnd = lineIndex + 1 < lineStarts.length ? lineStarts[lineIndex + 1] : text.length() + 1;
++    return Math.min(lineStarts[lineIndex] + columnIndex, Math.max(lineEnd - 1, 0));
++  }
++
++  private static void collectTablesAndUnsupported(
++      String text,
++      int[] lineStarts,
++      Node node,
++      ImmutableRangeSet.Builder<Integer> tableRanges,
++      boolean[] unsupported) {
++    if (node instanceof ThematicBreak
++        || node instanceof IndentedCodeBlock
++        || node instanceof LinkReferenceDefinition) {
++      unsupported[0] = true;
++    } else if (node instanceof Heading heading) {
++      List<SourceSpan> spans = heading.getSourceSpans();
++      if (spans != null && !spans.isEmpty()) {
++        // A setext heading spans multiple lines; it cannot be formatted.
++        SourceSpan first = spans.get(0);
++        SourceSpan last = spans.get(spans.size() - 1);
++        if (last.getLineIndex() != first.getLineIndex()) {
++          unsupported[0] = true;
++        }
++      }
++    } else if (node instanceof TableBlock) {
++      List<SourceSpan> spans = node.getSourceSpans();
++      if (spans != null && !spans.isEmpty()) {
++        SourceSpan first = spans.get(0);
++        SourceSpan last = spans.get(spans.size() - 1);
++        int start = offsetOf(text, lineStarts, first.getLineIndex(), first.getColumnIndex());
++        int end =
++            offsetOf(text, lineStarts, last.getLineIndex(), last.getColumnIndex())
++                + last.getLength();
++        end = Math.min(end, text.length());
++        if (start <= end) {
++          tableRanges.add(Range.closedOpen(start, end));
++        }
++      }
++    }
++    for (Node child = node.getFirstChild(); child != null; child = child.getNext()) {
++      collectTablesAndUnsupported(text, lineStarts, child, tableRanges, unsupported);
++    }
++  }

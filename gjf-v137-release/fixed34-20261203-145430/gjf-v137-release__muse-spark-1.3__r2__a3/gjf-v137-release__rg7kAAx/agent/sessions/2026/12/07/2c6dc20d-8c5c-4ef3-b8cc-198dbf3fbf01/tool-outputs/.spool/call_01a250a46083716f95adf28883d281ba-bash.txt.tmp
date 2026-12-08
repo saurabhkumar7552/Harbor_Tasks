@@ -1,0 +1,81 @@
+diff --git a/core/src/main/java/com/google/googlejavaformat/Input.java b/core/src/main/java/com/google/googlejavaformat/Input.java
+index 66a3921..ad15e71 100644
+--- a/core/src/main/java/com/google/googlejavaformat/Input.java
++++ b/core/src/main/java/com/google/googlejavaformat/Input.java
+@@ -141,7 +141,7 @@ public abstract class Input extends InputOutput {
+    * numbers.
+    */
+   public FormatterDiagnostic createDiagnostic(int inputPosition, String message) {
+-    return FormatterDiagnostic.create(
++    return new FormatterDiagnostic(
+         getLineNumber(inputPosition), getColumnNumber(inputPosition), message);
+   }
+ }
+diff --git a/core/src/main/java/com/google/googlejavaformat/java/FormatFileCallable.java b/core/src/main/java/com/google/googlejavaformat/java/FormatFileCallable.java
+index de53679..0bfa3a4 100644
+--- a/core/src/main/java/com/google/googlejavaformat/java/FormatFileCallable.java
++++ b/core/src/main/java/com/google/googlejavaformat/java/FormatFileCallable.java
+@@ -75,7 +75,7 @@ class FormatFileCallable implements Callable<FormatFileCallable.Result> {
+       String formatted = formatter.formatSource(input, characterRanges(input).asRanges());
+       formatted = fixImports(formatted);
+       if (parameters.reflowLongStrings()) {
+-        formatted = StringWrapper.wrap(Formatter.MAX_LINE_LENGTH, formatted, formatter);
++        formatted = StringWrapper.wrap(parameters.maxLineLength(), formatted, formatter);
+       }
+       return Result.create(path, input, formatted, /* exception= */ null);
+     } catch (FormatterException e) {
+diff --git a/core/src/main/java/com/google/googlejavaformat/java/FormatterException.java b/core/src/main/java/com/google/googlejavaformat/java/FormatterException.java
+index 7fe6707..2c4e956 100644
+--- a/core/src/main/java/com/google/googlejavaformat/java/FormatterException.java
++++ b/core/src/main/java/com/google/googlejavaformat/java/FormatterException.java
+@@ -32,7 +32,7 @@ public final class FormatterException extends Exception {
+   private final ImmutableList<FormatterDiagnostic> diagnostics;
+ 
+   public FormatterException(String message) {
+-    this(FormatterDiagnostic.create(message));
++    this(new FormatterDiagnostic(message));
+   }
+ 
+   public FormatterException(FormatterDiagnostic diagnostic) {
+@@ -57,7 +57,7 @@ public final class FormatterException extends Exception {
+   }
+ 
+   private static FormatterDiagnostic toFormatterDiagnostic(Diagnostic<?> input) {
+-    return FormatterDiagnostic.create(
++    return new FormatterDiagnostic(
+         (int) input.getLineNumber(), (int) input.getColumnNumber(), input.getMessage(ENGLISH));
+   }
+ 
+diff --git a/core/src/main/java/com/google/googlejavaformat/java/JavaInputAstVisitor.java b/core/src/main/java/com/google/googlejavaformat/java/JavaInputAstVisitor.java
+index 64855bf..28db2df 100644
+--- a/core/src/main/java/com/google/googlejavaformat/java/JavaInputAstVisitor.java
++++ b/core/src/main/java/com/google/googlejavaformat/java/JavaInputAstVisitor.java
+@@ -347,6 +347,18 @@ public class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
+    * @param builder the {@link OpsBuilder}
+    */
+   public JavaInputAstVisitor(OpsBuilder builder, int indentMultiplier) {
++    this(builder, indentMultiplier, ImmutableSet.builder());
++  }
++
++  /**
++   * The {@code Visitor} constructor.
++   *
++   * @param builder the {@link OpsBuilder}
++   */
++  JavaInputAstVisitor(
++      OpsBuilder builder,
++      int indentMultiplier,
++      ImmutableSet.Builder<Integer> declarationPositions) {
+     this.builder = builder;
+     this.indentMultiplier = indentMultiplier;
+     minusTwo = Indent.Const.make(-2, indentMultiplier);
+@@ -1712,7 +1724,8 @@ public class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
+    * }</pre>
+    */
+   private boolean handleLogStatement(MethodInvocationTree node) {
+-    if (!getMethodName(node).contentEquals("log")) {
++    if (!getMethodName(node).contentEquals("log")
++        && !getMethodName(node).contentEquals("logVarargs")) {
+       return false;
+     }
+     Deque<ExpressionTree> parts = new ArrayDeque<>();

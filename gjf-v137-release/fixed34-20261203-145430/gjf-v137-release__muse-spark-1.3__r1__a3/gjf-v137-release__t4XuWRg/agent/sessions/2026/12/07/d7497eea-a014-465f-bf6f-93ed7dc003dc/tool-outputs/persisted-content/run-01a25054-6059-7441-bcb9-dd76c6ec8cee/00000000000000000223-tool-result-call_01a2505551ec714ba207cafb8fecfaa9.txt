@@ -1,0 +1,502 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/javadoc/JavadocLexer.java`.
+1|/*
+2| * Copyright 2016 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java.javadoc;
+16|
+17|import static com.google.common.base.Preconditions.checkArgument;
+18|import static com.google.common.base.Preconditions.checkNotNull;
+19|import static com.google.common.base.Verify.verify;
+20|import static com.google.common.collect.Iterators.peekingIterator;
+21|import static com.google.googlejavaformat.java.javadoc.Token.Type.BEGIN_JAVADOC;
+22|import static com.google.googlejavaformat.java.javadoc.Token.Type.BLOCKQUOTE_CLOSE_TAG;
+23|import static com.google.googlejavaformat.java.javadoc.Token.Type.BLOCKQUOTE_OPEN_TAG;
+24|import static com.google.googlejavaformat.java.javadoc.Token.Type.BR_TAG;
+25|import static com.google.googlejavaformat.java.javadoc.Token.Type.CODE_CLOSE_TAG;
+26|import static com.google.googlejavaformat.java.javadoc.Token.Type.CODE_OPEN_TAG;
+27|import static com.google.googlejavaformat.java.javadoc.Token.Type.END_JAVADOC;
+28|import static com.google.googlejavaformat.java.javadoc.Token.Type.FOOTER_JAVADOC_TAG_START;
+29|import static com.google.googlejavaformat.java.javadoc.Token.Type.FORCED_NEWLINE;
+30|import static com.google.googlejavaformat.java.javadoc.Token.Type.HEADER_CLOSE_TAG;
+31|import static com.google.googlejavaformat.java.javadoc.Token.Type.HEADER_OPEN_TAG;
+32|import static com.google.googlejavaformat.java.javadoc.Token.Type.HTML_COMMENT;
+33|import static com.google.googlejavaformat.java.javadoc.Token.Type.LIST_CLOSE_TAG;
+34|import static com.google.googlejavaformat.java.javadoc.Token.Type.LIST_ITEM_CLOSE_TAG;
+35|import static com.google.googlejavaformat.java.javadoc.Token.Type.LIST_ITEM_OPEN_TAG;
+36|import static com.google.googlejavaformat.java.javadoc.Token.Type.LIST_OPEN_TAG;
+37|import static com.google.googlejavaformat.java.javadoc.Token.Type.LITERAL;
+38|import static com.google.googlejavaformat.java.javadoc.Token.Type.MOE_BEGIN_STRIP_COMMENT;
+39|import static com.google.googlejavaformat.java.javadoc.Token.Type.MOE_END_STRIP_COMMENT;
+40|import static com.google.googlejavaformat.java.javadoc.Token.Type.OPTIONAL_LINE_BREAK;
+41|import static com.google.googlejavaformat.java.javadoc.Token.Type.PARAGRAPH_CLOSE_TAG;
+42|import static com.google.googlejavaformat.java.javadoc.Token.Type.PARAGRAPH_OPEN_TAG;
+43|import static com.google.googlejavaformat.java.javadoc.Token.Type.PRE_CLOSE_TAG;
+44|import static com.google.googlejavaformat.java.javadoc.Token.Type.PRE_OPEN_TAG;
+45|import static com.google.googlejavaformat.java.javadoc.Token.Type.SNIPPET_BEGIN;
+46|import static com.google.googlejavaformat.java.javadoc.Token.Type.SNIPPET_END;
+47|import static com.google.googlejavaformat.java.javadoc.Token.Type.TABLE_CLOSE_TAG;
+48|import static com.google.googlejavaformat.java.javadoc.Token.Type.TABLE_OPEN_TAG;
+49|import static com.google.googlejavaformat.java.javadoc.Token.Type.WHITESPACE;
+50|import static java.lang.String.format;
+51|import static java.util.regex.Pattern.CASE_INSENSITIVE;
+52|import static java.util.regex.Pattern.DOTALL;
+53|import static java.util.regex.Pattern.compile;
+54|
+55|import com.google.common.base.CharMatcher;
+56|import com.google.common.collect.ImmutableList;
+57|import com.google.common.collect.PeekingIterator;
+58|import com.google.googlejavaformat.java.javadoc.Token.Type;
+59|import java.util.ArrayDeque;
+60|import java.util.ArrayList;
+61|import java.util.Deque;
+62|import java.util.List;
+63|import java.util.regex.Pattern;
+64|
+65|/** Lexer for the Javadoc formatter. */
+66|final class JavadocLexer {
+67|  /** Takes a Javadoc comment, including ∕✱✱ and ✱∕, and returns tokens, including ∕✱✱ and ✱∕. */
+68|  static ImmutableList<Token> lex(String input) throws LexException {
+69|    /*
+70|     * TODO(cpovirk): In theory, we should interpret Unicode escapes (yet output them in their
+71|     * original form). This would mean mean everything from an encoded ∕✱✱ to an encoded <pre> tag,
+72|     * so we'll probably never bother.
+73|     */
+74|    input = stripJavadocBeginAndEnd(input);
+75|    input = normalizeLineEndings(input);
+76|    return new JavadocLexer(new CharStream(input)).generateTokens();
+77|  }
+78|
+79|  /** The lexer crashes on windows line endings, so for now just normalize to `\n`. */
+80|  // TODO(cushon): use the platform line separator for output
+81|  private static String normalizeLineEndings(String input) {
+82|    return NON_UNIX_LINE_ENDING.matcher(input).replaceAll("\n");
+83|  }
+84|
+85|  private static final Pattern NON_UNIX_LINE_ENDING = Pattern.compile("\r\n?");
+86|
+87|  private static String stripJavadocBeginAndEnd(String input) {
+88|    /*
+89|     * We do this ahead of time so that the main part of the lexer need not say things like
+90|     * "(?![*]/)" to avoid accidentally swallowing ✱∕ when consuming a newline.
+91|     */
+92|    checkArgument(input.startsWith("/**"), "Missing /**: %s", input);
+93|    checkArgument(input.endsWith("*/") && input.length() > 4, "Missing */: %s", input);
+94|    return input.substring("/**".length(), input.length() - "*/".length());
+95|  }
+96|
+97|  private final CharStream input;
+98|  private final NestingCounter braceDepth = new NestingCounter();
+99|  private final NestingCounter preDepth = new NestingCounter();
+100|  private final NestingCounter codeDepth = new NestingCounter();
+101|  private final NestingCounter tableDepth = new NestingCounter();
+102|  private boolean outerInlineTagIsSnippet;
+103|  private boolean somethingSinceNewline;
+104|
+105|  private JavadocLexer(CharStream input) {
+106|    this.input = checkNotNull(input);
+107|  }
+108|
+109|  private ImmutableList<Token> generateTokens() throws LexException {
+110|    ImmutableList.Builder<Token> tokens = ImmutableList.builder();
+111|
+112|    Token token = new Token(BEGIN_JAVADOC, "/**");
+113|    tokens.add(token);
+114|
+115|    while (!input.isExhausted()) {
+116|      token = readToken();
+117|      tokens.add(token);
+118|    }
+119|
+120|    checkMatchingTags();
+121|
+122|    token = new Token(END_JAVADOC, "*/");
+123|    tokens.add(token);
+124|
+125|    ImmutableList<Token> result = tokens.build();
+126|    result = joinAdjacentLiteralsAndAdjacentWhitespace(result);
+127|    result = inferParagraphTags(result);
+128|    result = optionalizeSpacesAfterLinks(result);
+129|    result = deindentPreCodeBlocks(result);
+130|    return result;
+131|  }
+132|
+133|  private Token readToken() throws LexException {
+134|    Type type = consumeToken();
+135|    String value = input.readAndResetRecorded();
+136|    return new Token(type, value);
+137|  }
+138|
+139|  private Type consumeToken() throws LexException {
+140|    boolean preserveExistingFormatting = preserveExistingFormatting();
+141|
+142|    if (input.tryConsumeRegex(NEWLINE_PATTERN)) {
+143|      somethingSinceNewline = false;
+144|      return preserveExistingFormatting ? FORCED_NEWLINE : WHITESPACE;
+145|    } else if (input.tryConsume(" ") || input.tryConsume("\t")) {
+146|      // TODO(cpovirk): How about weird whitespace chars? Ideally we'd distinguish breaking vs. not.
+147|      // Returning LITERAL here prevent us from breaking a <pre> line. For more info, see LITERAL.
+148|      return preserveExistingFormatting ? LITERAL : WHITESPACE;
+149|    }
+150|
+151|    /*
+152|     * TODO(cpovirk): Maybe try to detect things like "{@code\n@GwtCompatible}" that aren't intended
+153|     * as tags. But in the most likely case, in which that happens inside <pre>{@code, we have no
+154|     * great options for fixing it.
+155|     * https://github.com/google/google-java-format/issues/7#issuecomment-197383926
+156|     */
+157|    if (!somethingSinceNewline && input.tryConsumeRegex(FOOTER_TAG_PATTERN)) {
+158|      checkMatchingTags();
+159|      somethingSinceNewline = true;
+160|      return FOOTER_JAVADOC_TAG_START;
+161|    }
+162|    somethingSinceNewline = true;
+163|
+164|    if (input.tryConsumeRegex(SNIPPET_TAG_OPEN_PATTERN)) {
+165|      if (braceDepth.value() == 0) {
+166|        braceDepth.increment();
+167|        outerInlineTagIsSnippet = true;
+168|        return SNIPPET_BEGIN;
+169|      }
+170|      braceDepth.increment();
+171|      return LITERAL;
+172|    } else if (input.tryConsumeRegex(INLINE_TAG_OPEN_PATTERN)) {
+173|      braceDepth.increment();
+174|      return LITERAL;
+175|    } else if (input.tryConsume("{")) {
+176|      braceDepth.incrementIfPositive();
+177|      return LITERAL;
+178|    } else if (input.tryConsume("}")) {
+179|      if (outerInlineTagIsSnippet && braceDepth.value() == 1) {
+180|        braceDepth.decrementIfPositive();
+181|        outerInlineTagIsSnippet = false;
+182|        return SNIPPET_END;
+183|      }
+184|      braceDepth.decrementIfPositive();
+185|      return LITERAL;
+186|    }
+187|
+188|    // Inside an inline tag, don't do any HTML interpretation.
+189|    if (braceDepth.isPositive()) {
+190|      verify(input.tryConsumeRegex(LITERAL_PATTERN));
+191|      return LITERAL;
+192|    }
+193|
+194|    if (input.tryConsumeRegex(PRE_OPEN_PATTERN)) {
+195|      preDepth.increment();
+196|      return preserveExistingFormatting ? LITERAL : PRE_OPEN_TAG;
+197|    } else if (input.tryConsumeRegex(PRE_CLOSE_PATTERN)) {
+198|      preDepth.decrementIfPositive();
+199|      return preserveExistingFormatting() ? LITERAL : PRE_CLOSE_TAG;
+200|    }
+201|
+202|    if (input.tryConsumeRegex(CODE_OPEN_PATTERN)) {
+203|      codeDepth.increment();
+204|      return preserveExistingFormatting ? LITERAL : CODE_OPEN_TAG;
+205|    } else if (input.tryConsumeRegex(CODE_CLOSE_PATTERN)) {
+206|      codeDepth.decrementIfPositive();
+207|      return preserveExistingFormatting() ? LITERAL : CODE_CLOSE_TAG;
+208|    }
+209|
+210|    if (input.tryConsumeRegex(TABLE_OPEN_PATTERN)) {
+211|      tableDepth.increment();
+212|      return preserveExistingFormatting ? LITERAL : TABLE_OPEN_TAG;
+213|    } else if (input.tryConsumeRegex(TABLE_CLOSE_PATTERN)) {
+214|      tableDepth.decrementIfPositive();
+215|      return preserveExistingFormatting() ? LITERAL : TABLE_CLOSE_TAG;
+216|    }
+217|
+218|    if (preserveExistingFormatting) {
+219|      verify(input.tryConsumeRegex(LITERAL_PATTERN));
+220|      return LITERAL;
+221|    }
+222|
+223|    if (input.tryConsumeRegex(PARAGRAPH_OPEN_PATTERN)) {
+224|      return PARAGRAPH_OPEN_TAG;
+225|    } else if (input.tryConsumeRegex(PARAGRAPH_CLOSE_PATTERN)) {
+226|      return PARAGRAPH_CLOSE_TAG;
+227|    } else if (input.tryConsumeRegex(LIST_OPEN_PATTERN)) {
+228|      return LIST_OPEN_TAG;
+229|    } else if (input.tryConsumeRegex(LIST_CLOSE_PATTERN)) {
+230|      return LIST_CLOSE_TAG;
+231|    } else if (input.tryConsumeRegex(LIST_ITEM_OPEN_PATTERN)) {
+232|      return LIST_ITEM_OPEN_TAG;
+233|    } else if (input.tryConsumeRegex(LIST_ITEM_CLOSE_PATTERN)) {
+234|      return LIST_ITEM_CLOSE_TAG;
+235|    } else if (input.tryConsumeRegex(BLOCKQUOTE_OPEN_PATTERN)) {
+236|      return BLOCKQUOTE_OPEN_TAG;
+237|    } else if (input.tryConsumeRegex(BLOCKQUOTE_CLOSE_PATTERN)) {
+238|      return BLOCKQUOTE_CLOSE_TAG;
+239|    } else if (input.tryConsumeRegex(HEADER_OPEN_PATTERN)) {
+240|      return HEADER_OPEN_TAG;
+241|    } else if (input.tryConsumeRegex(HEADER_CLOSE_PATTERN)) {
+242|      return HEADER_CLOSE_TAG;
+243|    } else if (input.tryConsumeRegex(BR_PATTERN)) {
+244|      return BR_TAG;
+245|    } else if (input.tryConsumeRegex(MOE_BEGIN_STRIP_COMMENT_PATTERN)) {
+246|      return MOE_BEGIN_STRIP_COMMENT;
+247|    } else if (input.tryConsumeRegex(MOE_END_STRIP_COMMENT_PATTERN)) {
+248|      return MOE_END_STRIP_COMMENT;
+249|    } else if (input.tryConsumeRegex(HTML_COMMENT_PATTERN)) {
+250|      return HTML_COMMENT;
+251|    } else if (input.tryConsumeRegex(LITERAL_PATTERN)) {
+252|      return LITERAL;
+253|    }
+254|    throw new AssertionError();
+255|  }
+256|
+257|  private boolean preserveExistingFormatting() {
+258|    return preDepth.isPositive()
+259|        || tableDepth.isPositive()
+260|        || codeDepth.isPositive()
+261|        || outerInlineTagIsSnippet;
+262|  }
+263|
+264|  private void checkMatchingTags() throws LexException {
+265|    if (braceDepth.isPositive()
+266|        || preDepth.isPositive()
+267|        || tableDepth.isPositive()
+268|        || codeDepth.isPositive()) {
+269|      throw new LexException();
+270|    }
+271|  }
+272|
+273|  /**
+274|   * Join together adjacent literal tokens, and join together adjacent whitespace tokens.
+275|   *
+276|   * <p>For literal tokens, this means something like {@code ["<b>", "foo", "</b>"] =>
+277|   * ["<b>foo</b>"]}. See {@link #LITERAL_PATTERN} for discussion of why those tokens are separate
+278|   * to begin with.
+279|   *
+280|   * <p>Whitespace tokens are treated analogously. We don't really "want" to join whitespace tokens,
+281|   * but in the course of joining literals, we incidentally join whitespace, too. We do take
+282|   * advantage of the joining later on: It simplifies {@link #inferParagraphTags}.
+283|   *
+284|   * <p>Note that we do <i>not</i> merge a literal token and a whitespace token together.
+285|   */
+286|  private static ImmutableList<Token> joinAdjacentLiteralsAndAdjacentWhitespace(List<Token> input) {
+287|    /*
+288|     * Note: Our final token is always END_JAVADOC. This saves us some trouble:
+289|     *
+290|     * - Our inner while() doesn't need a hasNext() check.
+291|     *
+292|     * - We don't need to check for leftover accumulated literals after we exit the loop.
+293|     */
+294|    ImmutableList.Builder<Token> output = ImmutableList.builder();
+295|    StringBuilder accumulated = new StringBuilder();
+296|
+297|    for (PeekingIterator<Token> tokens = peekingIterator(input.iterator()); tokens.hasNext(); ) {
+298|      if (tokens.peek().getType() == LITERAL) {
+299|        accumulated.append(tokens.peek().getValue());
+300|        tokens.next();
+301|        continue;
+302|      }
+303|
+304|      /*
+305|       * IF we have accumulated some literals to join together (say, "foo<b>bar</b>"), and IF we'll
+306|       * next see whitespace followed by a "@" literal, we need to join that together with the
+307|       * previous literals. That ensures that we won't insert a line break before the "@," turning
+308|       * it into a tag.
+309|       */
+310|
+311|      if (accumulated.length() == 0) {
+312|        output.add(tokens.peek());
+313|        tokens.next();
+314|        continue;
+315|      }
+316|
+317|      StringBuilder seenWhitespace = new StringBuilder();
+318|      while (tokens.peek().getType() == WHITESPACE) {
+319|        seenWhitespace.append(tokens.next().getValue());
+320|      }
+321|
+322|      if (tokens.peek().getType() == LITERAL && tokens.peek().getValue().startsWith("@")) {
+323|        // OK, we're in the case described above.
+324|        accumulated.append(" ");
+325|        accumulated.append(tokens.peek().getValue());
+326|        tokens.next();
+327|        continue;
+328|      }
+329|
+330|      output.add(new Token(LITERAL, accumulated.toString()));
+331|      accumulated.setLength(0);
+332|
+333|      if (seenWhitespace.length() > 0) {
+334|        output.add(new Token(WHITESPACE, seenWhitespace.toString()));
+335|      }
+336|
+337|      // We have another token coming, possibly of type OTHER. Leave it for the next iteration.
+338|    }
+339|
+340|    /*
+341|     * TODO(cpovirk): Another case where we could try to join tokens is if a line ends with
+342|     * /[^ -]-/, as in "non-\nblocking."
+343|     */
+344|    return output.build();
+345|  }
+346|
+347|  /**
+348|   * Where the input has two consecutive line breaks between literals, insert a {@code <p>} tag
+349|   * between the literals.
+350|   *
+351|   * <p>This method must be called after {@link #joinAdjacentLiteralsAndAdjacentWhitespace}, as it
+352|   * assumes that adjacent whitespace tokens have already been joined.
+353|   */
+354|  private static ImmutableList<Token> inferParagraphTags(List<Token> input) {
+355|    ImmutableList.Builder<Token> output = ImmutableList.builder();
+356|
+357|    for (PeekingIterator<Token> tokens = peekingIterator(input.iterator()); tokens.hasNext(); ) {
+358|      if (tokens.peek().getType() == LITERAL) {
+359|        output.add(tokens.next());
+360|
+361|        if (tokens.peek().getType() == WHITESPACE
+362|            && hasMultipleNewlines(tokens.peek().getValue())) {
+363|          output.add(tokens.next());
+364|
+365|          if (tokens.peek().getType() == LITERAL) {
+366|            output.add(new Token(PARAGRAPH_OPEN_TAG, "<p>"));
+367|          }
+368|        }
+369|      } else {
+370|        // TODO(cpovirk): Or just `continue` from the <p> case and move this out of the `else`?
+371|        output.add(tokens.next());
+372|      }
+373|    }
+374|
+375|    return output.build();
+376|
+377|    /*
+378|     * Note: We do not want to insert <p> tags inside <pre>. Fortunately, the formatter gets that
+379|     * right without special effort on our part. The reason: Line breaks inside a <pre> section are
+380|     * of type FORCED_NEWLINE rather than WHITESPACE.
+381|     */
+382|  }
+383|
+384|  /**
+385|   * Replaces whitespace after a {@code href=...>} token with an "optional link break." This allows
+386|   * us to output either {@code <a href=foo>foo</a>} or {@code <a href=foo>\nfoo</a>}, depending on
+387|   * how much space we have left on the line.
+388|   *
+389|   * <p>This method must be called after {@link #joinAdjacentLiteralsAndAdjacentWhitespace}, as it
+390|   * assumes that adjacent whitespace tokens have already been joined.
+391|   */
+392|  private static ImmutableList<Token> optionalizeSpacesAfterLinks(List<Token> input) {
+393|    ImmutableList.Builder<Token> output = ImmutableList.builder();
+394|
+395|    for (PeekingIterator<Token> tokens = peekingIterator(input.iterator()); tokens.hasNext(); ) {
+396|      if (tokens.peek().getType() == LITERAL && tokens.peek().getValue().matches("^href=[^>]*>")) {
+397|        output.add(tokens.next());
+398|
+399|        if (tokens.peek().getType() == WHITESPACE) {
+400|          output.add(new Token(OPTIONAL_LINE_BREAK, tokens.next().getValue()));
+401|        }
+402|      } else {
+403|        output.add(tokens.next());
+404|      }
+405|    }
+406|
+407|    return output.build();
+408|
+409|    /*
+410|     * Note: We do not want to insert <p> tags inside <pre>. Fortunately, the formatter gets that
+411|     * right without special effort on our part. The reason: Line breaks inside a <pre> section are
+412|     * of type FORCED_NEWLINE rather than WHITESPACE.
+413|     */
+414|  }
+415|
+416|  /**
+417|   * Adjust indentation inside `<pre>{@code` blocks.
+418|   *
+419|   * <p>Also trim leading and trailing blank lines, and move the trailing `}` to its own line.
+420|   */
+421|  private static ImmutableList<Token> deindentPreCodeBlocks(List<Token> input) {
+422|    // TODO: b/323389829 - De-indent {@snippet ...} blocks, too.
+423|    ImmutableList.Builder<Token> output = ImmutableList.builder();
+424|    for (PeekingIterator<Token> tokens = peekingIterator(input.iterator()); tokens.hasNext(); ) {
+425|      if (tokens.peek().getType() != PRE_OPEN_TAG) {
+426|        output.add(tokens.next());
+427|        continue;
+428|      }
+429|
+430|      output.add(tokens.next());
+431|      List<Token> initialNewlines = new ArrayList<>();
+432|      while (tokens.hasNext() && tokens.peek().getType() == FORCED_NEWLINE) {
+433|        initialNewlines.add(tokens.next());
+434|      }
+435|      if (tokens.peek().getType() != LITERAL
+436|          || !tokens.peek().getValue().matches("[ \t]*[{]@code")) {
+437|        output.addAll(initialNewlines);
+438|        output.add(tokens.next());
+439|        continue;
+440|      }
+441|
+442|      deindentPreCodeBlock(output, tokens);
+443|    }
+444|    return output.build();
+445|  }
+446|
+447|  private static void deindentPreCodeBlock(
+448|      ImmutableList.Builder<Token> output, PeekingIterator<Token> tokens) {
+449|    Deque<Token> saved = new ArrayDeque<>();
+450|    output.add(new Token(LITERAL, tokens.next().getValue().trim()));
+451|    while (tokens.hasNext() && tokens.peek().getType() != PRE_CLOSE_TAG) {
+452|      Token token = tokens.next();
+453|      saved.addLast(token);
+454|    }
+455|    while (!saved.isEmpty() && saved.peekFirst().getType() == FORCED_NEWLINE) {
+456|      saved.removeFirst();
+457|    }
+458|    while (!saved.isEmpty() && saved.peekLast().getType() == FORCED_NEWLINE) {
+459|      saved.removeLast();
+460|    }
+461|    if (saved.isEmpty()) {
+462|      return;
+463|    }
+464|
+465|    // move the trailing `}` to its own line
+466|    Token last = saved.peekLast();
+467|    boolean trailingBrace = false;
+468|    if (last.getType() == LITERAL && last.getValue().endsWith("}")) {
+469|      saved.removeLast();
+470|      if (last.length() > 1) {
+471|        saved.addLast(
+472|            new Token(LITERAL, last.getValue().substring(0, last.getValue().length() - 1)));
+473|        saved.addLast(new Token(FORCED_NEWLINE, null));
+474|      }
+475|      trailingBrace = true;
+476|    }
+477|
+478|    int trim = -1;
+479|    for (Token token : saved) {
+480|      if (token.getType() == LITERAL) {
+481|        int idx = CharMatcher.isNot(' ').indexIn(token.getValue());
+482|        if (idx != -1 && (trim == -1 || idx < trim)) {
+483|          trim = idx;
+484|        }
+485|      }
+486|    }
+487|
+488|    output.add(new Token(FORCED_NEWLINE, "\n"));
+489|    for (Token token : saved) {
+490|      if (token.getType() == LITERAL) {
+491|        output.add(
+492|            new Token(
+493|                LITERAL,
+494|                trim > 0 && token.length() > trim
+495|                    ? token.getValue().substring(trim)
+496|                    : token.getValue()));
+497|      } else {
+498|        output.add(token);
+499|      }
+500|    }
+(more lines below)

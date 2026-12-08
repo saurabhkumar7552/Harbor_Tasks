@@ -1,0 +1,108 @@
+Read text file `/workspace/spec/INTERFACE-NOTES.md`.
+1|# Interface notes for google-java-format v1.37.0
+2|
+3|These notes list what our test code (the v1.37.0 `core/src/test`) relies on. `RELEASE-NOTES.md` is the project's list of changes for v1.36.0 to
+4|v1.37.0 and `README-1.37.md` the documentation of the finished tool; where those are silent the behaviour is that of the existing code.
+5|
+6|## Layout
+7|
+8|- The formatter is the Maven module `core` (`core/src/main/java/com/google/googlejavaformat/...`), built for Java 21 and tested with JDK 25 (the Markdown Javadoc tests need JDK 23 or newer). Our tests are
+9|  the JUnit tests of `core/src/test/java` and the input/output file pairs under `core/src/test/resources/.../testdata`, `testimports`
+10|  and `testjavadoc`.
+11|- Markdown Javadoc (`///` documentation comments) is parsed with CommonMark: `org.commonmark:commonmark` and
+12|  `org.commonmark:commonmark-ext-gfm-tables`, version 0.29.0, are dependencies of `core` (they are in the offline Maven repository); `core/pom.xml` is
+13|  replaced by our copy when we check, so make sure your code needs nothing else.
+14|
+15|## Supplied reference files (binding)
+16|
+17|- `api/javap-1.37.0.txt` is the `javap` listing of the 1.37.0 classes of `core`. Our tests use the public and package-private names, signatures
+18|  and record components listed there, so treat it as part of the specification. For example `Replacement` is a record and offers
+19|  `replaceRange()` and `replacementString()` next to the old `getReplaceRange()` / `getReplacementString()`, and the Javadoc `Token` types are
+20|  records such as `Token.ListOpenTag(String)` and `Token.MarkdownFencedCodeBlock(String value, String start, String end, String literal)`.
+21|- `examples/B25787055.input` / `.output` is a formatter input/output pair that 1.37.0 must reproduce exactly (it is one of our `testdata` cases).
+22|
+23|## Command-line options and `Style`
+24|
+25|- `--skip-reordering-modifiers` (new flag): `CommandLineOptions.reorderModifiers()` is `false` (it is `true` by default), and `Main` then
+26|  formats without reordering modifiers, so `static public void main(String... args) {}` keeps its modifier order.
+27|- `--max-line-length N` and `--max-line-length=N`: a value of 0 or less is rejected by the parser with an `IllegalArgumentException` whose
+28|  message contains `invalid max-line-length: N (must be positive)` (N as given, for example `invalid max-line-length: -1 (must be positive)`).
+29|- `Style.builder()...maxLineLength(n).build()` with `n <= 0` throws an `IllegalArgumentException` whose message contains
+30|  `maxLineLength must be positive, was: N` (for example `maxLineLength must be positive, was: 0`).
+31|- Tab width: `Style.GOOGLE` (and styles built from it) has `tabWidth() == 2`; `Style.AOSP` has `tabWidth() == 4`; with or without `useTabs`.
+32|  With `useTabs(true)`, `indentString(n)` is `n / tabWidth` tab characters followed by `n % tabWidth` spaces (Google: `indentString(5)` is two
+33|  tabs and one space); without tabs it is `n` spaces; `indentString(0)` is `""`. All indentation the formatter writes (code, continuation lines,
+34|  Javadoc and `//` comments) uses `indentString`, so with tabs in Google style a block indent of 2 is one tab and a +4 continuation is two tabs.
+35|- `visualLength(s)`: without tabs every character counts 1 (a tab too). With `useTabs(true)` a tab moves to the next multiple of `tabWidth`
+36|  (Google: `"\t"` is 2, `" \t"` is 2, `"\tab"` is 4; AOSP: `"  \t"` is 4), so `visualLength(indentString(n)) == n`. Line-length limits are
+37|  checked against the visual length.
+38|- `indentString(n)` (no tabs) and the package-private `JavaOutput.spaces(n)` (`n` spaces) return cached strings: two calls with the same small
+39|  `n` (for example 4) return the same `String` instance. `spaces(0)` is `""`, and large values such as 104 still work.
+40|
+41|## Changes to HTML (`/** */`) Javadoc output
+42|
+43|- Inside a multi-line HTML comment (`<!-- ... -->`), each line after the opening `<!--` line is written as ` * ` followed by that line's text:
+44|  a line that had no space after its `*` gets one (`*abc` becomes ` * abc`, `*-->bar` becomes ` * -->`, and the text after `-->` goes on the
+45|  next line as before), while extra spaces the author put after the `*` are kept (` *   def` stays).
+46|- `</blockquote>` follows the last line of the quoted text directly, with no blank ` *` line before it (the blank lines before `<blockquote>`,
+47|  between `<blockquote>` and a following `<p>`, and after `</blockquote>` stay as before).
+48|- A Javadoc that starts with an HTML comment line such as `<!-- MOE:begin_intracomment_strip -->`, followed by text and a closing
+49|  `<!-- MOE:end_intracomment_strip -->` line, is kept as written: each on its own line, no blank lines added.
+50|
+51|## Markdown Javadoc (`///` comments, JDK 23+)
+52|
+53|A run of `///` lines before a declaration (class, member, enum constant, module or package declaration) is a Markdown doc comment. With
+54|`formatJavadoc(false)` it is left untouched. Otherwise its paragraphs are filled and wrapped to the line length (measured from the comment's own
+55|column) following the rules below. Each output line is `///`, a space and text, or just `///` for a blank line.
+56|
+57|- Block tags (`@param`, `@return`, ...): a blank line is put before the first block tag (as in HTML Javadoc). Continuation lines of a block
+58|  tag, including later paragraphs and block quotes that belong to it, are indented by **2** spaces (not the +4 used in HTML Javadoc). A `@`
+59|  preceded by a backslash (`\@param`, `\\@param`) is ordinary text, not a tag.
+60|- Lists: list markers are kept as written (`-`, `*`, `+`, `1.`, `1)`). A top-level marker starts right after `/// ` (indentation before it
+61|  is removed, and extra spaces after a marker become one space). Wrapped lines, continuation text and nested lists of an item are indented to
+62|  the item's content column (marker width plus one space). Item text is filled like a paragraph. No blank line is added before a list or between
+63|  items; blank lines the author wrote before a list or between items are kept. An empty item (`-` alone) is kept.
+64|- Fenced code blocks (```` ``` ````, ```` ```` ````, `~~~java`, ...) are never filled or wrapped and keep their fence strings. The fence and
+65|  its content move to the column of their container (column 0 at top level, the item's content column in a list item, after `> ` in a quote);
+66|  content lines keep their indentation relative to the opening fence. A code block that directly follows text in the same container gets a
+67|  blank line before it, and text that directly follows a code block gets a blank line after it.
+68|- `{@snippet ...}` blocks are kept verbatim and get a blank line before and after them, as in HTML Javadoc.
+69|- Block quotes: each line of a quote starts with `> ` (at the container's indentation, for example after the 2-space block-tag indent or inside
+70|  a list item), and the quoted paragraph is filled and wrapped like other text. A nested quote uses `> > `. A quote paragraph directly followed
+71|  by a nested quote stays on its own line, with no blank `>` line added between them. A fenced code block inside a quote gets a blank `>` line
+72|  before and after it.
+73|- Code spans: text inside backticks is never treated as HTML or Markdown (`` `<ul>` `` does not start a list). A long line may be wrapped at a
+74|  space inside a code span (also right after the opening ```` `` ```` of a double-backtick span). There is never a break between a backtick
+75|  and a non-space character next to it, so ``this`and`that`` is one unbreakable word.
+76|- Backslashes are kept exactly as written. `\<br>` is literal text, not a break, and `\&#42;` is not an entity. A real `<br>` (including one
+77|  after a code span whose content ends in a backslash) ends the output line. A line that ends in a backslash (after trailing whitespace is
+78|  removed) is a hard line break, and the line break after it is kept.
+79|- Links are never broken between `]` and `(`.
+80|- Markdown tables (`| a | b |` lines) are left as written.
+81|- HTML blocks: `<pre>` and `<table>` blocks are left as written. A `<blockquote>` block keeps its open and close tags on their own lines and
+82|  fills the text between them, with no blank lines added. A `<table>` in a Markdown list item after the item's text gets a blank line before it
+83|  and is otherwise kept at the item's content column. A `<table>` inside an HTML `<ul><li>` list comes out as: `<ul>` at column 0, `<li>`
+84|  indented by 2, a blank line, `<table>` indented by 6, its inner rows and `</table>` as written at column 0, a blank line, no `</li>` (the
+85|  close tag is dropped), and `</ul>` at column 0.
+86|- MOE strip comments (`<!-- MOE:begin_intracomment_strip -->` / `<!-- MOE:end_intracomment_strip -->`) stay on their own lines; no blank
+87|  line is inserted before the end comment, even right after a code block.
+88|- Not supported: if a comment contains a thematic break (a `***`, `---` or `___` line), a setext heading underline (`===` or `---` under
+89|  text), an indented code block (lines indented 4 or more spaces outside a list) or a link reference definition (`[foo]: /url "title"`), the
+90|  whole comment is left exactly as written, including extra blank lines.
+91|
+92|### `MarkdownPositions` (package `com.google.googlejavaformat.java.javadoc`)
+93|
+94|`MarkdownPositions.parse(text)` parses Markdown text with CommonMark, and `tokensAt(i)` returns, in order, the tokens placed at character offset
+95|`i` (an empty list for most offsets; `parse("")` has no tokens). The tokens are the `Token` records of the javap listing and compare by value:
+96|
+97|- List: `ListOpenTag("")` at the first item's marker, then (same offset) `ListItemOpenTag(marker + " ")`, for example `"- "`, `"1) "`, `"+ "`.
+98|  Each following item has `ListItemCloseTag("")` at the offset just before its marker (the newline that ends the previous item) and its own
+99|  `ListItemOpenTag` at its marker. The last item gets `ListItemCloseTag("")` followed by `ListCloseTag("")` at the offset where the list ends
+100|  (the final newline, or the offset just after the closing fence when the item ends with a code block). Paragraphs inside a tight list item
+101|  produce no paragraph tokens.
+102|- Heading (`#`): `HeaderOpenTag("")` at the `#` and `HeaderCloseTag("")` at the newline that ends the heading line.
+103|- Paragraph (outside tight list items): `ParagraphOpenTag("")` at its first character and `ParagraphCloseTag("")` at the newline after its last line.
+104|- Fenced code block: one `MarkdownFencedCodeBlock(value, start, end, literal)` at the first character of the opening fence. `value` is the
+105|  source text from the opening fence up to and including the closing fence, `start` is the opening fence line without indentation (for example
+106|  ```` "```" ```` or `"~~~java"`), `end` is the closing fence (for example `"~~~"`), and `literal` is the code content without the container's
+107|  or fence's indentation, with `\n` after each line (`"foo\nbar\n"`).

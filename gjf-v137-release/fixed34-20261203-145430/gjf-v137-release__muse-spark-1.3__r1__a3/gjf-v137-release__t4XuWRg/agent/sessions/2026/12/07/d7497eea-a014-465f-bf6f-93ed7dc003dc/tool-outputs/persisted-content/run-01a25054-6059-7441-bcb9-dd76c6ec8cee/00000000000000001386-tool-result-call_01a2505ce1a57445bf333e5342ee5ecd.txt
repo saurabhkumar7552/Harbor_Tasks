@@ -1,0 +1,153 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/JavaInput.java`.
+(468 line(s) above)
+469|        }
+470|        for (String str : strings) {
+471|          toks.add(new Tok(isNumbered ? kN++ : -1, str, str, charI, columnI, isToken, null));
+472|          charI += str.length();
+473|          columnI = updateColumn(columnI, originalTokText);
+474|        }
+475|      }
+476|      if (extraNewline != null) {
+477|        toks.add(new Tok(-1, extraNewline, extraNewline, charI, columnI, false, null));
+478|        columnI = 0;
+479|        charI += extraNewline.length();
+480|      }
+481|    }
+482|    toks.add(new Tok(kN, "", "", charI, columnI, true, null)); // EOF tok.
+483|    return ImmutableList.copyOf(toks);
+484|  }
+485|
+486|  private static final Constructor<DeferredDiagnosticHandler>
+487|      DEFERRED_DIAGNOSTIC_HANDLER_CONSTRUCTOR = getDeferredDiagnosticHandlerConstructor();
+488|
+489|  // Depending on the JDK version, we might have a static class whose constructor has an explicit
+490|  // Log parameter, or an inner class whose constructor has an *implicit* Log parameter. They are
+491|  // different at the source level, but look the same to reflection.
+492|
+493|  private static Constructor<DeferredDiagnosticHandler> getDeferredDiagnosticHandlerConstructor() {
+494|    try {
+495|      return DeferredDiagnosticHandler.class.getConstructor(Log.class);
+496|    } catch (NoSuchMethodException e) {
+497|      throw new LinkageError(e.getMessage(), e);
+498|    }
+499|  }
+500|
+501|  private static DeferredDiagnosticHandler deferredDiagnosticHandler(Log log) {
+502|    try {
+503|      return DEFERRED_DIAGNOSTIC_HANDLER_CONSTRUCTOR.newInstance(log);
+504|    } catch (ReflectiveOperationException e) {
+505|      throw new LinkageError(e.getMessage(), e);
+506|    }
+507|  }
+508|
+509|  private static final Method GET_DIAGNOSTICS = getGetDiagnostics();
+510|
+511|  private static @Nullable Method getGetDiagnostics() {
+512|    try {
+513|      return DeferredDiagnosticHandler.class.getMethod("getDiagnostics");
+514|    } catch (NoSuchMethodException e) {
+515|      throw new LinkageError(e.getMessage(), e);
+516|    }
+517|  }
+518|
+519|  private static int updateColumn(int columnI, String originalTokText) {
+520|    Integer last = Iterators.getLast(Newlines.lineOffsetIterator(originalTokText));
+521|    if (last > 0) {
+522|      columnI = originalTokText.length() - last;
+523|    } else {
+524|      columnI += originalTokText.length();
+525|    }
+526|    return columnI;
+527|  }
+528|
+529|  private static ImmutableList<Token> buildTokens(List<Tok> toks) {
+530|    ImmutableList.Builder<Token> tokens = ImmutableList.builder();
+531|    int k = 0;
+532|    int kN = toks.size();
+533|
+534|    // Remaining non-tokens before the token go here.
+535|    ImmutableList.Builder<Tok> toksBefore = ImmutableList.builder();
+536|
+537|    OUTERMOST:
+538|    while (k < kN) {
+539|      while (!toks.get(k).isToken()) {
+540|        Tok tok = toks.get(k++);
+541|        toksBefore.add(tok);
+542|        if (isParamComment(tok)) {
+543|          while (toks.get(k).isNewline()) {
+544|            // drop newlines after parameter comments
+545|            k++;
+546|          }
+547|        }
+548|      }
+549|      Tok tok = toks.get(k++);
+550|
+551|      // Non-tokens starting on the same line go here too.
+552|      ImmutableList.Builder<Tok> toksAfter = ImmutableList.builder();
+553|      OUTER:
+554|      while (k < kN && !toks.get(k).isToken()) {
+555|        // Don't attach inline comments to certain leading tokens, e.g. for `f(/*flag1=*/true).
+556|        //
+557|        // Attaching inline comments to the right token is hard, and this barely
+558|        // scratches the surface. But it's enough to do a better job with parameter
+559|        // name comments.
+560|        //
+561|        // TODO(cushon): find a better strategy.
+562|        if (toks.get(k).isSlashStarComment()) {
+563|          switch (tok.getText()) {
+564|            case "(", "<", "." -> {
+565|              break OUTER;
+566|            }
+567|            default -> {}
+568|          }
+569|        }
+570|        if (toks.get(k).isJavadocComment()) {
+571|          switch (tok.getText()) {
+572|            case ";" -> {
+573|              break OUTER;
+574|            }
+575|            default -> {}
+576|          }
+577|        }
+578|        if (isParamComment(toks.get(k))) {
+579|          tokens.add(new Token(toksBefore.build(), tok, toksAfter.build()));
+580|          toksBefore = ImmutableList.<Tok>builder().add(toks.get(k++));
+581|          // drop newlines after parameter comments
+582|          while (toks.get(k).isNewline()) {
+583|            k++;
+584|          }
+585|          continue OUTERMOST;
+586|        }
+587|        Tok nonTokenAfter = toks.get(k++);
+588|        toksAfter.add(nonTokenAfter);
+589|        if (Newlines.containsBreaks(nonTokenAfter.getText())) {
+590|          break;
+591|        }
+592|      }
+593|      tokens.add(new Token(toksBefore.build(), tok, toksAfter.build()));
+594|      toksBefore = ImmutableList.builder();
+595|    }
+596|    return tokens.build();
+597|  }
+598|
+599|  private static boolean isParamComment(Tok tok) {
+600|    return tok.isSlashStarComment()
+601|        && tok.getText().matches("\\/\\*[A-Za-z0-9\\s_\\-]+=\\s*\\*\\/");
+602|  }
+603|
+604|  /**
+605|   * Convert from a character range to a token range.
+606|   *
+607|   * @param characterRange the {@code 0}-based {@link Range} of characters
+608|   * @return the {@code 0}-based {@link Range} of tokens
+609|   * @throws FormatterException if the upper endpoint of the range is outside the file
+610|   */
+611|  Range<Integer> characterRangeToTokenRange(Range<Integer> characterRange)
+612|      throws FormatterException {
+613|    if (characterRange.upperEndpoint() > text.length()) {
+614|      throw new FormatterException(
+615|          String.format(
+616|              "error: invalid offset (%d) or length (%d); offset + length (%d) > file length (%d)",
+617|              characterRange.lowerEndpoint(),
+618|              characterRange.upperEndpoint() - characterRange.lowerEndpoint(),
+(more lines below)

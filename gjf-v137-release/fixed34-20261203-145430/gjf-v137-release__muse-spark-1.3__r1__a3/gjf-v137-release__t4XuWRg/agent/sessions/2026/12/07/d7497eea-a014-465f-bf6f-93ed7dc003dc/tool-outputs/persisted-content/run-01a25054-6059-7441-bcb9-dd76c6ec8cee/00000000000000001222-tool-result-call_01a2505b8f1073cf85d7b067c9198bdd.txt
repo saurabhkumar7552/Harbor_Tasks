@@ -1,0 +1,151 @@
+edited
+changed lines: lines 42-92
+--- original
++++ updated
+@@
+-  /** Parses {@link CommandLineOptions}. */
+-  static CommandLineOptions parse(Iterable<String> options) {
+-    CommandLineOptions.Builder optionsBuilder = CommandLineOptions.builder();
+-    List<String> expandedOptions = new ArrayList<>();
+-    expandParamsFiles(options, expandedOptions);
+-    Iterator<String> it = expandedOptions.iterator();
+-    // Accumulate the ranges in a mutable builder to merge overlapping ranges,
+-    // which ImmutableRangeSet doesn't support.
+-    RangeSet<Integer> linesBuilder = TreeRangeSet.create();
+-    while (it.hasNext()) {
+-      String option = it.next();
+-      if (!option.startsWith("-")) {
+-        optionsBuilder.filesBuilder().add(option).addAll(it);
+-        break;
+-      }
+-      String flag;
+-      String value;
+-      int idx = option.indexOf('=');
+-      if (idx >= 0) {
+-        flag = option.substring(0, idx);
+-        value = option.substring(idx + 1);
+-      } else {
+-        flag = option;
+-        value = null;
+-      }
+-      // NOTE: update usage information in UsageException when new flags are added
+-      switch (flag) {
+-        case "-i", "-r", "-replace", "--replace" -> optionsBuilder.inPlace(true);
+-        case "--lines", "-lines", "--line", "-line" ->
+-            parseRangeSet(linesBuilder, getValue(flag, it, value));
+-        case "--offset", "-offset" -> optionsBuilder.addOffset(parseInteger(it, flag, value));
+-        case "--length", "-length" -> optionsBuilder.addLength(parseInteger(it, flag, value));
+-        case "--aosp", "-aosp", "-a" -> optionsBuilder.aosp(true);
+-        case "--version", "-version", "-v" -> optionsBuilder.version(true);
+-        case "--help", "-help", "-h" -> optionsBuilder.help(true);
+-        case "--fix-imports-only" -> optionsBuilder.fixImportsOnly(true);
+-        case "--skip-sorting-imports" -> optionsBuilder.sortImports(false);
+-        case "--skip-removing-unused-imports" -> optionsBuilder.removeUnusedImports(false);
+-        case "--skip-reflowing-long-strings" -> optionsBuilder.reflowLongStrings(false);
+-        case "--skip-javadoc-formatting" -> optionsBuilder.formatJavadoc(false);
+-        case "-" -> optionsBuilder.stdin(true);
+-        case "-n", "--dry-run" -> optionsBuilder.dryRun(true);
+-        case "--set-exit-if-changed" -> optionsBuilder.setExitIfChanged(true);
+-        case "-assume-filename", "--assume-filename" ->
+-            optionsBuilder.assumeFilename(getValue(flag, it, value));
+-        default -> throw new IllegalArgumentException("unexpected flag: " + flag);
+-      }
+-    }
+-    optionsBuilder.lines(ImmutableRangeSet.copyOf(linesBuilder));
+-    return optionsBuilder.build();
+-  }
++  /** Parses {@link CommandLineOptions}. */
++  static CommandLineOptions parse(Iterable<String> options) {
++    CommandLineOptions.Builder optionsBuilder = CommandLineOptions.builder();
++    List<String> expandedOptions = new ArrayList<>();
++    expandParamsFiles(options, expandedOptions);
++    Iterator<String> it = expandedOptions.iterator();
++    // Accumulate the ranges in a mutable builder to merge overlapping ranges,
++    // which ImmutableRangeSet doesn't support.
++    RangeSet<Integer> linesBuilder = TreeRangeSet.create();
++    Style.Builder styleBuilder = Style.GOOGLE.toBuilder();
++    boolean styleBuilderUsed = false;
++    while (it.hasNext()) {
++      String option = it.next();
++      if (!option.startsWith("-")) {
++        optionsBuilder.filesBuilder().add(option).addAll(it);
++        break;
++      }
++      String flag;
++      String value;
++      int idx = option.indexOf('=');
++      if (idx >= 0) {
++        flag = option.substring(0, idx);
++        value = option.substring(idx + 1);
++      } else {
++        flag = option;
++        value = null;
++      }
++      // NOTE: update usage information in UsageException when new flags are added
++      switch (flag) {
++        case "-i", "-r", "-replace", "--replace" -> optionsBuilder.inPlace(true);
++        case "--lines", "-lines", "--line", "-line" ->
++            parseRangeSet(linesBuilder, getValue(flag, it, value));
++        case "--offset", "-offset" -> optionsBuilder.addOffset(parseInteger(it, flag, value));
++        case "--length", "-length" -> optionsBuilder.addLength(parseInteger(it, flag, value));
++        case "--aosp", "-aosp", "-a" -> {
++          styleBuilder.aosp();
++          styleBuilderUsed = true;
++        }
++        case "--google-style" -> {
++          styleBuilder.google();
++          styleBuilderUsed = true;
++        }
++        case "--style" -> {
++          parseStyle(getValue(flag, it, value), styleBuilder);
++          styleBuilderUsed = true;
++        }
++        case "--max-line-length", "-max-line-length" -> {
++          styleBuilder.maxLineLength(parseMaxLineLength(getValue(flag, it, value)));
++          styleBuilderUsed = true;
++        }
++        case "--version", "-version", "-v" -> optionsBuilder.version(true);
++        case "--help", "-help", "-h" -> optionsBuilder.help(true);
++        case "--fix-imports-only" -> optionsBuilder.fixImportsOnly(true);
++        case "--skip-sorting-imports" -> optionsBuilder.sortImports(false);
++        case "--skip-removing-unused-imports" -> optionsBuilder.removeUnusedImports(false);
++        case "--skip-reflowing-long-strings" -> optionsBuilder.reflowLongStrings(false);
++        case "--skip-javadoc-formatting" -> optionsBuilder.formatJavadoc(false);
++        case "--skip-reordering-modifiers" -> optionsBuilder.reorderModifiers(false);
++        case "-" -> optionsBuilder.stdin(true);
++        case "-n", "--dry-run" -> optionsBuilder.dryRun(true);
++        case "--set-exit-if-changed" -> optionsBuilder.setExitIfChanged(true);
++        case "-assume-filename", "--assume-filename" ->
++            optionsBuilder.assumeFilename(getValue(flag, it, value));
++        default -> throw new IllegalArgumentException("unexpected flag: " + flag);
++      }
++    }
++    optionsBuilder.lines(ImmutableRangeSet.copyOf(linesBuilder));
++    if (styleBuilderUsed) {
++      optionsBuilder.style(styleBuilder.build());
++    }
++    return optionsBuilder.build();
++  }
++
++  private static void parseStyle(String value, Style.Builder styleBuilder) {
++    switch (value) {
++      case "google" -> styleBuilder.google();
++      case "aosp" -> styleBuilder.aosp();
++      default -> throw new IllegalArgumentException("invalid style: " + value);
++    }
++  }
++
++  private static int parseMaxLineLength(String value) {
++    int maxLineLength;
++    try {
++      maxLineLength = Integer.parseInt(value);
++    } catch (NumberFormatException e) {
++      throw new IllegalArgumentException(
++          String.format("invalid max-line-length: %s (must be positive)", value), e);
++    }
++    if (maxLineLength <= 0) {
++      throw new IllegalArgumentException(
++          String.format("invalid max-line-length: %s (must be positive)", value));
++    }
++    return maxLineLength;
++  }

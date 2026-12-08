@@ -1,0 +1,203 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/JavaInput.java`.
+(269 line(s) above)
+270|  private final Token[] kToToken;
+271|
+272|  /**
+273|   * Input constructor.
+274|   *
+275|   * @param text the input text
+276|   * @throws FormatterException if the input cannot be parsed
+277|   */
+278|  public JavaInput(String text) throws FormatterException {
+279|    this.text = checkNotNull(text);
+280|    setLines(ImmutableList.copyOf(Newlines.lineIterator(text)));
+281|    ImmutableList<Tok> toks = buildToks(text);
+282|    positionToColumnMap = makePositionToColumnMap(toks);
+283|    tokens = buildTokens(toks);
+284|    ImmutableRangeMap.Builder<Integer, Token> tokenLocations = ImmutableRangeMap.builder();
+285|    for (Token token : tokens) {
+286|      Input.Tok end = JavaOutput.endTok(token);
+287|      int upper = end.getPosition();
+288|      if (!end.getText().isEmpty()) {
+289|        upper += end.length() - 1;
+290|      }
+291|      tokenLocations.put(Range.closed(JavaOutput.startTok(token).getPosition(), upper), token);
+292|    }
+293|    positionTokenMap = tokenLocations.build();
+294|
+295|    // adjust kN for EOF
+296|    kToToken = new Token[kN + 1];
+297|    for (Token token : tokens) {
+298|      for (Input.Tok tok : token.getToksBefore()) {
+299|        if (tok.getIndex() < 0) {
+300|          continue;
+301|        }
+302|        kToToken[tok.getIndex()] = token;
+303|      }
+304|      kToToken[token.getTok().getIndex()] = token;
+305|      for (Input.Tok tok : token.getToksAfter()) {
+306|        if (tok.getIndex() < 0) {
+307|          continue;
+308|        }
+309|        kToToken[tok.getIndex()] = token;
+310|      }
+311|    }
+312|  }
+313|
+314|  private static ImmutableMap<Integer, Integer> makePositionToColumnMap(List<Tok> toks) {
+315|    ImmutableMap.Builder<Integer, Integer> builder = ImmutableMap.builder();
+316|    for (Tok tok : toks) {
+317|      builder.put(tok.getPosition(), tok.getColumn());
+318|    }
+319|    return builder.buildOrThrow();
+320|  }
+321|
+322|  /**
+323|   * Get the input text.
+324|   *
+325|   * @return the input text
+326|   */
+327|  @Override
+328|  public String getText() {
+329|    return text;
+330|  }
+331|
+332|  @Override
+333|  public ImmutableMap<Integer, Integer> getPositionToColumnMap() {
+334|    return positionToColumnMap;
+335|  }
+336|
+337|  /** Lex the input and build the list of toks. */
+338|  private ImmutableList<Tok> buildToks(String text) throws FormatterException {
+339|    ImmutableList<Tok> toks = buildToks(text, ImmutableSet.of());
+340|    kN = getLast(toks).getIndex();
+341|    computeRanges(toks);
+342|    return toks;
+343|  }
+344|
+345|  /**
+346|   * Lex the input and build the list of toks.
+347|   *
+348|   * @param text the text to be lexed.
+349|   * @param stopTokens a set of tokens which should cause lexing to stop. If one of these is found,
+350|   *     the returned list will include tokens up to but not including that token.
+351|   */
+352|  static ImmutableList<Tok> buildToks(String text, ImmutableSet<TokenKind> stopTokens)
+353|      throws FormatterException {
+354|    stopTokens = ImmutableSet.<TokenKind>builder().addAll(stopTokens).add(TokenKind.EOF).build();
+355|    Context context = new Context();
+356|    Options.instance(context).put("--enable-preview", "true");
+357|    JavaFileManager fileManager = new JavacFileManager(context, false, UTF_8);
+358|    context.put(JavaFileManager.class, fileManager);
+359|    DiagnosticCollector<JavaFileObject> diagnosticCollector = new DiagnosticCollector<>();
+360|    context.put(DiagnosticListener.class, diagnosticCollector);
+361|    Log log = Log.instance(context);
+362|    log.useSource(
+363|        new SimpleJavaFileObject(URI.create("Source.java"), Kind.SOURCE) {
+364|          @Override
+365|          public CharSequence getCharContent(boolean ignoreEncodingErrors) throws IOException {
+366|            return text;
+367|          }
+368|        });
+369|    DeferredDiagnosticHandler diagnostics = deferredDiagnosticHandler(log);
+370|    ImmutableList<RawTok> rawToks = JavacTokens.getTokens(text, context, stopTokens);
+371|    Collection<JCDiagnostic> ds;
+372|    try {
+373|      @SuppressWarnings("unchecked")
+374|      var extraLocalForSuppression = (Collection<JCDiagnostic>) GET_DIAGNOSTICS.invoke(diagnostics);
+375|      ds = extraLocalForSuppression;
+376|    } catch (ReflectiveOperationException e) {
+377|      throw new LinkageError(e.getMessage(), e);
+378|    }
+379|    if (ds.stream().anyMatch(d -> d.getKind() == Diagnostic.Kind.ERROR)) {
+380|      return ImmutableList.of(new Tok(0, "", "", 0, 0, true, null)); // EOF
+381|    }
+382|    int kN = 0;
+383|    List<Tok> toks = new ArrayList<>();
+384|    int charI = 0;
+385|    int columnI = 0;
+386|    for (RawTok t : rawToks) {
+387|      if (stopTokens.contains(t.kind())) {
+388|        break;
+389|      }
+390|      int charI0 = t.pos();
+391|      // Get string, possibly with Unicode escapes.
+392|      String originalTokText = text.substring(charI0, t.endPos());
+393|      String tokText =
+394|          t.kind() == TokenKind.STRINGLITERAL
+395|              ? t.stringVal() // Unicode escapes removed.
+396|              : originalTokText;
+397|      char tokText0 = tokText.charAt(0); // The token's first character.
+398|      final boolean isToken; // Is this tok a token?
+399|      final boolean isNumbered; // Is this tok numbered? (tokens and comments)
+400|      String extraNewline = null; // Extra newline at end?
+401|      List<String> strings = new ArrayList<>();
+402|      if (Character.isWhitespace(tokText0)) {
+403|        isToken = false;
+404|        isNumbered = false;
+405|        Iterator<String> it = Newlines.lineIterator(originalTokText);
+406|        while (it.hasNext()) {
+407|          String line = it.next();
+408|          String newline = Newlines.getLineEnding(line);
+409|          if (newline != null) {
+410|            String spaces = line.substring(0, line.length() - newline.length());
+411|            if (!spaces.isEmpty()) {
+412|              strings.add(spaces);
+413|            }
+414|            strings.add(newline);
+415|          } else if (!line.isEmpty()) {
+416|            strings.add(line);
+417|          }
+418|        }
+419|      } else if (tokText.startsWith("'") || tokText.startsWith("\"")) {
+420|        isToken = true;
+421|        isNumbered = true;
+422|        strings.add(originalTokText);
+423|      } else if (tokText.startsWith("//") || tokText.startsWith("/*")) {
+424|        // For compatibility with an earlier lexer, the newline after a // comment is its own tok.
+425|        if (tokText.startsWith("//")
+426|            && (originalTokText.endsWith("\n") || originalTokText.endsWith("\r"))) {
+427|          extraNewline = Newlines.getLineEnding(originalTokText);
+428|          tokText = tokText.substring(0, tokText.length() - extraNewline.length());
+429|          originalTokText =
+430|              originalTokText.substring(0, originalTokText.length() - extraNewline.length());
+431|        }
+432|        isToken = false;
+433|        isNumbered = true;
+434|        strings.add(originalTokText);
+435|      } else if (Character.isJavaIdentifierStart(tokText0)
+436|          || Character.isDigit(tokText0)
+437|          || (tokText0 == '.' && tokText.length() > 1 && Character.isDigit(tokText.charAt(1)))) {
+438|        // Identifier, keyword, or numeric literal (a dot may begin a number, as in .2D).
+439|        isToken = true;
+440|        isNumbered = true;
+441|        strings.add(tokText);
+442|      } else {
+443|        // Other tokens ("+" or "++" or ">>" are broken into one-character toks, because ">>"
+444|        // cannot be lexed without syntactic knowledge. This implementation fails if the token
+445|        // contains Unicode escapes.
+446|        isToken = true;
+447|        isNumbered = true;
+448|        for (char c : tokText.toCharArray()) {
+449|          strings.add(String.valueOf(c));
+450|        }
+451|      }
+452|      if (strings.size() == 1) {
+453|        toks.add(
+454|            new Tok(
+455|                isNumbered ? kN++ : -1,
+456|                originalTokText,
+457|                tokText,
+458|                charI,
+459|                columnI,
+460|                isToken,
+461|                t.kind()));
+462|        charI += originalTokText.length();
+463|        columnI = updateColumn(columnI, originalTokText);
+464|
+465|      } else {
+466|        if (strings.size() != 1 && !tokText.equals(originalTokText)) {
+467|          throw new FormatterException(
+468|              "Unicode escapes not allowed in whitespace or multi-character operators");
+469|        }
+(more lines below)

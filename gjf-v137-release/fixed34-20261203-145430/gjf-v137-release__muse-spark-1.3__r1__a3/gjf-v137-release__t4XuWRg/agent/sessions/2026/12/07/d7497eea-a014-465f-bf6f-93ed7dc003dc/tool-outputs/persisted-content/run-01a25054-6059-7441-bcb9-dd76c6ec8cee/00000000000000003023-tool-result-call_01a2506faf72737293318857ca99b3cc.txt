@@ -1,0 +1,221 @@
+edited
+changed lines: lines 279-351
+--- original
++++ updated
+@@
+-  /** Lexes a {@code <pre>}, {@code <table>} or {@code <ul>} block as verbatim text. */
+-  private void lexVerbatimBlock(int j, String tag) {
+-    String close = "</" + tag;
+-    int end = j;
+-    while (true) {
+-      int eol = text.indexOf('\n', end);
+-      String line = eol < 0 ? text.substring(end) : text.substring(end, eol);
+-      if (asciiLowerCase(line.strip()).startsWith(close)) {
+-        end = eol < 0 ? text.length() : eol;
+-        break;
+-      }
+-      if (line.isBlank()) {
+-        end = end == j ? eol < 0 ? text.length() : eol : end;
+-        if (end == j) {
+-          end = eol < 0 ? text.length() : eol;
+-        }
+-        break;
+-      }
+-      if (eol < 0) {
+-        end = text.length();
+-        break;
+-      }
+-      end = eol + 1;
+-      if (end >= text.length()) {
+-        break;
+-      }
+-    }
+-    int stop = end;
+-    // Don't swallow the blank line or newline that ends the block.
+-    if (stop > j && text.charAt(stop - 1) == '\n') {
+-      int lineStart = stop - 1;
+-      while (lineStart > j && text.charAt(lineStart - 1) != '\n') {
+-        lineStart--;
+-      }
+-      String lastLine = text.substring(lineStart, stop - 1);
+-      if (lastLine.isBlank() && !asciiLowerCase(lastLine.strip()).startsWith(close)) {
+-        stop = lineStart;
+-      }
+-    }
+-    tokens.add(new Token.TableOpenTag(""));
+-    tokens.add(new Token.Literal(text.substring(j, stop)));
+-    tokens.add(new Token.TableCloseTag(""));
+-    pos = stop;
+-  }
+-
+-  /**
+-   * Lexes an HTML {@code <ul><li>} list containing a table, normalizing it to canonical form.
+-   * Returns false if the list does not have the expected shape.
+-   */
+-  private boolean lexHtmlList(int j) {
+-    List<String> lines = new ArrayList<>();
+-    List<Integer> starts = new ArrayList<>();
+-    int k = j;
+-    while (k <= text.length()) {
+-      int eol = text.indexOf('\n', k);
+-      if (eol < 0) {
+-        eol = text.length();
+-      }
+-      starts.add(k);
+-      lines.add(text.substring(k, eol));
+-      if (eol == text.length()) {
+-        break;
+-      }
+-      k = eol + 1;
+-      if (lines.size() > 200) {
+-        return false;
+-      }
+-      if (lines.size() >= 4) {
+-        break;
+-      }
+-    }
+-    return false;
+-  }
++  /** Lexes a {@code <pre>}, {@code <table>} or {@code <ul>} block as verbatim text. */
++  private void lexVerbatimBlock(int j, String tag) {
++    String close = "</" + tag;
++    int end = j;
++    while (end < text.length()) {
++      int eol = text.indexOf('\n', end);
++      if (eol < 0) {
++        eol = text.length();
++      }
++      String line = text.substring(end, eol);
++      if (asciiLowerCase(line.strip()).startsWith(close)) {
++        end = eol;
++        break;
++      }
++      if (line.isBlank()) {
++        // A blank line ends the block; leave it for normal processing.
++        end = end == j ? eol : end;
++        break;
++      }
++      if (eol == text.length()) {
++        end = text.length();
++        break;
++      }
++      end = eol + 1;
++    }
++    tokens.add(new Token.TableOpenTag(""));
++    tokens.add(new Token.Literal(text.substring(j, end)));
++    tokens.add(new Token.TableCloseTag(""));
++    pos = end;
++  }
++
++  /**
++   * Lexes an HTML {@code <ul><li>} list containing a table, normalizing it to canonical form:
++   * {@code <ul>} at column 0, {@code <li>} indented by 2, a blank line, {@code <table>} indented by
++   * 6, the inner rows and {@code </table>} as written, a blank line, no {@code </li>}, and {@code
++   * </ul>} at column 0. Returns false if the list does not have the expected shape, in which case
++   * the caller falls back to verbatim handling.
++   */
++  private boolean lexHtmlList(int j) {
++    List<String> lines = new ArrayList<>();
++    int k = j;
++    while (k <= text.length() && lines.size() <= 400) {
++      int eol = text.indexOf('\n', k);
++      if (eol < 0) {
++        eol = text.length();
++      }
++      lines.add(text.substring(k, eol));
++      if (eol == text.length()) {
++        break;
++      }
++      k = eol + 1;
++    }
++    int i = 0;
++    if (i >= lines.size() || !isBareTag(lines.get(i), "ul")) {
++      return false;
++    }
++    String ul = lines.get(i).strip();
++    i++;
++    while (i < lines.size() && lines.get(i).isBlank()) {
++      i++;
++    }
++    if (i >= lines.size() || !isBareTag(lines.get(i), "li")) {
++      return false;
++    }
++    String li = lines.get(i).strip();
++    i++;
++    while (i < lines.size() && lines.get(i).isBlank()) {
++      i++;
++    }
++    if (i >= lines.size() || !isBareTag(lines.get(i), "table")) {
++      return false;
++    }
++    String table = lines.get(i).strip();
++    i++;
++    List<String> rows = new ArrayList<>();
++    while (i < lines.size() && !asciiLowerCase(lines.get(i).strip()).startsWith("</table")) {
++      rows.add(lines.get(i));
++      i++;
++    }
++    if (i >= lines.size()) {
++      return false;
++    }
++    String tableClose = lines.get(i);
++    i++;
++    while (i < lines.size() && lines.get(i).isBlank()) {
++      i++;
++    }
++    if (i < lines.size() && asciiLowerCase(lines.get(i).strip()).startsWith("</li")) {
++      i++;
++      while (i < lines.size() && lines.get(i).isBlank()) {
++        i++;
++      }
++    }
++    if (i >= lines.size()
++        || !asciiLowerCase(lines.get(i).strip()).startsWith("</ul")) {
++      return false;
++    }
++    String ulClose = lines.get(i).strip();
++    i++;
++    // Emit the canonical form.
++    tokens.add(new Token.TableOpenTag(""));
++    tokens.add(new Token.Literal(ul));
++    tokens.add(new Token.ForcedNewline("\n"));
++    tokens.add(new Token.Literal("  " + li));
++    tokens.add(new Token.ForcedNewline("\n"));
++    tokens.add(new Token.ForcedNewline("\n"));
++    tokens.add(new Token.Literal("      " + table));
++    tokens.add(new Token.ForcedNewline("\n"));
++    for (String row : rows) {
++      tokens.add(new Token.Literal(row));
++      tokens.add(new Token.ForcedNewline("\n"));
++    }
++    tokens.add(new Token.Literal(tableClose));
++    tokens.add(new Token.ForcedNewline("\n"));
++    tokens.add(new Token.ForcedNewline("\n"));
++    tokens.add(new Token.Literal(ulClose));
++    tokens.add(new Token.TableCloseTag(""));
++    // Advance past the consumed lines.
++    int end = j;
++    for (int m = 0; m < i; m++) {
++      end += lines.get(m).length() + 1;
++    }
++    pos = Math.min(end, text.length());
++    return true;
++  }
++
++  /** Returns true if {@code line} consists solely of an opening tag for {@code tag}. */
++  private static boolean isBareTag(String line, String tag) {
++    String stripped = line.strip();
++    String lower = asciiLowerCase(stripped);
++    if (!lower.startsWith("<" + tag)) {
++      return false;
++    }
++    int rest = tag.length() + 1;
++    if (lower.length() == rest) {
++      return false;
++    }
++    char c = lower.charAt(rest);
++    if (c != '>' && c != ' ' && c != '\t' && c != '/') {
++      return false;
++    }
++    return stripped.endsWith(">");
++  }

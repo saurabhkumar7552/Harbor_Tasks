@@ -1,0 +1,444 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/javadoc/JavadocWriter.java`.
+1|/*
+2| * Copyright 2016 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java.javadoc;
+16|
+17|import static com.google.common.base.Preconditions.checkNotNull;
+18|import static com.google.common.collect.Comparators.max;
+19|import static com.google.common.collect.Sets.immutableEnumSet;
+20|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.AutoIndent.AUTO_INDENT;
+21|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.AutoIndent.NO_AUTO_INDENT;
+22|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.RequestedWhitespace.BLANK_LINE;
+23|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.RequestedWhitespace.NEWLINE;
+24|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.RequestedWhitespace.NONE;
+25|import static com.google.googlejavaformat.java.javadoc.JavadocWriter.RequestedWhitespace.WHITESPACE;
+26|import static com.google.googlejavaformat.java.javadoc.Token.Type.HEADER_OPEN_TAG;
+27|import static com.google.googlejavaformat.java.javadoc.Token.Type.LIST_ITEM_OPEN_TAG;
+28|import static com.google.googlejavaformat.java.javadoc.Token.Type.PARAGRAPH_OPEN_TAG;
+29|
+30|import com.google.common.collect.ImmutableSet;
+31|import com.google.googlejavaformat.java.javadoc.Token.Type;
+32|
+33|/**
+34| * Stateful object that accepts "requests" and "writes," producing formatted Javadoc.
+35| *
+36| * <p>Our Javadoc formatter doesn't ever generate a parse tree, only a stream of tokens, so the
+37| * writer must compute and store the answer to questions like "How many levels of nested HTML list
+38| * are we inside?"
+39| */
+40|final class JavadocWriter {
+41|  private final int blockIndent;
+42|  private final StringBuilder output = new StringBuilder();
+43|
+44|  /**
+45|   * Whether we are inside an {@code <li>} element, excluding the case in which the {@code <li>}
+46|   * contains a {@code <ul>} or {@code <ol>} that we are also inside -- unless of course we're
+47|   * inside an {@code <li>} element in that inner list :)
+48|   */
+49|  private boolean continuingListItemOfInnermostList;
+50|
+51|  private boolean continuingFooterTag;
+52|  private final NestingCounter continuingListItemCount = new NestingCounter();
+53|  private final NestingCounter continuingListCount = new NestingCounter();
+54|  private final NestingCounter postWriteModifiedContinuingListCount = new NestingCounter();
+55|  private int remainingOnLine;
+56|  private boolean atStartOfLine;
+57|  private RequestedWhitespace requestedWhitespace = NONE;
+58|  private Token requestedMoeBeginStripComment;
+59|  private int indentForMoeEndStripComment;
+60|  private boolean wroteAnythingSignificant;
+61|
+62|  JavadocWriter(int blockIndent) {
+63|    this.blockIndent = blockIndent;
+64|  }
+65|
+66|  /**
+67|   * Requests whitespace between the previously written token and the next written token. The
+68|   * request may be honored, or it may be overridden by a request for "more significant" whitespace,
+69|   * like a newline.
+70|   */
+71|  void requestWhitespace() {
+72|    requestWhitespace(WHITESPACE);
+73|  }
+74|
+75|  void requestMoeBeginStripComment(Token token) {
+76|    // We queue this up so that we can put it after any requested whitespace.
+77|    requestedMoeBeginStripComment = checkNotNull(token);
+78|  }
+79|
+80|  void writeBeginJavadoc() {
+81|    /*
+82|     * JavaCommentsHelper will make sure this is indented right. But it seems sensible enough that,
+83|     * if our input starts with ∕✱✱, so too does our output.
+84|     */
+85|    output.append("/**");
+86|    writeNewline();
+87|  }
+88|
+89|  void writeEndJavadoc() {
+90|    output.append("\n");
+91|    appendSpaces(blockIndent + 1);
+92|    output.append("*/");
+93|  }
+94|
+95|  void writeFooterJavadocTagStart(Token token) {
+96|    // Close any unclosed lists (e.g., <li> without <ul>).
+97|    // TODO(cpovirk): Actually generate </ul>, etc.?
+98|    /*
+99|     * TODO(cpovirk): Also generate </pre> and </table> if appropriate. This is necessary for
+100|     * idempotency in broken Javadoc. (We don't necessarily need that, but full idempotency may be a
+101|     * nice goal, especially if it helps us use a fuzzer to test.) Unfortunately, the writer doesn't
+102|     * currently know which of those tags are open.
+103|     */
+104|    continuingListItemOfInnermostList = false;
+105|    continuingListItemCount.reset();
+106|    continuingListCount.reset();
+107|    /*
+108|     * There's probably no need for this, since its only effect is to disable blank lines in some
+109|     * cases -- and we're doing that already in the footer.
+110|     */
+111|    postWriteModifiedContinuingListCount.reset();
+112|
+113|    if (!wroteAnythingSignificant) {
+114|      // Javadoc consists solely of tags. This is frowned upon in general but OK for @Overrides.
+115|    } else if (!continuingFooterTag) {
+116|      // First footer tag after a body tag.
+117|      requestBlankLine();
+118|    } else {
+119|      // Subsequent footer tag.
+120|      continuingFooterTag = false;
+121|      requestNewline();
+122|    }
+123|    writeToken(token);
+124|    continuingFooterTag = true;
+125|  }
+126|
+127|  void writeSnippetBegin(Token token) {
+128|    requestBlankLine();
+129|    writeToken(token);
+130|    /*
+131|     * We don't request a newline here because we should have at least a colon following on this
+132|     * line, and we may have attributes after that.
+133|     *
+134|     * (If we find it convenient, we could instead consume the entire rest of the line as part of
+135|     * the same token as `{@snippet` itself. But we already would never split the rest of the line
+136|     * across lines (because we preserve whitespace), so that might not accomplish anything. Plus,
+137|     * we'd probably want to be careful not to swallow an expectedly early closing `}`.)
+138|     */
+139|  }
+140|
+141|  void writeSnippetEnd(Token token) {
+142|    /*
+143|     * We don't request a newline here because we have preserved all newlines that existed in the
+144|     * input. TODO: b/323389829 - Improve upon that. Specifically:
+145|     *
+146|     * - If there is not yet a newline, we should add one.
+147|     *
+148|     * - If there are multiple newlines, we should probably collapse them.
+149|     *
+150|     * - If the closing brace isn't indented as we'd want (as in the link below, in which the whole
+151|     *   @apiNote isn't indented), we should indent it.
+152|     *
+153|     * https://github.com/openjdk/jdk/blob/1ebf2cf639300728ffc024784f5dc1704317b0b3/src/java.base/share/classes/java/util/Collections.java#L5993-L6006
+154|     */
+155|    writeToken(token);
+156|    requestBlankLine();
+157|  }
+158|
+159|  void writeListOpen(Token token) {
+160|    requestBlankLine();
+161|
+162|    writeToken(token);
+163|    continuingListItemOfInnermostList = false;
+164|    continuingListCount.increment();
+165|    postWriteModifiedContinuingListCount.increment();
+166|
+167|    requestNewline();
+168|  }
+169|
+170|  void writeListClose(Token token) {
+171|    requestNewline();
+172|
+173|    continuingListItemCount.decrementIfPositive();
+174|    continuingListCount.decrementIfPositive();
+175|    writeToken(token);
+176|    postWriteModifiedContinuingListCount.decrementIfPositive();
+177|
+178|    requestBlankLine();
+179|  }
+180|
+181|  void writeListItemOpen(Token token) {
+182|    requestNewline();
+183|
+184|    if (continuingListItemOfInnermostList) {
+185|      continuingListItemOfInnermostList = false;
+186|      continuingListItemCount.decrementIfPositive();
+187|    }
+188|    writeToken(token);
+189|    continuingListItemOfInnermostList = true;
+190|    continuingListItemCount.increment();
+191|  }
+192|
+193|  void writeHeaderOpen(Token token) {
+194|    requestBlankLine();
+195|
+196|    writeToken(token);
+197|  }
+198|
+199|  void writeHeaderClose(Token token) {
+200|    writeToken(token);
+201|
+202|    requestBlankLine();
+203|  }
+204|
+205|  void writeParagraphOpen(Token token) {
+206|    if (!wroteAnythingSignificant) {
+207|      /*
+208|       * The user included an initial <p> tag. Ignore it, and don't request a blank line before the
+209|       * next token.
+210|       */
+211|      return;
+212|    }
+213|
+214|    requestBlankLine();
+215|
+216|    writeToken(token);
+217|  }
+218|
+219|  void writeBlockquoteOpenOrClose(Token token) {
+220|    requestBlankLine();
+221|
+222|    writeToken(token);
+223|
+224|    requestBlankLine();
+225|  }
+226|
+227|  void writePreOpen(Token token) {
+228|    requestBlankLine();
+229|
+230|    writeToken(token);
+231|  }
+232|
+233|  void writePreClose(Token token) {
+234|    writeToken(token);
+235|
+236|    requestBlankLine();
+237|  }
+238|
+239|  void writeCodeOpen(Token token) {
+240|    writeToken(token);
+241|  }
+242|
+243|  void writeCodeClose(Token token) {
+244|    writeToken(token);
+245|  }
+246|
+247|  void writeTableOpen(Token token) {
+248|    requestBlankLine();
+249|
+250|    writeToken(token);
+251|  }
+252|
+253|  void writeTableClose(Token token) {
+254|    writeToken(token);
+255|
+256|    requestBlankLine();
+257|  }
+258|
+259|  void writeMoeEndStripComment(Token token) {
+260|    writeLineBreakNoAutoIndent();
+261|    appendSpaces(indentForMoeEndStripComment);
+262|
+263|    // Or maybe just "output.append(token.getValue())?" I'm kind of surprised this is so easy.
+264|    writeToken(token);
+265|
+266|    requestNewline();
+267|  }
+268|
+269|  void writeHtmlComment(Token token) {
+270|    requestNewline();
+271|
+272|    writeToken(token);
+273|
+274|    requestNewline();
+275|  }
+276|
+277|  void writeBr(Token token) {
+278|    writeToken(token);
+279|
+280|    requestNewline();
+281|  }
+282|
+283|  void writeLineBreakNoAutoIndent() {
+284|    writeNewline(NO_AUTO_INDENT);
+285|  }
+286|
+287|  void writeLiteral(Token token) {
+288|    writeToken(token);
+289|  }
+290|
+291|  @Override
+292|  public String toString() {
+293|    return output.toString();
+294|  }
+295|
+296|  private void requestBlankLine() {
+297|    requestWhitespace(BLANK_LINE);
+298|  }
+299|
+300|  private void requestNewline() {
+301|    requestWhitespace(NEWLINE);
+302|  }
+303|
+304|  private void requestWhitespace(RequestedWhitespace requestedWhitespace) {
+305|    this.requestedWhitespace = max(requestedWhitespace, this.requestedWhitespace);
+306|  }
+307|
+308|  /**
+309|   * The kind of whitespace that has been requested between the previous and next tokens. The order
+310|   * of the values is significant: It goes from lowest priority to highest. For example, if the
+311|   * previous token requests {@link #BLANK_LINE} after it but the next token requests only {@link
+312|   * #NEWLINE} before it, we insert {@link #BLANK_LINE}.
+313|   */
+314|  enum RequestedWhitespace {
+315|    NONE,
+316|    WHITESPACE,
+317|    NEWLINE,
+318|    BLANK_LINE,
+319|    ;
+320|  }
+321|
+322|  private void writeToken(Token token) {
+323|    if (requestedMoeBeginStripComment != null) {
+324|      requestNewline();
+325|    }
+326|
+327|    if (requestedWhitespace == BLANK_LINE
+328|        && (postWriteModifiedContinuingListCount.isPositive() || continuingFooterTag)) {
+329|      /*
+330|       * We don't write blank lines inside lists or footer tags, even in cases where we otherwise
+331|       * would (e.g., before a <p> tag). Justification: We don't write blank lines _between_ list
+332|       * items or footer tags, so it would be strange to write blank lines _within_ one. Of course,
+333|       * an alternative approach would be to go ahead and write blank lines between items/tags,
+334|       * either always or only in the case that an item contains a blank line.
+335|       */
+336|      requestedWhitespace = NEWLINE;
+337|    }
+338|
+339|    if (requestedWhitespace == BLANK_LINE) {
+340|      writeBlankLine();
+341|      requestedWhitespace = NONE;
+342|    } else if (requestedWhitespace == NEWLINE) {
+343|      writeNewline();
+344|      requestedWhitespace = NONE;
+345|    }
+346|    boolean needWhitespace = (requestedWhitespace == WHITESPACE);
+347|
+348|    /*
+349|     * Write a newline if necessary to respect the line limit. (But if we're at the beginning of the
+350|     * line, a newline won't help. Or it might help but only by separating "<p>veryverylongword,"
+351|     * which goes against our style.)
+352|     */
+353|    if (!atStartOfLine && token.length() + (needWhitespace ? 1 : 0) > remainingOnLine) {
+354|      writeNewline();
+355|    }
+356|    if (!atStartOfLine && needWhitespace) {
+357|      output.append(" ");
+358|      remainingOnLine--;
+359|    }
+360|
+361|    if (requestedMoeBeginStripComment != null) {
+362|      output.append(requestedMoeBeginStripComment.getValue());
+363|      requestedMoeBeginStripComment = null;
+364|      indentForMoeEndStripComment = innerIndent();
+365|      requestNewline();
+366|      writeToken(token);
+367|      return;
+368|    }
+369|
+370|    output.append(token.getValue());
+371|
+372|    if (!START_OF_LINE_TOKENS.contains(token.getType())) {
+373|      atStartOfLine = false;
+374|    }
+375|
+376|    /*
+377|     * TODO(cpovirk): We really want the number of "characters," not chars. Figure out what the
+378|     * right way of measuring that is (grapheme count (with BreakIterator?)? sum of widths of all
+379|     * graphemes? I don't think that our style guide is specific about this.). Moreover, I am
+380|     * probably brushing other problems with surrogates, etc. under the table. Hopefully I mostly
+381|     * get away with it by joining all non-space, non-tab characters together.
+382|     *
+383|     * Possibly the "width" question has no right answer:
+384|     * http://denisbider.blogspot.com/2015/09/when-monospace-fonts-arent-unicode.html
+385|     */
+386|    remainingOnLine -= token.length();
+387|    requestedWhitespace = NONE;
+388|    wroteAnythingSignificant = true;
+389|  }
+390|
+391|  private void writeBlankLine() {
+392|    output.append("\n");
+393|    appendSpaces(blockIndent + 1);
+394|    output.append("*");
+395|    writeNewline();
+396|  }
+397|
+398|  private void writeNewline() {
+399|    writeNewline(AUTO_INDENT);
+400|  }
+401|
+402|  private void writeNewline(AutoIndent autoIndent) {
+403|    output.append("\n");
+404|    appendSpaces(blockIndent + 1);
+405|    output.append("*");
+406|    appendSpaces(1);
+407|    remainingOnLine = JavadocFormatter.MAX_LINE_LENGTH - blockIndent - 3;
+408|    if (autoIndent == AUTO_INDENT) {
+409|      appendSpaces(innerIndent());
+410|      remainingOnLine -= innerIndent();
+411|    }
+412|    atStartOfLine = true;
+413|  }
+414|
+415|  enum AutoIndent {
+416|    AUTO_INDENT,
+417|    NO_AUTO_INDENT
+418|  }
+419|
+420|  private int innerIndent() {
+421|    int innerIndent = continuingListItemCount.value() * 4 + continuingListCount.value() * 2;
+422|    if (continuingFooterTag) {
+423|      innerIndent += 4;
+424|    }
+425|    return innerIndent;
+426|  }
+427|
+428|  // If this is a hotspot, keep a String of many spaces around, and call append(string, start, end).
+429|  private void appendSpaces(int count) {
+430|    output.append(" ".repeat(count));
+431|  }
+432|
+433|  /**
+434|   * Tokens that are always pinned to the following token. For example, {@code <p>} in {@code <p>Foo
+435|   * bar} (never {@code <p> Foo bar} or {@code <p>\nFoo bar}).
+436|   *
+437|   * <p>This is not the only kind of "pinning" that we do: See also the joining of LITERAL tokens
+438|   * done by the lexer. The special pinning here is necessary because these tokens are not of type
+439|   * LITERAL (because they require other special handling).
+440|   */
+441|  private static final ImmutableSet<Type> START_OF_LINE_TOKENS =
+442|      immutableEnumSet(LIST_ITEM_OPEN_TAG, PARAGRAPH_OPEN_TAG, HEADER_OPEN_TAG);
+443|}

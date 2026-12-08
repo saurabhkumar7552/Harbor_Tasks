@@ -1,0 +1,401 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/JavaOutput.java`.
+1|/*
+2| * Copyright 2015 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java;
+16|
+17|import static java.lang.Math.min;
+18|import static java.util.Comparator.comparing;
+19|
+20|import com.google.common.base.CharMatcher;
+21|import com.google.common.base.MoreObjects;
+22|import com.google.common.base.Strings;
+23|import com.google.common.collect.DiscreteDomain;
+24|import com.google.common.collect.ImmutableList;
+25|import com.google.common.collect.Range;
+26|import com.google.common.collect.RangeSet;
+27|import com.google.common.collect.TreeRangeSet;
+28|import com.google.googlejavaformat.CommentsHelper;
+29|import com.google.googlejavaformat.Input;
+30|import com.google.googlejavaformat.Input.Token;
+31|import com.google.googlejavaformat.Newlines;
+32|import com.google.googlejavaformat.OpsBuilder.BlankLineWanted;
+33|import com.google.googlejavaformat.Output;
+34|import java.util.ArrayList;
+35|import java.util.HashMap;
+36|import java.util.List;
+37|import java.util.Map;
+38|
+39|/*
+40| * Throughout this file, {@code i} is an index for input lines, {@code j} is an index for output
+41| * lines, {@code ij} is an index into either input or output lines, and {@code k} is an index for
+42| * toks.
+43| */
+44|
+45|/**
+46| * {@code JavaOutput} extends {@link Output Output} to represent a Java output document. It includes
+47| * methods to emit the output document.
+48| */
+49|public final class JavaOutput extends Output {
+50|  private final String lineSeparator;
+51|  private final Input javaInput; // Used to follow along while emitting the output.
+52|  private final CommentsHelper commentsHelper; // Used to re-flow comments.
+53|  private final Map<Integer, BlankLineWanted> blankLines = new HashMap<>(); // Info on blank lines.
+54|  private final RangeSet<Integer> partialFormatRanges = TreeRangeSet.create();
+55|
+56|  private final List<String> mutableLines = new ArrayList<>();
+57|  private final int kN; // The number of tokens or comments in the input, excluding the EOF.
+58|  private int iLine = 0; // Closest corresponding line number on input.
+59|  private int lastK = -1; // Last {@link Tok} index output.
+60|  private int newlinesPending = 0;
+61|  private StringBuilder lineBuilder = new StringBuilder();
+62|  private StringBuilder spacesPending = new StringBuilder();
+63|
+64|  /**
+65|   * {@code JavaOutput} constructor.
+66|   *
+67|   * @param javaInput the {@link Input}, used to match up blank lines in the output
+68|   * @param commentsHelper the {@link CommentsHelper}, used to rewrite comments
+69|   */
+70|  public JavaOutput(String lineSeparator, Input javaInput, CommentsHelper commentsHelper) {
+71|    this.lineSeparator = lineSeparator;
+72|    this.javaInput = javaInput;
+73|    this.commentsHelper = commentsHelper;
+74|    kN = javaInput.getkN();
+75|  }
+76|
+77|  @Override
+78|  public void blankLine(int k, BlankLineWanted wanted) {
+79|    if (blankLines.containsKey(k)) {
+80|      blankLines.put(k, blankLines.get(k).merge(wanted));
+81|    } else {
+82|      blankLines.put(k, wanted);
+83|    }
+84|  }
+85|
+86|  @Override
+87|  public void markForPartialFormat(Token start, Token end) {
+88|    int lo = JavaOutput.startTok(start).getIndex();
+89|    int hi = JavaOutput.endTok(end).getIndex();
+90|    partialFormatRanges.add(Range.closed(lo, hi));
+91|  }
+92|
+93|  // TODO(user): Add invariant.
+94|  @Override
+95|  public void append(String text, Range<Integer> range) {
+96|    if (!range.isEmpty()) {
+97|      boolean sawNewlines = false;
+98|      // Skip over input line we've passed.
+99|      int iN = javaInput.getLineCount();
+100|      while (iLine < iN
+101|          && (javaInput.getRanges(iLine).isEmpty()
+102|              || javaInput.getRanges(iLine).upperEndpoint() <= range.lowerEndpoint())) {
+103|        if (javaInput.getRanges(iLine).isEmpty()) {
+104|          // Skipped over a blank line.
+105|          sawNewlines = true;
+106|        }
+107|        ++iLine;
+108|      }
+109|      /*
+110|       * Output blank line if we've called {@link OpsBuilder#blankLine}{@code (true)} here, or if
+111|       * there's a blank line here and it's a comment.
+112|       */
+113|      BlankLineWanted wanted = blankLines.getOrDefault(lastK, BlankLineWanted.NO);
+114|      if ((sawNewlines && isComment(text)) || wanted.wanted().orElse(sawNewlines)) {
+115|        ++newlinesPending;
+116|      }
+117|    }
+118|    if (Newlines.isNewline(text)) {
+119|      /*
+120|       * Don't update range information, and swallow extra newlines. The case below for '\n' is for
+121|       * block comments.
+122|       */
+123|      if (newlinesPending == 0) {
+124|        ++newlinesPending;
+125|      }
+126|      spacesPending = new StringBuilder();
+127|    } else {
+128|      boolean rangesSet = false;
+129|      int textN = text.length();
+130|      for (int i = 0; i < textN; i++) {
+131|        char c = text.charAt(i);
+132|        switch (c) {
+133|          case ' ':
+134|            spacesPending.append(' ');
+135|            break;
+136|          case '\t':
+137|            spacesPending.append('\t');
+138|            break;
+139|          case '\r':
+140|            if (i + 1 < text.length() && text.charAt(i + 1) == '\n') {
+141|              i++;
+142|            }
+143|          // falls through
+144|          case '\n':
+145|            spacesPending = new StringBuilder();
+146|            ++newlinesPending;
+147|            break;
+148|          default:
+149|            while (newlinesPending > 0) {
+150|              // drop leading blank lines
+151|              if (!mutableLines.isEmpty() || lineBuilder.length() > 0) {
+152|                mutableLines.add(lineBuilder.toString());
+153|              }
+154|              lineBuilder = new StringBuilder();
+155|              rangesSet = false;
+156|              --newlinesPending;
+157|            }
+158|            if (spacesPending.length() > 0) {
+159|              lineBuilder.append(spacesPending);
+160|              spacesPending = new StringBuilder();
+161|            }
+162|            lineBuilder.append(c);
+163|            if (!range.isEmpty()) {
+164|              if (!rangesSet) {
+165|                while (ranges.size() <= mutableLines.size()) {
+166|                  ranges.add(Formatter.EMPTY_RANGE);
+167|                }
+168|                ranges.set(mutableLines.size(), union(ranges.get(mutableLines.size()), range));
+169|                rangesSet = true;
+170|              }
+171|            }
+172|        }
+173|      }
+174|    }
+175|    if (!range.isEmpty()) {
+176|      lastK = range.upperEndpoint();
+177|    }
+178|  }
+179|
+180|  @Override
+181|  public void indent(int indent) {
+182|    spacesPending.append(Strings.repeat(" ", indent));
+183|  }
+184|
+185|  /** Flush any incomplete last line, then add the EOF token into our data structures. */
+186|  public void flush() {
+187|    String lastLine = lineBuilder.toString();
+188|    if (!CharMatcher.whitespace().matchesAllOf(lastLine)) {
+189|      mutableLines.add(lastLine);
+190|    }
+191|    int jN = mutableLines.size();
+192|    Range<Integer> eofRange = Range.closedOpen(kN, kN + 1);
+193|    while (ranges.size() < jN) {
+194|      ranges.add(Formatter.EMPTY_RANGE);
+195|    }
+196|    ranges.add(eofRange);
+197|    setLines(ImmutableList.copyOf(mutableLines));
+198|  }
+199|
+200|  // The following methods can be used after the Output has been built.
+201|
+202|  @Override
+203|  public CommentsHelper getCommentsHelper() {
+204|    return commentsHelper;
+205|  }
+206|
+207|  /**
+208|   * Emit a list of {@link Replacement}s to convert from input to output.
+209|   *
+210|   * @return a list of {@link Replacement}s, sorted by start index, without overlaps
+211|   */
+212|  public ImmutableList<Replacement> getFormatReplacements(RangeSet<Integer> iRangeSet0) {
+213|    ImmutableList.Builder<Replacement> result = ImmutableList.builder();
+214|    Map<Integer, Range<Integer>> kToJ = JavaOutput.makeKToIJ(this);
+215|
+216|    // Expand the token ranges to align with re-formattable boundaries.
+217|    RangeSet<Integer> breakableRanges = TreeRangeSet.create();
+218|    RangeSet<Integer> iRangeSet = iRangeSet0.subRangeSet(Range.closed(0, javaInput.getkN()));
+219|    for (Range<Integer> iRange : iRangeSet.asRanges()) {
+220|      Range<Integer> range = expandToBreakableRegions(iRange.canonical(DiscreteDomain.integers()));
+221|      if (range.equals(EMPTY_RANGE)) {
+222|        // the range contains only whitespace
+223|        continue;
+224|      }
+225|      breakableRanges.add(range);
+226|    }
+227|
+228|    // Construct replacements for each reformatted region.
+229|    for (Range<Integer> range : breakableRanges.asRanges()) {
+230|
+231|      Input.Tok startTok = startTok(javaInput.getToken(range.lowerEndpoint()));
+232|      Input.Tok endTok = endTok(javaInput.getToken(range.upperEndpoint() - 1));
+233|
+234|      // Add all output lines in the given token range to the replacement.
+235|      StringBuilder replacement = new StringBuilder();
+236|
+237|      int replaceFrom = startTok.getPosition();
+238|      // Replace leading whitespace in the input with the whitespace from the formatted file
+239|      while (replaceFrom > 0) {
+240|        char previous = javaInput.getText().charAt(replaceFrom - 1);
+241|        if (!CharMatcher.whitespace().matches(previous)) {
+242|          break;
+243|        }
+244|        replaceFrom--;
+245|      }
+246|
+247|      int i = kToJ.get(startTok.getIndex()).lowerEndpoint();
+248|      // Include leading blank lines from the formatted output, unless the formatted range
+249|      // starts at the beginning of the file.
+250|      while (i > 0 && getLine(i - 1).isEmpty()) {
+251|        i--;
+252|      }
+253|      // Write out the formatted range.
+254|      for (; i < kToJ.get(endTok.getIndex()).upperEndpoint(); i++) {
+255|        // It's possible to run out of output lines (e.g. if the input ended with
+256|        // multiple trailing newlines).
+257|        if (i < getLineCount()) {
+258|          if (i > 0) {
+259|            replacement.append(lineSeparator);
+260|          }
+261|          replacement.append(getLine(i));
+262|        }
+263|      }
+264|
+265|      int replaceTo = min(endTok.getPosition() + endTok.length(), javaInput.getText().length());
+266|      // If the formatted ranged ended in the trailing trivia of the last token before EOF,
+267|      // format all the way up to EOF to deal with trailing whitespace correctly.
+268|      if (endTok.getIndex() == javaInput.getkN() - 1) {
+269|        replaceTo = javaInput.getText().length();
+270|      }
+271|      // Replace trailing whitespace in the input with the whitespace from the formatted file.
+272|      // If the trailing whitespace in the input includes one or more line breaks, preserve the
+273|      // whitespace after the last newline to avoid re-indenting the line following the formatted
+274|      // line.
+275|      int newline = -1;
+276|      while (replaceTo < javaInput.getText().length()) {
+277|        char next = javaInput.getText().charAt(replaceTo);
+278|        if (!CharMatcher.whitespace().matches(next)) {
+279|          break;
+280|        }
+281|        int newlineLength = Newlines.hasNewlineAt(javaInput.getText(), replaceTo);
+282|        if (newlineLength != -1) {
+283|          newline = replaceTo;
+284|          // Skip over the entire newline; don't count the second character of \r\n as a newline.
+285|          replaceTo += newlineLength;
+286|        } else {
+287|          replaceTo++;
+288|        }
+289|      }
+290|      if (newline != -1) {
+291|        replaceTo = newline;
+292|      }
+293|
+294|      if (newline == -1) {
+295|        // There wasn't an existing trailing newline; add one.
+296|        replacement.append(lineSeparator);
+297|      }
+298|      for (; i < getLineCount(); i++) {
+299|        String after = getLine(i);
+300|        int idx = CharMatcher.whitespace().negate().indexIn(after);
+301|        if (idx == -1) {
+302|          // Write out trailing empty lines from the formatted output.
+303|          replacement.append(lineSeparator);
+304|        } else {
+305|          if (newline == -1) {
+306|            // If there wasn't a trailing newline in the input, indent the next line.
+307|            replacement.append(after, 0, idx);
+308|          }
+309|          break;
+310|        }
+311|      }
+312|
+313|      result.add(Replacement.create(replaceFrom, replaceTo, replacement.toString()));
+314|    }
+315|    return result.build();
+316|  }
+317|
+318|  /**
+319|   * Expand a token range to start and end on acceptable boundaries for re-formatting.
+320|   *
+321|   * @param iRange the {@link Range} of tokens
+322|   * @return the expanded token range
+323|   */
+324|  private Range<Integer> expandToBreakableRegions(Range<Integer> iRange) {
+325|    // The original line range.
+326|    int loTok = iRange.lowerEndpoint();
+327|    int hiTok = iRange.upperEndpoint() - 1;
+328|
+329|    // Expand the token indices to formattable boundaries (e.g. edges of statements).
+330|    if (!partialFormatRanges.contains(loTok) || !partialFormatRanges.contains(hiTok)) {
+331|      return EMPTY_RANGE;
+332|    }
+333|    loTok = partialFormatRanges.rangeContaining(loTok).lowerEndpoint();
+334|    hiTok = partialFormatRanges.rangeContaining(hiTok).upperEndpoint();
+335|    return Range.closedOpen(loTok, hiTok + 1);
+336|  }
+337|
+338|  public static String applyReplacements(String input, List<Replacement> replacements) {
+339|    replacements = new ArrayList<>(replacements);
+340|    replacements.sort(comparing((Replacement r) -> r.getReplaceRange().lowerEndpoint()).reversed());
+341|    StringBuilder writer = new StringBuilder(input);
+342|    for (Replacement replacement : replacements) {
+343|      writer.replace(
+344|          replacement.getReplaceRange().lowerEndpoint(),
+345|          replacement.getReplaceRange().upperEndpoint(),
+346|          replacement.getReplacementString());
+347|    }
+348|    return writer.toString();
+349|  }
+350|
+351|  /** The earliest position of any Tok in the Token, including leading whitespace. */
+352|  public static int startPosition(Token token) {
+353|    int min = token.getTok().getPosition();
+354|    for (Input.Tok tok : token.getToksBefore()) {
+355|      min = min(min, tok.getPosition());
+356|    }
+357|    return min;
+358|  }
+359|
+360|  /** The earliest non-whitespace Tok in the Token. */
+361|  public static Input.Tok startTok(Token token) {
+362|    for (Input.Tok tok : token.getToksBefore()) {
+363|      if (tok.getIndex() >= 0) {
+364|        return tok;
+365|      }
+366|    }
+367|    return token.getTok();
+368|  }
+369|
+370|  /** The last non-whitespace Tok in the Token. */
+371|  public static Input.Tok endTok(Token token) {
+372|    for (int i = token.getToksAfter().size() - 1; i >= 0; i--) {
+373|      Input.Tok tok = token.getToksAfter().get(i);
+374|      if (tok.getIndex() >= 0) {
+375|        return tok;
+376|      }
+377|    }
+378|    return token.getTok();
+379|  }
+380|
+381|  private boolean isComment(String text) {
+382|    return text.startsWith("//") || text.startsWith("/*");
+383|  }
+384|
+385|  private static Range<Integer> union(Range<Integer> x, Range<Integer> y) {
+386|    return x.isEmpty() ? y : y.isEmpty() ? x : x.span(y).canonical(DiscreteDomain.integers());
+387|  }
+388|
+389|  @Override
+390|  public String toString() {
+391|    return MoreObjects.toStringHelper(this)
+392|        .add("iLine", iLine)
+393|        .add("lastK", lastK)
+394|        .add("spacesPending", spacesPending.toString().replace("\t", "\\t"))
+395|        .add("newlinesPending", newlinesPending)
+396|        .add("blankLines", blankLines)
+397|        .add("super", super.toString())
+398|        .toString();
+399|  }
+400|}

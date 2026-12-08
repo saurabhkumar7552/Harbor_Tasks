@@ -1,0 +1,108 @@
+ core/pom.xml                                       |  10 +
+ .../main/java/com/google/googlejavaformat/Doc.java |  53 +-
+ .../googlejavaformat/FormatterDiagnostic.java      |  59 +-
+ .../java/com/google/googlejavaformat/Input.java    |   2 +-
+ .../googlejavaformat/java/CommandLineOptions.java  |  25 +-
+ .../java/CommandLineOptionsParser.java             |  37 +-
+ .../googlejavaformat/java/FormatFileCallable.java  |   2 +-
+ .../google/googlejavaformat/java/Formatter.java    |  13 +-
+ .../googlejavaformat/java/FormatterException.java  |   4 +-
+ .../googlejavaformat/java/ImportOrderer.java       |  63 +-
+ .../googlejavaformat/java/JavaCommentsHelper.java  |  51 +-
+ .../java/JavaFormatterOptions.java                 | 134 ++-
+ .../google/googlejavaformat/java/JavaInput.java    | 183 ++++-
+ .../googlejavaformat/java/JavaInputAstVisitor.java |  15 +-
+ .../google/googlejavaformat/java/JavaOutput.java   |  39 +-
+ .../google/googlejavaformat/java/JavacTokens.java  |  67 +-
+ .../com/google/googlejavaformat/java/Main.java     |   4 +-
+ .../googlejavaformat/java/ModifierOrderer.java     |  20 +-
+ .../google/googlejavaformat/java/Replacement.java  |  38 +-
+ .../googlejavaformat/java/StringWrapper.java       |  20 +-
+ .../googlejavaformat/java/UsageException.java      |   8 +
+ .../googlejavaformat/java/javadoc/CharStream.java  |  11 +-
+ .../java/javadoc/JavadocFormatter.java             | 253 ++++--
+ .../java/javadoc/JavadocLexer.java                 | 824 +++++++++++++++----
+ .../java/javadoc/JavadocWriter.java                | 903 +++++++++++++++++++--
+ .../java/javadoc/NestingCounter.java               |  48 --
+ .../googlejavaformat/java/javadoc/Token.java       | 229 +++---
+ 27 files changed, 2438 insertions(+), 677 deletions(-)
+
+diff --git a/core/src/main/java/com/google/googlejavaformat/java/CommandLineOptionsParser.java b/core/src/main/java/com/google/googlejavaformat/java/CommandLineOptionsParser.java
+index f5ce703..4729665 100644
+--- a/core/src/main/java/com/google/googlejavaformat/java/CommandLineOptionsParser.java
++++ b/core/src/main/java/com/google/googlejavaformat/java/CommandLineOptionsParser.java
+@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableRangeSet;
+ import com.google.common.collect.Range;
+ import com.google.common.collect.RangeSet;
+ import com.google.common.collect.TreeRangeSet;
++import com.google.googlejavaformat.java.JavaFormatterOptions.Style;
+ import java.io.IOException;
+ import java.io.UncheckedIOException;
+ import java.nio.file.Files;
+@@ -48,6 +49,8 @@ final class CommandLineOptionsParser {
+     // Accumulate the ranges in a mutable builder to merge overlapping ranges,
+     // which ImmutableRangeSet doesn't support.
+     RangeSet<Integer> linesBuilder = TreeRangeSet.create();
++    Style baseStyle = Style.GOOGLE;
++    Integer maxLineLength = null;
+     while (it.hasNext()) {
+       String option = it.next();
+       if (!option.startsWith("-")) {
+@@ -71,7 +74,10 @@ final class CommandLineOptionsParser {
+             parseRangeSet(linesBuilder, getValue(flag, it, value));
+         case "--offset", "-offset" -> optionsBuilder.addOffset(parseInteger(it, flag, value));
+         case "--length", "-length" -> optionsBuilder.addLength(parseInteger(it, flag, value));
+-        case "--aosp", "-aosp", "-a" -> optionsBuilder.aosp(true);
++        case "--aosp", "-aosp", "-a" -> baseStyle = Style.AOSP;
++        case "--google-style" -> baseStyle = Style.GOOGLE;
++        case "--style" -> baseStyle = parseStyle(getValue(flag, it, value));
++        case "--max-line-length" -> maxLineLength = parseMaxLineLength(getValue(flag, it, value));
+         case "--version", "-version", "-v" -> optionsBuilder.version(true);
+         case "--help", "-help", "-h" -> optionsBuilder.help(true);
+         case "--fix-imports-only" -> optionsBuilder.fixImportsOnly(true);
+@@ -79,6 +85,7 @@ final class CommandLineOptionsParser {
+         case "--skip-removing-unused-imports" -> optionsBuilder.removeUnusedImports(false);
+         case "--skip-reflowing-long-strings" -> optionsBuilder.reflowLongStrings(false);
+         case "--skip-javadoc-formatting" -> optionsBuilder.formatJavadoc(false);
++        case "--skip-reordering-modifiers" -> optionsBuilder.reorderModifiers(false);
+         case "-" -> optionsBuilder.stdin(true);
+         case "-n", "--dry-run" -> optionsBuilder.dryRun(true);
+         case "--set-exit-if-changed" -> optionsBuilder.setExitIfChanged(true);
+@@ -88,9 +95,37 @@ final class CommandLineOptionsParser {
+       }
+     }
+     optionsBuilder.lines(ImmutableRangeSet.copyOf(linesBuilder));
++    Style style = baseStyle;
++    if (maxLineLength != null) {
++      style = style.toBuilder().maxLineLength(maxLineLength).build();
++    }
++    optionsBuilder.style(style);
+     return optionsBuilder.build();
+   }
+ 
++  private static int parseMaxLineLength(String value) {
++    int maxLineLength;
++    try {
++      maxLineLength = Integer.parseInt(value);
++    } catch (NumberFormatException e) {
++      throw new IllegalArgumentException(
++          String.format("invalid max-line-length: %s (must be positive)", value), e);
++    }
++    if (maxLineLength <= 0) {
++      throw new IllegalArgumentException(
++          String.format("invalid max-line-length: %s (must be positive)", value));
++    }
++    return maxLineLength;
++  }
++
++  private static Style parseStyle(String value) {
++    return switch (value.toLowerCase(java.util.Locale.ROOT)) {
++      case "google" -> Style.GOOGLE;
++      case "aosp" -> Style.AOSP;
++      default -> throw new IllegalArgumentException("unexpected style: " + value);
++    };
++  }
++
+   private static Integer parseInteger(Iterator<String> it, String flag, String value) {
+     try {
+       return Integer.valueOf(getValue(flag, it, value));

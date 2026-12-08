@@ -1,0 +1,185 @@
+edited
+changed lines: lines 473-480
+--- original
++++ updated
+@@
+-  void writeLiteral(Token.Literal token) {
+-    writeToken(token);
+-  }
+-
+-  @Override
+-  public String toString() {
+-    return output.toString();
+-  }
++  void writeLiteral(Token.Literal token) {
++    writeToken(token);
++  }
++
++  @Override
++  public String toString() {
++    return output.toString();
++  }
++
++  private void writeBlankLine() {
++    if (isMarkdown) {
++      output.append("\n");
++      atStartOfLine = true;
++      return;
++    }
++    output.append("\n");
++    appendSpaces(blockIndent + 1);
++    output.append("*");
++    writeNewline();
++  }
++
++  private void writeNewline() {
++    writeNewline(AUTO_INDENT);
++  }
++
++  private void writeNewline(AutoIndent autoIndent) {
++    if (isMarkdown) {
++      output.append("\n");
++      output.append(markdownIndentString());
++      remainingOnLine = maxLineLength - blockIndent - 4 - markdownIndentWidth();
++      atStartOfLine = true;
++      return;
++    }
++    output.append("\n");
++    appendSpaces(blockIndent + 1);
++    output.append("*");
++    appendSpaces(1);
++    remainingOnLine = maxLineLength - blockIndent - 3;
++    if (autoIndent == AUTO_INDENT) {
++      appendSpaces(innerIndent());
++      remainingOnLine -= innerIndent();
++    }
++    atStartOfLine = true;
++  }
++
++  enum AutoIndent {
++    AUTO_INDENT,
++    NO_AUTO_INDENT
++  }
++
++  private int innerIndent() {
++    if (isMarkdown) {
++      return markdownIndentWidth();
++    }
++    int innerIndent = continuingListItemCount * 4 + continuingListCount * 2;
++    if (continuingFooterTag) {
++      innerIndent += 4;
++    }
++    return innerIndent;
++  }
++
++  // If this is a hotspot, keep a String of many spaces around, and call append(string, start, end).
++  private void appendSpaces(int count) {
++    output.append(" ".repeat(count));
++  }
++
++  /** Pushes an indentation level for Markdown output. */
++  private void pushIndent(Indent indent) {
++    indentStack.addLast(indent);
++  }
++
++  /** Pops the innermost Markdown indentation level, if any. */
++  private void popIndent() {
++    if (!indentStack.isEmpty()) {
++      indentStack.removeLast();
++      if (!indentStack.isEmpty() && indentStack.getLast() instanceof ListIndent) {
++        // The footer indent is restored by its own handling.
++      }
++    }
++  }
++
++  /** Pops Markdown indentation levels opened for a block tag. */
++  private void popFooterIndent() {
++    while (!indentStack.isEmpty() && indentStack.getLast() instanceof ListIndent) {
++      indentStack.removeLast();
++    }
++    if (continuingFooterTag) {
++      continuingFooterTag = false;
++    }
++  }
++
++  /** Pops one Markdown block quote level, if the innermost level is a quote. */
++  private void popQuoteIndent() {
++    if (!indentStack.isEmpty() && indentStack.getLast() instanceof BlockQuoteIndent) {
++      indentStack.removeLast();
++    }
++  }
++
++  /** Returns the current Markdown indentation as a string. */
++  private String markdownIndentString() {
++    StringBuilder indent = new StringBuilder();
++    for (Indent level : indentStack) {
++      level.render(indent);
++    }
++    return indent.toString();
++  }
++
++  /** Returns the visual width of the current Markdown indentation. */
++  private int markdownIndentWidth() {
++    int width = 0;
++    for (Indent level : indentStack) {
++      if (level instanceof ListIndent listIndent) {
++        width += listIndent.width();
++      } else if (level instanceof ListItemIndent listItemIndent) {
++        width += listItemIndent.width();
++      } else if (level instanceof BlockQuoteIndent) {
++        width += 2;
++      }
++    }
++    return width;
++  }
++
++  /** Writes a blank quoted line (a line containing only the quote prefix). */
++  private void writeBlankQuoteLine() {
++    output.append("\n");
++    output.append(markdownIndentString());
++    atStartOfLine = true;
++    remainingOnLine = maxLineLength - blockIndent - 4 - markdownIndentWidth();
++  }
++
++  /** Returns true if the current output line has no content after the last newline. */
++  private boolean lineIsEmpty() {
++    String indent = markdownIndentString();
++    if (output.length() < indent.length()) {
++      return true;
++    }
++    String tail = output.substring(output.length() - indent.length());
++    if (!tail.equals(indent)) {
++      return output.length() == 0 || output.charAt(output.length() - 1) == '\n';
++    }
++    return output.length() == indent.length()
++        || output.charAt(output.length() - indent.length() - 1) == '\n';
++  }
++
++  /** An indentation level for Markdown output. */
++  interface Indent {
++    void render(StringBuilder builder);
++  }
++
++  /** Indentation for the items of an HTML list. */
++  record ListIndent(int width) implements Indent {
++    @Override
++    public void render(StringBuilder builder) {
++      builder.append(" ".repeat(width));
++    }
++  }
++
++  /** Indentation for the content of a Markdown list item. */
++  record ListItemIndent(int width) implements Indent {
++    @Override
++    public void render(StringBuilder builder) {
++      builder.append(" ".repeat(width));
++    }
++  }
++
++  /** Indentation for a Markdown block quote level. */
++  record BlockQuoteIndent() implements Indent {
++    @Override
++    public void render(StringBuilder builder) {
++      builder.append("> ");
++    }
++  }

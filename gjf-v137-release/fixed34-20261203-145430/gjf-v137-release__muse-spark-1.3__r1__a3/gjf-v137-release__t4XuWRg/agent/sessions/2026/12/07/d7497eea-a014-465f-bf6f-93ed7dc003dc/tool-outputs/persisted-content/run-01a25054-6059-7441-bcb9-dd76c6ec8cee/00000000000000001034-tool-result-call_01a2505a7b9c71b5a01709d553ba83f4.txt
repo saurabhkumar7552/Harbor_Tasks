@@ -1,0 +1,193 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/JavaInputAstVisitor.java`.
+(1687 line(s) above)
+1688|  public Void visitMethodInvocation(MethodInvocationTree node, Void unused) {
+1689|    sync(node);
+1690|    if (handleLogStatement(node)) {
+1691|      return null;
+1692|    }
+1693|    visitDot(node);
+1694|    return null;
+1695|  }
+1696|
+1697|  /**
+1698|   * Special-cases log statements, to output:
+1699|   *
+1700|   * <pre>{@code
+1701|   * logger.atInfo().log(
+1702|   *     "Number of foos: %d, foos.size());
+1703|   * }</pre>
+1704|   *
+1705|   * <p>Instead of:
+1706|   *
+1707|   * <pre>{@code
+1708|   * logger
+1709|   *     .atInfo()
+1710|   *     .log(
+1711|   *         "Number of foos: %d, foos.size());
+1712|   * }</pre>
+1713|   */
+1714|  private boolean handleLogStatement(MethodInvocationTree node) {
+1715|    if (!getMethodName(node).contentEquals("log")) {
+1716|      return false;
+1717|    }
+1718|    Deque<ExpressionTree> parts = new ArrayDeque<>();
+1719|    ExpressionTree curr = node;
+1720|    while (curr instanceof MethodInvocationTree) {
+1721|      MethodInvocationTree method = (MethodInvocationTree) curr;
+1722|      parts.addFirst(method);
+1723|      if (!LOG_METHODS.contains(getMethodName(method).toString())) {
+1724|        return false;
+1725|      }
+1726|      curr = Trees.getMethodReceiver(method);
+1727|    }
+1728|    if (!(curr instanceof IdentifierTree)) {
+1729|      return false;
+1730|    }
+1731|    parts.addFirst(curr);
+1732|    visitDotWithPrefix(
+1733|        ImmutableList.copyOf(parts), false, ImmutableList.of(parts.size() - 1), INDEPENDENT);
+1734|    return true;
+1735|  }
+1736|
+1737|  static final ImmutableSet<String> LOG_METHODS =
+1738|      ImmutableSet.of(
+1739|          "at",
+1740|          "atConfig",
+1741|          "atDebug",
+1742|          "atFine",
+1743|          "atFiner",
+1744|          "atFinest",
+1745|          "atInfo",
+1746|          "atMostEvery",
+1747|          "atSevere",
+1748|          "atWarning",
+1749|          "every",
+1750|          "log",
+1751|          "logVarargs",
+1752|          "perUnique",
+1753|          "withCause",
+1754|          "withStackTrace");
+1755|
+1756|  private static List<Long> handleStream(List<ExpressionTree> parts) {
+1757|    return indexes(
+1758|            parts.stream(),
+1759|            p -> {
+1760|              if (!(p instanceof MethodInvocationTree)) {
+1761|                return false;
+1762|              }
+1763|              Name name = getMethodName((MethodInvocationTree) p);
+1764|              return Stream.of("stream", "parallelStream", "toBuilder")
+1765|                  .anyMatch(name::contentEquals);
+1766|            })
+1767|        .collect(toList());
+1768|  }
+1769|
+1770|  private static <T> Stream<Long> indexes(Stream<T> stream, Predicate<T> predicate) {
+1771|    return Streams.mapWithIndex(stream, (x, i) -> predicate.apply(x) ? i : -1).filter(x -> x != -1);
+1772|  }
+1773|
+1774|  @Override
+1775|  public Void visitMemberSelect(MemberSelectTree node, Void unused) {
+1776|    sync(node);
+1777|    visitDot(node);
+1778|    return null;
+1779|  }
+1780|
+1781|  @Override
+1782|  public Void visitLiteral(LiteralTree node, Void unused) {
+1783|    sync(node);
+1784|    String sourceForNode = getSourceForNode(node, getCurrentPath());
+1785|    if (sourceForNode.startsWith("\"\"\"")) {
+1786|      String separator = Newlines.guessLineSeparator(sourceForNode);
+1787|      ImmutableList<String> initialLines = sourceForNode.lines().collect(toImmutableList());
+1788|      String stripped = initialLines.stream().skip(1).collect(joining(separator)).stripIndent();
+1789|      // Use the last line of the text block to determine if it is deindented to column 0, by
+1790|      // comparing the length of the line in the input source with the length after processing
+1791|      // the text block contents with stripIndent().
+1792|      boolean deindent =
+1793|          getLast(initialLines).stripTrailing().length()
+1794|              == Streams.findLast(stripped.lines()).orElseThrow().stripTrailing().length();
+1795|      if (deindent) {
+1796|        Indent indent = Indent.Const.make(Integer.MIN_VALUE / indentMultiplier, indentMultiplier);
+1797|        builder.breakOp(indent);
+1798|      }
+1799|      token(sourceForNode);
+1800|      return null;
+1801|    }
+1802|    if (isUnaryMinusLiteral(sourceForNode)) {
+1803|      token("-");
+1804|      sourceForNode = sourceForNode.substring(1).trim();
+1805|    }
+1806|    token(sourceForNode);
+1807|    return null;
+1808|  }
+1809|
+1810|  // A negative numeric literal -n is usually represented as unary minus on n,
+1811|  // but that doesn't work for integer or long MIN_VALUE. The parser works
+1812|  // around that by representing it directly as a signed literal (with no
+1813|  // unary minus), but the lexer still expects two tokens.
+1814|  private static boolean isUnaryMinusLiteral(String literalTreeSource) {
+1815|    return literalTreeSource.startsWith("-");
+1816|  }
+1817|
+1818|  private void visitPackage(
+1819|      ExpressionTree packageName, List<? extends AnnotationTree> packageAnnotations) {
+1820|    if (!packageAnnotations.isEmpty()) {
+1821|      for (AnnotationTree annotation : packageAnnotations) {
+1822|        builder.forcedBreak();
+1823|        scan(annotation, null);
+1824|      }
+1825|      builder.forcedBreak();
+1826|    }
+1827|    builder.open(plusFour);
+1828|    token("package");
+1829|    builder.space();
+1830|    visitName(packageName);
+1831|    builder.close();
+1832|    token(";");
+1833|  }
+1834|
+1835|  @Override
+1836|  public Void visitParameterizedType(ParameterizedTypeTree node, Void unused) {
+1837|    sync(node);
+1838|    if (node.getTypeArguments().isEmpty()) {
+1839|      scan(node.getType(), null);
+1840|      token("<");
+1841|      token(">");
+1842|    } else {
+1843|      builder.open(plusFour);
+1844|      scan(node.getType(), null);
+1845|      token("<");
+1846|      builder.breakOp();
+1847|      builder.open(ZERO);
+1848|      boolean afterFirstToken = false;
+1849|      for (Tree typeArgument : node.getTypeArguments()) {
+1850|        if (afterFirstToken) {
+1851|          token(",");
+1852|          builder.breakOp(" ");
+1853|        }
+1854|        scan(typeArgument, null);
+1855|        afterFirstToken = true;
+1856|      }
+1857|      builder.close();
+1858|      builder.close();
+1859|      token(">");
+1860|    }
+1861|    return null;
+1862|  }
+1863|
+1864|  @Override
+1865|  public Void visitParenthesized(ParenthesizedTree node, Void unused) {
+1866|    token("(");
+1867|    scan(node.getExpression(), null);
+1868|    token(")");
+1869|    return null;
+1870|  }
+1871|
+1872|  @Override
+1873|  public Void visitUnary(UnaryTree node, Void unused) {
+1874|    sync(node);
+1875|    String operatorName = operatorName(node);
+1876|    if (((JCTree) node).getTag().isPostUnaryOp()) {
+1877|      scan(node.getExpression(), null);
+(more lines below)

@@ -1,0 +1,888 @@
+package com.google.googlejavaformat.java;
+
+
+
+/** A parser for {@link CommandLineOptions}. */
+final class CommandLineOptionsParser {
+
+  private static final Splitter COMMA_SPLITTER = Splitter.on(',');
+  private static final Splitter COLON_SPLITTER = Splitter.on(':');
+  private static final Splitter ARG_SPLITTER =
+      Splitter.on(CharMatcher.breakingWhitespace()).omitEmptyStrings().trimResults();
+
+  /** Parses {@link CommandLineOptions}. */
+  static CommandLineOptions parse(Iterable<String> options) {
+    CommandLineOptions.Builder optionsBuilder = CommandLineOptions.builder();
+    List<String> expandedOptions = new ArrayList<>();
+    expandParamsFiles(options, expandedOptions);
+    Iterator<String> it = expandedOptions.iterator();
+    // Accumulate the ranges in a mutable builder to merge overlapping ranges,
+    // which ImmutableRangeSet doesn't support.
+    RangeSet<Integer> linesBuilder = TreeRangeSet.create();
+    while (it.hasNext()) {
+      String option = it.next();
+      if (!option.startsWith("-")) {
+        optionsBuilder.filesBuilder().add(option).addAll(it);
+        break;
+      }
+      String flag;
+      String value;
+      int idx = option.indexOf('=');
+      if (idx >= 0) {
+        flag = option.substring(0, idx);
+        value = option.substring(idx + 1);
+      } else {
+        flag = option;
+        value = null;
+      }
+      // NOTE: update usage information in UsageException when new flags are added
+      switch (flag) {
+        case "-i", "-r", "-replace", "--replace" -> optionsBuilder.inPlace(true);
+        case "--lines", "-lines", "--line", "-line" ->
+            parseRangeSet(linesBuilder, getValue(flag, it, value));
+        case "--offset", "-offset" -> optionsBuilder.addOffset(parseInteger(it, flag, value));
+        case "--length", "-length" -> optionsBuilder.addLength(parseInteger(it, flag, value));
+        case "--aosp", "-aosp", "-a" -> optionsBuilder.aosp(true);
+        case "--version", "-version", "-v" -> optionsBuilder.version(true);
+        case "--help", "-help", "-h" -> optionsBuilder.help(true);
+        case "--fix-imports-only" -> optionsBuilder.fixImportsOnly(true);
+        case "--skip-sorting-imports" -> optionsBuilder.sortImports(false);
+        case "--skip-removing-unused-imports" -> optionsBuilder.removeUnusedImports(false);
+        case "--skip-reflowing-long-strings" -> optionsBuilder.reflowLongStrings(false);
+        case "--skip-javadoc-formatting" -> optionsBuilder.formatJavadoc(false);
+        case "-" -> optionsBuilder.stdin(true);
+        case "-n", "--dry-run" -> optionsBuilder.dryRun(true);
+        case "--set-exit-if-changed" -> optionsBuilder.setExitIfChanged(true);
+        case "-assume-filename", "--assume-filename" ->
+            optionsBuilder.assumeFilename(getValue(flag, it, value));
+        default -> throw new IllegalArgumentException("unexpected flag: " + flag);
+      }
+    }
+    optionsBuilder.lines(ImmutableRangeSet.copyOf(linesBuilder));
+    return optionsBuilder.build();
+  }
+
+  private static Integer parseInteger(Iterator<String> it, String flag, String value) {
+    try {
+      return Integer.valueOf(getValue(flag, it, value));
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          String.format("invalid integer value for %s: %s", flag, value), e);
+    }
+  }
+
+  private static String getValue(String flag, Iterator<String> it, String value) {
+    if (value != null) {
+      return value;
+    }
+    if (!it.hasNext()) {
+      throw new IllegalArgumentException("required value was not provided for: " + flag);
+    }
+    return it.next();
+  }
+
+  /**
+   * Parse multiple --lines flags, like {"1:12,14,20:36", "40:45,50"}. Multiple ranges can be given
+   * with multiple --lines flags or separated by commas. A single line can be set by a single
+   * number. Line numbers are {@code 1}-based, but are converted to the {@code 0}-based numbering
+   * used internally by google-java-format.
+   */
+  private static void parseRangeSet(RangeSet<Integer> result, String ranges) {
+    for (String range : COMMA_SPLITTER.split(ranges)) {
+      result.add(parseRange(range));
+    }
+  }
+
+  /**
+   * Parse a range, as in "1:12" or "42". Line numbers provided are {@code 1}-based, but are
+   * converted here to {@code 0}-based.
+   */
+  private static Range<Integer> parseRange(String arg) {
+    List<String> args = COLON_SPLITTER.splitToList(arg);
+    return switch (args.size()) {
+      case 1 -> {
+        int line = Integer.parseInt(args.get(0)) - 1;
+        yield Range.closedOpen(line, line + 1);
+      }
+      case 2 -> {
+        int line0 = Integer.parseInt(args.get(0)) - 1;
+        int line1 = Integer.parseInt(args.get(1)) - 1;
+        yield Range.closedOpen(line0, line1 + 1);
+      }
+      default -> throw new IllegalArgumentException(arg);
+    };
+  }
+
+  /**
+   * Pre-processes an argument list, expanding arguments of the form {@code @filename} by reading
+   * the content of the file and appending whitespace-delimited options to {@code arguments}.
+   */
+  private static void expandParamsFiles(Iterable<String> args, List<String> expanded) {
+    for (String arg : args) {
+      if (arg.isEmpty()) {
+        continue;
+      }
+      if (!arg.startsWith("@")) {
+        expanded.add(arg);
+      } else if (arg.startsWith("@@")) {
+        expanded.add(arg.substring(1));
+      } else {
+        Path path = Paths.get(arg.substring(1));
+        try {
+          String sequence = new String(Files.readAllBytes(path), UTF_8);
+          expandParamsFiles(ARG_SPLITTER.split(sequence), expanded);
+        } catch (IOException e) {
+          throw new UncheckedIOException(path + ": could not read file: " + e.getMessage(), e);
+        }
+      }
+    }
+  }
+}
+/*
+ * Copyright 2015 Google Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+
+package com.google.googlejavaformat.java;
+
+
+/** {@code JavaCommentsHelper} extends {@link CommentsHelper} to rewrite Java comments. */
+public final class JavaCommentsHelper implements CommentsHelper {
+
+  private final String lineSeparator;
+  private final JavaFormatterOptions options;
+
+  public JavaCommentsHelper(String lineSeparator, JavaFormatterOptions options) {
+    this.lineSeparator = lineSeparator;
+    this.options = options;
+  }
+
+  @Override
+  public String rewrite(Tok tok, int maxWidth, int column0) {
+    if (!tok.isComment()) {
+      return tok.getOriginalText();
+    }
+    String text = tok.getOriginalText();
+    if (tok.isJavadocComment() && options.formatJavadoc()) {
+      text = JavadocFormatter.formatJavadoc(text, column0);
+    }
+    List<String> lines = new ArrayList<>();
+    Iterator<String> it = Newlines.lineIterator(text);
+    while (it.hasNext()) {
+      if (tok.isSlashSlashComment()) {
+        lines.add(CharMatcher.whitespace().trimFrom(it.next()));
+      } else {
+        lines.add(CharMatcher.whitespace().trimTrailingFrom(it.next()));
+      }
+    }
+    if (tok.isSlashSlashComment()) {
+      return indentLineComments(lines, column0);
+    }
+    return CommentsHelper.reformatParameterComment(tok)
+        .orElseGet(
+            () ->
+                javadocShaped(lines)
+                    ? indentJavadoc(lines, column0)
+                    : preserveIndentation(lines, column0));
+  }
+
+  // For non-javadoc-shaped block comments, shift the entire block to the correct
+  // column, but do not adjust relative indentation.
+  private String preserveIndentation(List<String> lines, int column0) {
+    StringBuilder builder = new StringBuilder();
+
+    // find the leftmost non-whitespace character in all trailing lines
+    int startCol = -1;
+    for (int i = 1; i < lines.size(); i++) {
+      int lineIdx = CharMatcher.whitespace().negate().indexIn(lines.get(i));
+      if (lineIdx >= 0 && (startCol == -1 || lineIdx < startCol)) {
+        startCol = lineIdx;
+      }
+    }
+
+    // output the first line at the current column
+    builder.append(lines.get(0));
+
+    // output all trailing lines with plausible indentation
+    for (int i = 1; i < lines.size(); ++i) {
+      builder.append(lineSeparator).append(Strings.repeat(" ", column0));
+      // check that startCol is valid index, e.g. for blank lines
+      if (lines.get(i).length() >= startCol) {
+        builder.append(lines.get(i).substring(startCol));
+      } else {
+        builder.append(lines.get(i));
+      }
+    }
+    return builder.toString();
+  }
+
+  // Wraps and re-indents line comments.
+  private String indentLineComments(List<String> lines, int column0) {
+    lines = wrapLineComments(lines, column0);
+    StringBuilder builder = new StringBuilder();
+    builder.append(lines.get(0).trim());
+    String indentString = Strings.repeat(" ", column0);
+    for (int i = 1; i < lines.size(); ++i) {
+      builder.append(lineSeparator).append(indentString).append(lines.get(i).trim());
+    }
+    return builder.toString();
+  }
+
+  // Preserve special `//noinspection` and `//$NON-NLS-x$` comments used by IDEs, which cannot
+  // contain leading spaces.
+  private static final Pattern LINE_COMMENT_MISSING_SPACE_PREFIX =
+      Pattern.compile("^(//+)(?!noinspection|\\$NON-NLS-\\d+\\$)[^\\s/]");
+
+  private List<String> wrapLineComments(List<String> lines, int column0) {
+    List<String> result = new ArrayList<>();
+    for (String line : lines) {
+      // Add missing leading spaces to line comments: `//foo` -> `// foo`.
+      Matcher matcher = LINE_COMMENT_MISSING_SPACE_PREFIX.matcher(line);
+      if (matcher.find()) {
+        int length = matcher.group(1).length();
+        line = Strings.repeat("/", length) + " " + line.substring(length);
+      }
+      if (line.startsWith("// MOE:")) {
+        // don't wrap comments for https://github.com/google/MOE
+        result.add(line);
+        continue;
+      }
+      while (line.length() + column0 > Formatter.MAX_LINE_LENGTH) {
+        int idx = Formatter.MAX_LINE_LENGTH - column0;
+        // only break on whitespace characters, and ignore the leading `// `
+        while (idx >= 2 && !CharMatcher.whitespace().matches(line.charAt(idx))) {
+          idx--;
+        }
+        if (idx <= 2) {
+          break;
+        }
+        result.add(line.substring(0, idx));
+        line = "//" + line.substring(idx);
+      }
+      result.add(line);
+    }
+    return result;
+  }
+
+  // Remove leading whitespace (trailing was already removed), and re-indent.
+  // Add a +1 indent before '*', and add the '*' if necessary.
+  private String indentJavadoc(List<String> lines, int column0) {
+    StringBuilder builder = new StringBuilder();
+    builder.append(lines.get(0).trim());
+    int indent = column0 + 1;
+    String indentString = Strings.repeat(" ", indent);
+    for (int i = 1; i < lines.size(); ++i) {
+      builder.append(lineSeparator).append(indentString);
+      String line = lines.get(i).trim();
+      if (!line.startsWith("*")) {
+        builder.append("* ");
+      }
+      builder.append(line);
+    }
+    return builder.toString();
+  }
+
+  // Returns true if the comment looks like javadoc
+  private static boolean javadocShaped(List<String> lines) {
+    Iterator<String> it = lines.iterator();
+    if (!it.hasNext()) {
+      return false;
+    }
+    String first = it.next().trim();
+    // if it's actually javadoc, we're done
+    if (first.startsWith("/**")) {
+      return true;
+    }
+    // if it's a block comment, check all trailing lines for '*'
+    if (!first.startsWith("/*")) {
+      return false;
+    }
+    while (it.hasNext()) {
+      if (!it.next().trim().startsWith("*")) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+/*
+ * Copyright 2015 Google Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+
+package com.google.googlejavaformat.java;
+
+
+
+/**
+ * This is google-java-format, a new Java formatter that follows the Google Java Style Guide quite
+ * precisely---to the letter and to the spirit.
+ *
+ * <p>This formatter uses the javac parser to generate an AST. Because the AST loses information
+ * about the non-tokens in the input (including newlines, comments, etc.), and even some tokens
+ * (e.g., optional commas or semicolons), this formatter lexes the input again and follows along in
+ * the resulting list of tokens. Its lexer splits all multi-character operators (like "&gt;&gt;")
+ * into multiple single-character operators. Each non-token is assigned to a token---non-tokens
+ * following a token on the same line go with that token; those following go with the next token---
+ * and there is a final EOF token to hold final comments.
+ *
+ * <p>The formatter walks the AST to generate a Greg Nelson/Derek Oppen-style list of formatting
+ * {@link Op}s [1--2] that then generates a structured {@link Doc}. Each AST node type has a visitor
+ * to emit a sequence of {@link Op}s for the node.
+ *
+ * <p>Some data-structure operations are easier in the list of {@link Op}s, while others become
+ * easier in the {@link Doc}. The {@link Op}s are walked to attach the comments. As the {@link Op}s
+ * are generated, missing input tokens are inserted and incorrect output tokens are dropped,
+ * ensuring that the output matches the input even in the face of formatter errors. Finally, the
+ * formatter walks the {@link Doc} to format it in the given width.
+ *
+ * <p>This formatter also produces data structures of which tokens and comments appear where on the
+ * input, and on the output, to help output a partial reformatting of a slightly edited input.
+ *
+ * <p>Instances of the formatter are immutable and thread-safe.
+ *
+ * <p>[1] Nelson, Greg, and John DeTreville. Personal communication.
+ *
+ * <p>[2] Oppen, Derek C. "Prettyprinting". ACM Transactions on Programming Languages and Systems,
+ * Volume 2 Issue 4, Oct. 1980, pp. 465–483.
+ */
+@Immutable
+public final class Formatter {
+
+  public static final int MAX_LINE_LENGTH = 100;
+
+  static final Range<Integer> EMPTY_RANGE = Range.closedOpen(-1, -1);
+
+  private final JavaFormatterOptions options;
+
+  /** A new Formatter instance with default options. */
+  public Formatter() {
+    this(JavaFormatterOptions.defaultOptions());
+  }
+
+  public Formatter(JavaFormatterOptions options) {
+    this.options = options;
+  }
+
+  /**
+   * Construct a {@code Formatter} given a Java compilation unit. Parses the code; builds a {@link
+   * JavaInput} and the corresponding {@link JavaOutput}.
+   *
+   * @param javaInput the input, a Java compilation unit
+   * @param javaOutput the {@link JavaOutput}
+   * @param options the {@link JavaFormatterOptions}
+   */
+  static void format(final JavaInput javaInput, JavaOutput javaOutput, JavaFormatterOptions options)
+      throws FormatterException {
+    Context context = new Context();
+    List<Diagnostic<? extends JavaFileObject>> errorDiagnostics = new ArrayList<>();
+    JCCompilationUnit unit =
+        Trees.parse(
+            context, errorDiagnostics, /* allowStringFolding= */ false, javaInput.getText());
+
+    javaInput.setCompilationUnit(unit);
+    if (!errorDiagnostics.isEmpty()) {
+      throw FormatterException.fromJavacDiagnostics(errorDiagnostics);
+    }
+    OpsBuilder builder = new OpsBuilder(javaInput, javaOutput);
+    // Output the compilation unit.
+    JavaInputAstVisitor visitor = new JavaInputAstVisitor(builder, options.indentationMultiplier());
+    visitor.scan(unit, null);
+    builder.sync(javaInput.getText().length());
+    builder.drain();
+    Doc doc = new DocBuilder().withOps(builder.build()).build();
+    doc.computeBreaks(javaOutput.getCommentsHelper(), MAX_LINE_LENGTH, new Doc.State(+0, 0));
+    doc.write(javaOutput);
+    javaOutput.flush();
+  }
+
+  static boolean errorDiagnostic(Diagnostic<?> input) {
+    if (input.getKind() != Diagnostic.Kind.ERROR) {
+      return false;
+    }
+    // accept constructor-like method declarations that don't match the name of their
+    // enclosing class
+    return !input.getCode().equals("compiler.err.invalid.meth.decl.ret.type.req");
+  }
+
+  /**
+   * Format the given input (a Java compilation unit) into the output stream.
+   *
+   * @throws FormatterException if the input cannot be parsed
+   */
+  public void formatSource(CharSource input, CharSink output)
+      throws FormatterException, IOException {
+    // TODO(cushon): proper support for streaming input/output. Input may
+    // not be feasible (parsing) but output should be easier.
+    output.write(formatSource(input.read()));
+  }
+
+  /**
+   * Format an input string (a Java compilation unit) into an output string.
+   *
+   * <p>Leaves import statements untouched.
+   *
+   * @param input the input string
+   * @return the output string
+   * @throws FormatterException if the input string cannot be parsed
+   */
+  public String formatSource(String input) throws FormatterException {
+    return formatSource(input, ImmutableList.of(Range.closedOpen(0, input.length())));
+  }
+
+  /**
+   * Formats an input string (a Java compilation unit) and fixes imports.
+   *
+   * <p>Fixing imports includes ordering, spacing, and removal of unused import statements.
+   *
+   * @param input the input string
+   * @return the output string
+   * @throws FormatterException if the input string cannot be parsed
+   * @see <a
+   *     href="https://google.github.io/styleguide/javaguide.html#s3.3.3-import-ordering-and-spacing">
+   *     Google Java Style Guide - 3.3.3 Import ordering and spacing</a>
+   */
+  public String formatSourceAndFixImports(String input) throws FormatterException {
+    input = ImportOrderer.reorderImports(input, options.style());
+    input = RemoveUnusedImports.removeUnusedImports(input);
+    String formatted = formatSource(input);
+    formatted = StringWrapper.wrap(formatted, this);
+    return formatted;
+  }
+
+  /**
+   * Format an input string (a Java compilation unit), for only the specified character ranges.
+   * These ranges are extended as necessary (e.g., to encompass whole lines).
+   *
+   * @param input the input string
+   * @param characterRanges the character ranges to be reformatted
+   * @return the output string
+   * @throws FormatterException if the input string cannot be parsed
+   */
+  public String formatSource(String input, Collection<Range<Integer>> characterRanges)
+      throws FormatterException {
+    return JavaOutput.applyReplacements(input, getFormatReplacements(input, characterRanges));
+  }
+
+  /**
+   * Emit a list of {@link Replacement}s to convert from input to output.
+   *
+   * @param input the input compilation unit
+   * @param characterRanges the character ranges to reformat
+   * @return a list of {@link Replacement}s, sorted from low index to high index, without overlaps
+   * @throws FormatterException if the input string cannot be parsed
+   */
+  public ImmutableList<Replacement> getFormatReplacements(
+      String input, Collection<Range<Integer>> characterRanges) throws FormatterException {
+    JavaInput javaInput = new JavaInput(input);
+
+    // TODO(cushon): this is only safe because the modifier ordering doesn't affect whitespace,
+    // and doesn't change the replacements that are output. This is not true in general for
+    // 'de-linting' changes (e.g. import ordering).
+    if (options.reorderModifiers()) {
+      javaInput = ModifierOrderer.reorderModifiers(javaInput, characterRanges);
+    }
+
+    String lineSeparator = Newlines.guessLineSeparator(input);
+    JavaOutput javaOutput =
+        new JavaOutput(lineSeparator, javaInput, new JavaCommentsHelper(lineSeparator, options));
+    try {
+      format(javaInput, javaOutput, options);
+    } catch (FormattingError e) {
+      throw new FormatterException(e.diagnostics());
+    }
+    RangeSet<Integer> tokenRangeSet = javaInput.characterRangesToTokenRanges(characterRanges);
+    return javaOutput.getFormatReplacements(tokenRangeSet);
+  }
+
+  /**
+   * Converts zero-indexed, [closed, open) line ranges in the given source file to character ranges.
+   */
+  public static RangeSet<Integer> lineRangesToCharRanges(
+      String input, RangeSet<Integer> lineRanges) {
+    List<Integer> lines = new ArrayList<>();
+    Iterators.addAll(lines, Newlines.lineOffsetIterator(input));
+    lines.add(input.length() + 1);
+
+    final RangeSet<Integer> characterRanges = TreeRangeSet.create();
+    for (Range<Integer> lineRange :
+        lineRanges.subRangeSet(Range.closedOpen(0, lines.size() - 1)).asRanges()) {
+      int lineStart = lines.get(lineRange.lowerEndpoint());
+      // Exclude the trailing newline. This isn't strictly necessary, but handling blank lines
+      // as empty ranges is convenient.
+      int lineEnd = lines.get(lineRange.upperEndpoint()) - 1;
+      Range<Integer> range = Range.closedOpen(lineStart, lineEnd);
+      characterRanges.add(range);
+    }
+    return characterRanges;
+  }
+}
+package com.google.googlejavaformat.java;
+
+
+
+/** The main class for the Java formatter CLI. */
+public final class Main {
+  private static final int MAX_THREADS = 20;
+  private static final String STDIN_FILENAME = "<stdin>";
+
+  static String versionString() {
+    return "google-java-format: Version " + GoogleJavaFormatVersion.version();
+  }
+
+  private final PrintWriter outWriter;
+  private final PrintWriter errWriter;
+  private final InputStream inStream;
+
+  public Main(PrintWriter outWriter, PrintWriter errWriter, InputStream inStream) {
+    this.outWriter = outWriter;
+    this.errWriter = errWriter;
+    this.inStream = inStream;
+  }
+
+  /**
+   * The main method for the formatter, with some number of file names to format. We process them in
+   * parallel, but we must be careful; if multiple file names refer to the same file (which is hard
+   * to determine), we must serialize their updates.
+   *
+   * @param args the command-line arguments
+   */
+  public static void main(String... args) {
+    int result = main(System.in, System.out, System.err, args);
+    System.exit(result);
+  }
+
+  /**
+   * Package-private main entry point used by the {@link javax.tools.Tool Tool} implementation in
+   * the same package as this Main class.
+   */
+  static int main(InputStream in, PrintStream out, PrintStream err, String... args) {
+    PrintWriter outWriter = new PrintWriter(new OutputStreamWriter(out, UTF_8));
+    PrintWriter errWriter = new PrintWriter(new OutputStreamWriter(err, UTF_8));
+    return main(in, outWriter, errWriter, args);
+  }
+
+  /**
+   * Package-private main entry point used by the {@link java.util.spi.ToolProvider ToolProvider}
+   * implementation in the same package as this Main class.
+   */
+  static int main(InputStream in, PrintWriter out, PrintWriter err, String... args) {
+    try {
+      Main formatter = new Main(out, err, in);
+      return formatter.format(args);
+    } catch (UsageException e) {
+      err.print(e.getMessage());
+      // We return exit code 2 to differentiate usage issues from code formatting issues.
+      return 2;
+    } finally {
+      err.flush();
+      out.flush();
+    }
+  }
+
+  /**
+   * The main entry point for the formatter, with some number of file names to format. We process
+   * them in parallel, but we must be careful; if multiple file names refer to the same file (which
+   * is hard to determine), we must serialize their update.
+   *
+   * @param args the command-line arguments
+   */
+  public int format(String... args) throws UsageException {
+    CommandLineOptions parameters = processArgs(args);
+    if (parameters.version()) {
+      errWriter.println(versionString());
+      return 0;
+    }
+    if (parameters.help()) {
+      throw new UsageException();
+    }
+
+    JavaFormatterOptions options =
+        JavaFormatterOptions.builder()
+            .style(parameters.aosp() ? Style.AOSP : Style.GOOGLE)
+            .formatJavadoc(parameters.formatJavadoc())
+            .build();
+
+    if (parameters.stdin()) {
+      return formatStdin(parameters, options);
+    } else {
+      return formatFiles(parameters, options);
+    }
+  }
+
+  private int formatFiles(CommandLineOptions parameters, JavaFormatterOptions options) {
+    int numThreads = min(MAX_THREADS, parameters.files().size());
+    ExecutorService executorService = Executors.newFixedThreadPool(numThreads);
+
+    ExecutorCompletionService<FormatFileCallable.Result> cs =
+        new ExecutorCompletionService<>(executorService);
+    boolean allOk = true;
+
+    int files = 0;
+    for (String fileName : parameters.files()) {
+      if (!fileName.endsWith(".java")) {
+        errWriter.println("Skipping non-Java file: " + fileName);
+        continue;
+      }
+      Path path = Paths.get(fileName);
+      try {
+        String input = new String(Files.readAllBytes(path), UTF_8);
+        cs.submit(new FormatFileCallable(parameters, path, input, options));
+        files++;
+      } catch (IOException e) {
+        errWriter.println(fileName + ": could not read file: " + e.getMessage());
+        allOk = false;
+      }
+    }
+
+    List<FormatFileCallable.Result> results = new ArrayList<>();
+    while (files > 0) {
+      try {
+        files--;
+        results.add(cs.take().get());
+      } catch (InterruptedException e) {
+        errWriter.println(e.getMessage());
+        allOk = false;
+        continue;
+      } catch (ExecutionException e) {
+        errWriter.println("error: " + e.getCause().getMessage());
+        e.getCause().printStackTrace(errWriter);
+        allOk = false;
+        continue;
+      }
+    }
+    Collections.sort(results, comparing(FormatFileCallable.Result::path));
+    for (FormatFileCallable.Result result : results) {
+      Path path = result.path();
+      if (result.exception() != null) {
+        errWriter.print(result.exception().formatDiagnostics(path.toString(), result.input()));
+        allOk = false;
+        continue;
+      }
+      String formatted = result.output();
+      boolean changed = result.changed();
+      if (changed && parameters.setExitIfChanged()) {
+        allOk = false;
+      }
+      if (parameters.inPlace()) {
+        if (!changed) {
+          continue; // preserve original file
+        }
+        try {
+          Files.write(path, formatted.getBytes(UTF_8));
+        } catch (IOException e) {
+          errWriter.println(path + ": could not write file: " + e.getMessage());
+          allOk = false;
+          continue;
+        }
+      } else if (parameters.dryRun()) {
+        if (changed) {
+          outWriter.println(path);
+        }
+      } else {
+        outWriter.write(formatted);
+      }
+    }
+    if (!MoreExecutors.shutdownAndAwaitTermination(executorService, Duration.ofSeconds(5))) {
+      errWriter.println("Failed to shut down ExecutorService");
+      allOk = false;
+    }
+    return allOk ? 0 : 1;
+  }
+
+  private int formatStdin(CommandLineOptions parameters, JavaFormatterOptions options) {
+    String input;
+    try {
+      input = new String(ByteStreams.toByteArray(inStream), UTF_8);
+    } catch (IOException e) {
+      throw new IOError(e);
+    }
+    String stdinFilename = parameters.assumeFilename().orElse(STDIN_FILENAME);
+    boolean ok = true;
+    FormatFileCallable.Result result =
+        new FormatFileCallable(parameters, null, input, options).call();
+    if (result.exception() != null) {
+      errWriter.print(result.exception().formatDiagnostics(stdinFilename, input));
+      ok = false;
+    } else {
+      String output = result.output();
+      boolean changed = result.changed();
+      if (changed && parameters.setExitIfChanged()) {
+        ok = false;
+      }
+      if (parameters.dryRun()) {
+        if (changed) {
+          outWriter.println(stdinFilename);
+        }
+      } else {
+        outWriter.write(output);
+      }
+    }
+    return ok ? 0 : 1;
+  }
+
+  /** Parses and validates command-line flags. */
+  public static CommandLineOptions processArgs(String... args) throws UsageException {
+    CommandLineOptions parameters;
+    try {
+      parameters = CommandLineOptionsParser.parse(Arrays.asList(args));
+    } catch (IllegalArgumentException e) {
+      throw new UsageException(e.getMessage());
+    } catch (Throwable t) {
+      t.printStackTrace();
+      throw new UsageException(t.getMessage());
+    }
+    int filesToFormat = parameters.files().size();
+    if (parameters.stdin()) {
+      filesToFormat++;
+    }
+
+    if (parameters.inPlace() && parameters.files().isEmpty()) {
+      throw new UsageException("in-place formatting was requested but no files were provided");
+    }
+    if (parameters.isSelection() && filesToFormat != 1) {
+      throw new UsageException("partial formatting is only support for a single file");
+    }
+    if (parameters.offsets().size() != parameters.lengths().size()) {
+      throw new UsageException("-offsets and -lengths flags must be provided in matching pairs");
+    }
+    if (filesToFormat <= 0 && !parameters.version() && !parameters.help()) {
+      throw new UsageException("no files were provided");
+    }
+    if (parameters.stdin() && !parameters.files().isEmpty()) {
+      throw new UsageException("cannot format from standard input and files simultaneously");
+    }
+    if (parameters.assumeFilename().isPresent() && !parameters.stdin()) {
+      throw new UsageException(
+          "--assume-filename is only supported when formatting standard input");
+    }
+    if (parameters.dryRun() && parameters.inPlace()) {
+      throw new UsageException("cannot use --dry-run and --in-place at the same time");
+    }
+    return parameters;
+  }
+}
+/*
+ * Copyright 2015 Google Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License
+ * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+ * or implied. See the License for the specific language governing permissions and limitations under
+ * the License.
+ */
+
+package com.google.googlejavaformat.java;
+
+
+
+/** Checked exception class for formatter command-line usage errors. */
+final class UsageException extends Exception {
+
+  private static final Joiner NEWLINE_JOINER = Joiner.on(System.lineSeparator());
+
+  private static final String[] DOCS_LINK = {
+    "https://github.com/google/google-java-format",
+  };
+
+  private static final String[] USAGE = {
+    "",
+    "Usage: google-java-format [options] file(s)",
+    "",
+    "Options:",
+    "  -i, -r, -replace, --replace",
+    "    Send formatted output back to files, not stdout.",
+    "  -",
+    "    Format stdin -> stdout",
+    "  --assume-filename, -assume-filename",
+    "    File name to use for diagnostics when formatting standard input (default is <stdin>).",
+    "  --aosp, -aosp, -a",
+    "    Use AOSP style instead of Google Style (4-space indentation).",
+    "  --fix-imports-only",
+    "    Fix import order and remove any unused imports, but do no other formatting.",
+    "  --skip-sorting-imports",
+    "    Do not fix the import order. Unused imports will still be removed.",
+    "  --skip-removing-unused-imports",
+    "    Do not remove unused imports. Imports will still be sorted.",
+    "  --skip-reflowing-long-strings",
+    "    Do not reflow string literals that exceed the column limit.",
+    "  --skip-javadoc-formatting",
+    "    Do not reformat javadoc.",
+    "  --dry-run, -n",
+    "    Prints the paths of the files whose contents would change if the formatter were run"
+        + " normally.",
+    "  --set-exit-if-changed",
+    "    Return exit code 1 if there are any formatting changes.",
+    "  --lines, -lines, --line, -line",
+    "    Line range(s) to format, e.g. the first 5 lines are 1:5 (1-based; default is all).",
+    "  --offset, -offset",
+    "    Character offset to format (0-based; default is all).",
+    "  --length, -length",
+    "    Character length to format.",
+    "  --help, -help, -h",
+    "    Print this usage statement.",
+    "  --version, -version, -v",
+    "    Print the version.",
+    "  @<filename>",
+    "    Read options and filenames from file.",
+    "",
+  };
+
+  private static final String[] ADDITIONAL_USAGE = {
+    "If -i is given with -, the result is sent to stdout.",
+    "The --lines, --offset, and --length flags may be given more than once.",
+    "The --offset and --length flags must be given an equal number of times.",
+    "If --lines, --offset, or --length are given, only one file (or -) may be given."
+  };
+
+  UsageException() {
+    super(buildMessage(null));
+  }
+
+  UsageException(String message) {
+    super(buildMessage(checkNotNull(message)));
+  }
+
+  private static String buildMessage(String message) {
+    StringBuilder builder = new StringBuilder();
+    if (message != null) {
+      builder.append(message).append('\n');
+    }
+    appendLines(builder, USAGE);
+    appendLines(builder, ADDITIONAL_USAGE);
+    appendLines(builder, new String[] {""});
+    appendLine(builder, Main.versionString());
+    appendLines(builder, DOCS_LINK);
+    return builder.toString();
+  }
+
+  private static void appendLine(StringBuilder builder, String line) {
+    builder.append(line).append(System.lineSeparator());
+  }
+
+  private static void appendLines(StringBuilder builder, String[] lines) {
+    NEWLINE_JOINER.appendTo(builder, lines).append(System.lineSeparator());
+  }
+}

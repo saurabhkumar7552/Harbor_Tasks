@@ -1,0 +1,186 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/Main.java`.
+(99 line(s) above)
+100|  }
+101|
+102|  /**
+103|   * The main entry point for the formatter, with some number of file names to format. We process
+104|   * them in parallel, but we must be careful; if multiple file names refer to the same file (which
+105|   * is hard to determine), we must serialize their update.
+106|   *
+107|   * @param args the command-line arguments
+108|   */
+109|  public int format(String... args) throws UsageException {
+110|    CommandLineOptions parameters = processArgs(args);
+111|    if (parameters.version()) {
+112|      errWriter.println(versionString());
+113|      return 0;
+114|    }
+115|    if (parameters.help()) {
+116|      throw new UsageException();
+117|    }
+118|
+119|    JavaFormatterOptions options =
+120|        JavaFormatterOptions.builder()
+121|            .style(parameters.aosp() ? Style.AOSP : Style.GOOGLE)
+122|            .formatJavadoc(parameters.formatJavadoc())
+123|            .build();
+124|
+125|    if (parameters.stdin()) {
+126|      return formatStdin(parameters, options);
+127|    } else {
+128|      return formatFiles(parameters, options);
+129|    }
+130|  }
+131|
+132|  private int formatFiles(CommandLineOptions parameters, JavaFormatterOptions options) {
+133|    int numThreads = min(MAX_THREADS, parameters.files().size());
+134|    ExecutorService executorService = Executors.newFixedThreadPool(numThreads);
+135|
+136|    ExecutorCompletionService<FormatFileCallable.Result> cs =
+137|        new ExecutorCompletionService<>(executorService);
+138|    boolean allOk = true;
+139|
+140|    int files = 0;
+141|    for (String fileName : parameters.files()) {
+142|      if (!fileName.endsWith(".java")) {
+143|        errWriter.println("Skipping non-Java file: " + fileName);
+144|        continue;
+145|      }
+146|      Path path = Paths.get(fileName);
+147|      try {
+148|        String input = new String(Files.readAllBytes(path), UTF_8);
+149|        cs.submit(new FormatFileCallable(parameters, path, input, options));
+150|        files++;
+151|      } catch (IOException e) {
+152|        errWriter.println(fileName + ": could not read file: " + e.getMessage());
+153|        allOk = false;
+154|      }
+155|    }
+156|
+157|    List<FormatFileCallable.Result> results = new ArrayList<>();
+158|    while (files > 0) {
+159|      try {
+160|        files--;
+161|        results.add(cs.take().get());
+162|      } catch (InterruptedException e) {
+163|        errWriter.println(e.getMessage());
+164|        allOk = false;
+165|        continue;
+166|      } catch (ExecutionException e) {
+167|        errWriter.println("error: " + e.getCause().getMessage());
+168|        e.getCause().printStackTrace(errWriter);
+169|        allOk = false;
+170|        continue;
+171|      }
+172|    }
+173|    Collections.sort(results, comparing(FormatFileCallable.Result::path));
+174|    for (FormatFileCallable.Result result : results) {
+175|      Path path = result.path();
+176|      if (result.exception() != null) {
+177|        errWriter.print(result.exception().formatDiagnostics(path.toString(), result.input()));
+178|        allOk = false;
+179|        continue;
+180|      }
+181|      String formatted = result.output();
+182|      boolean changed = result.changed();
+183|      if (changed && parameters.setExitIfChanged()) {
+184|        allOk = false;
+185|      }
+186|      if (parameters.inPlace()) {
+187|        if (!changed) {
+188|          continue; // preserve original file
+189|        }
+190|        try {
+191|          Files.write(path, formatted.getBytes(UTF_8));
+192|        } catch (IOException e) {
+193|          errWriter.println(path + ": could not write file: " + e.getMessage());
+194|          allOk = false;
+195|          continue;
+196|        }
+197|      } else if (parameters.dryRun()) {
+198|        if (changed) {
+199|          outWriter.println(path);
+200|        }
+201|      } else {
+202|        outWriter.write(formatted);
+203|      }
+204|    }
+205|    if (!MoreExecutors.shutdownAndAwaitTermination(executorService, Duration.ofSeconds(5))) {
+206|      errWriter.println("Failed to shut down ExecutorService");
+207|      allOk = false;
+208|    }
+209|    return allOk ? 0 : 1;
+210|  }
+211|
+212|  private int formatStdin(CommandLineOptions parameters, JavaFormatterOptions options) {
+213|    String input;
+214|    try {
+215|      input = new String(ByteStreams.toByteArray(inStream), UTF_8);
+216|    } catch (IOException e) {
+217|      throw new IOError(e);
+218|    }
+219|    String stdinFilename = parameters.assumeFilename().orElse(STDIN_FILENAME);
+220|    boolean ok = true;
+221|    FormatFileCallable.Result result =
+222|        new FormatFileCallable(parameters, null, input, options).call();
+223|    if (result.exception() != null) {
+224|      errWriter.print(result.exception().formatDiagnostics(stdinFilename, input));
+225|      ok = false;
+226|    } else {
+227|      String output = result.output();
+228|      boolean changed = result.changed();
+229|      if (changed && parameters.setExitIfChanged()) {
+230|        ok = false;
+231|      }
+232|      if (parameters.dryRun()) {
+233|        if (changed) {
+234|          outWriter.println(stdinFilename);
+235|        }
+236|      } else {
+237|        outWriter.write(output);
+238|      }
+239|    }
+240|    return ok ? 0 : 1;
+241|  }
+242|
+243|  /** Parses and validates command-line flags. */
+244|  public static CommandLineOptions processArgs(String... args) throws UsageException {
+245|    CommandLineOptions parameters;
+246|    try {
+247|      parameters = CommandLineOptionsParser.parse(Arrays.asList(args));
+248|    } catch (IllegalArgumentException e) {
+249|      throw new UsageException(e.getMessage());
+250|    } catch (Throwable t) {
+251|      t.printStackTrace();
+252|      throw new UsageException(t.getMessage());
+253|    }
+254|    int filesToFormat = parameters.files().size();
+255|    if (parameters.stdin()) {
+256|      filesToFormat++;
+257|    }
+258|
+259|    if (parameters.inPlace() && parameters.files().isEmpty()) {
+260|      throw new UsageException("in-place formatting was requested but no files were provided");
+261|    }
+262|    if (parameters.isSelection() && filesToFormat != 1) {
+263|      throw new UsageException("partial formatting is only support for a single file");
+264|    }
+265|    if (parameters.offsets().size() != parameters.lengths().size()) {
+266|      throw new UsageException("-offsets and -lengths flags must be provided in matching pairs");
+267|    }
+268|    if (filesToFormat <= 0 && !parameters.version() && !parameters.help()) {
+269|      throw new UsageException("no files were provided");
+270|    }
+271|    if (parameters.stdin() && !parameters.files().isEmpty()) {
+272|      throw new UsageException("cannot format from standard input and files simultaneously");
+273|    }
+274|    if (parameters.assumeFilename().isPresent() && !parameters.stdin()) {
+275|      throw new UsageException(
+276|          "--assume-filename is only supported when formatting standard input");
+277|    }
+278|    if (parameters.dryRun() && parameters.inPlace()) {
+279|      throw new UsageException("cannot use --dry-run and --in-place at the same time");
+280|    }
+281|    return parameters;
+282|  }
+283|}

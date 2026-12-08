@@ -1,0 +1,49 @@
+SCOPE A — CLI options + Style: complete API delta vs 1.35 behavior
+
+COMPLETE (all bodies opened and cited)
+
+1) JavaFormatterOptions$Style: enum → record
+- Current (core/src/main/java/com/google/googlejavaformat/java/JavaFormatterOptions.java:40-56): `public enum Style { GOOGLE(1), AOSP(2); ... int indentationMultiplier(); }` — only member is indentationMultiplier.
+- Target (javap-1.37.0.txt:664-694): `public final record Style(int indentationMultiplier, int maxLineLength, boolean useTabs, ImportOrder importOrder)` with constants `GOOGLE`, `AOSP`, canonical ctor `Style(int,int,boolean,ImportOrder)`, methods `tabWidth()`, `indentString(int)`, `visualLength(CharSequence)`, `visualLength(CharSequence,int,int)`, `isAosp()`, `builder()`, `toBuilder()`, plus nested `abstract class Style$Builder` (lines 664-673) with `indentationMultiplier(int)`, `maxLineLength(int)`, `useTabs(boolean)`, `importOrder(ImportOrder)`, concrete `aosp()`, `google()`, abstract `build()`.
+- Needed change: replace enum with record + Builder; implement tabWidth (GOOGLE=2, AOSP=4 per INTERFACE-NOTES), indentString (n/tabWidth tabs + remainder spaces when useTabs else n spaces; indentString(0)=""), visualLength (tab advances to next multiple of tabWidth; else every char incl. tab counts 1), isAosp, builder/toBuilder, aosp()/google() presets. INTERFACE-NOTES examples: Google indentString(5)=two tabs+one space; visualLength: "\t"→2, " \t"→2 (Google), "\tab"→4, AOSP "  \t"→4; visualLength(indentString(n))==n.
+
+2) JavaFormatterOptions record: new delegating accessors
+- Current (JavaFormatterOptions.java:35, 58-62): record `(boolean formatJavadoc, boolean reorderModifiers, Style style)` with only `indentationMultiplier()` delegating to style.
+- Target (javap:696-712): adds `maxLineLength()`, `useTabs()`, `indentString(int)`, `visualLength(CharSequence)`, `visualLength(CharSequence,int,int)` delegating to style. Builder (lines 648-654) unchanged: style/formatJavadoc/reorderModifiers only.
+- Needed change: add the six delegating methods; Builder unchanged. Validation: `Style.builder()...maxLineLength(n).build()` with n<=0 throws IllegalArgumentException containing `maxLineLength must be positive, was: N` (INTERFACE-NOTES).
+
+3) New JavaFormatterOptions$ImportOrder enum
+- Current: absent (no ImportOrder symbol anywhere in core/src/main/java; ImportOrderer.java:181-186 switches on Style.GOOGLE/AOSP directly).
+- Target (javap:656-662): `public enum ImportOrder { GOOGLE, AOSP }`, used as Style component and `Style$Builder.importOrder(ImportOrder)` (line 669).
+- Needed change: add enum; wire Style.importOrder into ImportOrderer (currently takes Style).
+
+4) CommandLineOptions: `boolean aosp` → `Style style` + derived accessors
+- Current (CommandLineOptions.java:43-60): record components `(..., boolean aosp, boolean version, ...)`; `boolean isSelection()` (lines 63-65); `builder()` defaults `aosp(false)` (line 73), no style/maxLineLength/reorderModifiers.
+- Target record (javap:445-471): ctor takes `JavaFormatterOptions$Style` where `boolean aosp` was (param 6); accessors include `style()` (459) AND retained `aosp()` (447) plus new `maxLineLength()` (448) and `isSelection()` (449). Builder (javap:421-443, and AutoBuilder 350-372): has `style(Style)` (429/358), `reorderModifiers(boolean)` (441/370), and NO `aosp(boolean)` setter; no `maxLineLength(int)` setter either — so `aosp()`/`maxLineLength()` are derived from `style()` (aosp()=style().isAosp(), maxLineLength()=style().maxLineLength()).
+- Current Builder (CommandLineOptions.java:84-132): has `aosp(boolean)` (108), lacks `style()`, `reorderModifiers()`, `maxLineLength()`.
+- Needed change: replace `boolean aosp` component with `Style style`; keep/derive `aosp()` and add `maxLineLength()`; add Builder `style(Style)` + `reorderModifiers(boolean)`; drop `aosp(boolean)` setter; default style GOOGLE (current default aosp(false) ≡ GOOGLE).
+
+5) CommandLineOptionsParser: three new flag families
+- Current flags (CommandLineOptionsParser.java:68-87): -i/-r/-replace/--replace, --lines, --offset, --length, --aosp, --version, --help, --fix-imports-only, --skip-sorting-imports, --skip-removing-unused-imports, --skip-reflowing-long-strings, --skip-javadoc-formatting, `-`, -n/--dry-run, --set-exit-if-changed, -assume-filename; default `unexpected flag: ` (line 87). No max-line-length/style/modifier handling; `parseInteger` error wording `invalid integer value for %s: %s` (lines 98-99).
+- Target additions: (a) `--skip-reordering-modifiers` → `reorderModifiers(false)` (default true; INTERFACE-NOTES: then `static public void main...` keeps order). (b) `--max-line-length N` and `--max-line-length=N` (both spellings per INTERFACE-NOTES) → style maxLineLength; value ≤0 rejected by parser with IllegalArgumentException containing `invalid max-line-length: N (must be positive)` (N as given). (c) `--google-style` and `--style=google|aosp` (RELEASE-NOTES.md:11) for Google/AOSP switching (presumably `--aosp` retained).
+- Needed change: add cases + positive-int parsing + Style construction (builder maxLineLength/useTabs?/importOrder) feeding `optionsBuilder.style(...)`; note line 67 comment requires updating UsageException text.
+
+6) Main: propagate style options
+- Current (Main.java:119-123): `JavaFormatterOptions.builder().style(parameters.aosp() ? Style.AOSP : Style.GOOGLE).formatJavadoc(...).build()` — reads only aosp/formatJavadoc; reorderModifiers stays default true; width fixed.
+- Target: must forward full style (incl. maxLineLength/useTabs) and `reorderModifiers(parameters.reorderModifiers())` into JavaFormatterOptions. formatStdin/formatFiles plumbing (Main.java:125-130,132,212) otherwise unchanged.
+- Needed change: replace `parameters.aosp()` test with `parameters.style()` (or style-derived) and add `.reorderModifiers(...)`.
+
+7) Formatter + JavaOutput + FormatFileCallable: width/indent plumbing
+- Current: `Formatter.MAX_LINE_LENGTH = 100` (Formatter.java:76); `format()` hard-codes it in `doc.computeBreaks(..., MAX_LINE_LENGTH, ...)` (Formatter.java:118) and passes only `options.indentationMultiplier()` to visitor (Formatter.java:113); `ImportOrderer.reorderImports(input, options.style())` with old enum (Formatter.java:170); `FormatterException` path unchanged. `FormatFileCallable.java:78` wraps with `Formatter.MAX_LINE_LENGTH`; `:91` reorderImports with old Style. `JavaOutput` has only 3-arg ctor `(lineSeparator, javaInput, commentsHelper)` and `indent()` does `spacesPending.append(Strings.repeat(" ", indent))` (JavaOutput.java:182); no `spaces(int)` method (grep: only `spacesPending` field).
+- Target: `Formatter` gains `options()` accessor (javap:525); break width comes from `options.maxLineLength()`; `JavaOutput` gains 4-arg ctor with `IntFunction<String>` indent function (javap:1007-1008) and package-private cached `static String spaces(int)` (javap:1005) — INTERFACE-NOTES: `spaces(n)` returns cached instance for small n (identity for same n, e.g. 4), `spaces(0)=""`, large n (104) works; same caching for no-tabs `indentString(n)`.
+- Needed change: thread Style (maxLineLength/indentString) through Formatter→JavaOutput/visitor/StringWrapper; add caching spaces(int); keep MAX_LINE_LENGTH constant (still in javap:521).
+
+8) Usage/error-message wordings
+- Current UsageException (UsageException.java:29-77): documents only current flags; no --skip-reordering-modifiers/--max-line-length/--google-style/--style lines.
+- Needed: usage text for the three new flag families; parser message `invalid max-line-length: N (must be positive)`; Style builder message `maxLineLength must be positive, was: N`. Unchanged: `unexpected flag: `, `invalid integer value for %s: %s`, Main.processArgs messages (Main.java:259-279), UsageException exit-code-2 path (Main.java:92-95).
+
+EVIDENCE (files:lines inspected)
+- JavaFormatterOptions.java:35,40-56,58-62,68-87; CommandLineOptions.java:43-65,67-80,108-130; CommandLineOptionsParser.java:67-87,94-101; Main.java:119-130,244-282; Formatter.java:76,99-121,170,199-220; UsageException.java:29-77; JavaOutput.java:68-73,182; FormatFileCallable.java:78,87-95; ImportOrderer.java:49,62,177-186; javap-1.37.0.txt:350-372,421-472,473-478,519-535,648-712,1003-1020,1021-1030; RELEASE-NOTES.md:9-11; INTERFACE-NOTES.md:25-39; README-1.37.md (no new flags documented; --help pointer lines 31-36).
+
+UNRESOLVED (spec-silent, needs owner decision)
+- Exact `--style` grammar/error handling: RELEASE-NOTES gives `--style=google|aosp` (+ `--google-style`) but no spec text for `--style google` (space form), case-sensitivity, `--aosp`+`--style` precedence, or error wording for bad `--style` values. Suggest mirroring `--max-line-length` (`=` and space forms) and reusing `unexpected flag:`/`invalid ...` patterns, but this is inference, not spec.

@@ -1,0 +1,170 @@
+Read text file `/workspace/repo/core/src/main/java/com/google/googlejavaformat/java/CommandLineOptionsParser.java`.
+1|/*
+2| * Copyright 2016 Google Inc.
+3| *
+4| * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+5| * in compliance with the License. You may obtain a copy of the License at
+6| *
+7| *     http://www.apache.org/licenses/LICENSE-2.0
+8| *
+9| * Unless required by applicable law or agreed to in writing, software distributed under the License
+10| * is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+11| * or implied. See the License for the specific language governing permissions and limitations under
+12| * the License.
+13| */
+14|
+15|package com.google.googlejavaformat.java;
+16|
+17|import static java.nio.charset.StandardCharsets.UTF_8;
+18|
+19|import com.google.common.base.CharMatcher;
+20|import com.google.common.base.Splitter;
+21|import com.google.common.collect.ImmutableRangeSet;
+22|import com.google.common.collect.Range;
+23|import com.google.common.collect.RangeSet;
+24|import com.google.common.collect.TreeRangeSet;
+25|import java.io.IOException;
+26|import java.io.UncheckedIOException;
+27|import java.nio.file.Files;
+28|import java.nio.file.Path;
+29|import java.nio.file.Paths;
+30|import java.util.ArrayList;
+31|import java.util.Iterator;
+32|import java.util.List;
+33|
+34|/** A parser for {@link CommandLineOptions}. */
+35|final class CommandLineOptionsParser {
+36|
+37|  private static final Splitter COMMA_SPLITTER = Splitter.on(',');
+38|  private static final Splitter COLON_SPLITTER = Splitter.on(':');
+39|  private static final Splitter ARG_SPLITTER =
+40|      Splitter.on(CharMatcher.breakingWhitespace()).omitEmptyStrings().trimResults();
+41|
+42|  /** Parses {@link CommandLineOptions}. */
+43|  static CommandLineOptions parse(Iterable<String> options) {
+44|    CommandLineOptions.Builder optionsBuilder = CommandLineOptions.builder();
+45|    List<String> expandedOptions = new ArrayList<>();
+46|    expandParamsFiles(options, expandedOptions);
+47|    Iterator<String> it = expandedOptions.iterator();
+48|    // Accumulate the ranges in a mutable builder to merge overlapping ranges,
+49|    // which ImmutableRangeSet doesn't support.
+50|    RangeSet<Integer> linesBuilder = TreeRangeSet.create();
+51|    while (it.hasNext()) {
+52|      String option = it.next();
+53|      if (!option.startsWith("-")) {
+54|        optionsBuilder.filesBuilder().add(option).addAll(it);
+55|        break;
+56|      }
+57|      String flag;
+58|      String value;
+59|      int idx = option.indexOf('=');
+60|      if (idx >= 0) {
+61|        flag = option.substring(0, idx);
+62|        value = option.substring(idx + 1);
+63|      } else {
+64|        flag = option;
+65|        value = null;
+66|      }
+67|      // NOTE: update usage information in UsageException when new flags are added
+68|      switch (flag) {
+69|        case "-i", "-r", "-replace", "--replace" -> optionsBuilder.inPlace(true);
+70|        case "--lines", "-lines", "--line", "-line" ->
+71|            parseRangeSet(linesBuilder, getValue(flag, it, value));
+72|        case "--offset", "-offset" -> optionsBuilder.addOffset(parseInteger(it, flag, value));
+73|        case "--length", "-length" -> optionsBuilder.addLength(parseInteger(it, flag, value));
+74|        case "--aosp", "-aosp", "-a" -> optionsBuilder.aosp(true);
+75|        case "--version", "-version", "-v" -> optionsBuilder.version(true);
+76|        case "--help", "-help", "-h" -> optionsBuilder.help(true);
+77|        case "--fix-imports-only" -> optionsBuilder.fixImportsOnly(true);
+78|        case "--skip-sorting-imports" -> optionsBuilder.sortImports(false);
+79|        case "--skip-removing-unused-imports" -> optionsBuilder.removeUnusedImports(false);
+80|        case "--skip-reflowing-long-strings" -> optionsBuilder.reflowLongStrings(false);
+81|        case "--skip-javadoc-formatting" -> optionsBuilder.formatJavadoc(false);
+82|        case "-" -> optionsBuilder.stdin(true);
+83|        case "-n", "--dry-run" -> optionsBuilder.dryRun(true);
+84|        case "--set-exit-if-changed" -> optionsBuilder.setExitIfChanged(true);
+85|        case "-assume-filename", "--assume-filename" ->
+86|            optionsBuilder.assumeFilename(getValue(flag, it, value));
+87|        default -> throw new IllegalArgumentException("unexpected flag: " + flag);
+88|      }
+89|    }
+90|    optionsBuilder.lines(ImmutableRangeSet.copyOf(linesBuilder));
+91|    return optionsBuilder.build();
+92|  }
+93|
+94|  private static Integer parseInteger(Iterator<String> it, String flag, String value) {
+95|    try {
+96|      return Integer.valueOf(getValue(flag, it, value));
+97|    } catch (NumberFormatException e) {
+98|      throw new IllegalArgumentException(
+99|          String.format("invalid integer value for %s: %s", flag, value), e);
+100|    }
+101|  }
+102|
+103|  private static String getValue(String flag, Iterator<String> it, String value) {
+104|    if (value != null) {
+105|      return value;
+106|    }
+107|    if (!it.hasNext()) {
+108|      throw new IllegalArgumentException("required value was not provided for: " + flag);
+109|    }
+110|    return it.next();
+111|  }
+112|
+113|  /**
+114|   * Parse multiple --lines flags, like {"1:12,14,20:36", "40:45,50"}. Multiple ranges can be given
+115|   * with multiple --lines flags or separated by commas. A single line can be set by a single
+116|   * number. Line numbers are {@code 1}-based, but are converted to the {@code 0}-based numbering
+117|   * used internally by google-java-format.
+118|   */
+119|  private static void parseRangeSet(RangeSet<Integer> result, String ranges) {
+120|    for (String range : COMMA_SPLITTER.split(ranges)) {
+121|      result.add(parseRange(range));
+122|    }
+123|  }
+124|
+125|  /**
+126|   * Parse a range, as in "1:12" or "42". Line numbers provided are {@code 1}-based, but are
+127|   * converted here to {@code 0}-based.
+128|   */
+129|  private static Range<Integer> parseRange(String arg) {
+130|    List<String> args = COLON_SPLITTER.splitToList(arg);
+131|    return switch (args.size()) {
+132|      case 1 -> {
+133|        int line = Integer.parseInt(args.get(0)) - 1;
+134|        yield Range.closedOpen(line, line + 1);
+135|      }
+136|      case 2 -> {
+137|        int line0 = Integer.parseInt(args.get(0)) - 1;
+138|        int line1 = Integer.parseInt(args.get(1)) - 1;
+139|        yield Range.closedOpen(line0, line1 + 1);
+140|      }
+141|      default -> throw new IllegalArgumentException(arg);
+142|    };
+143|  }
+144|
+145|  /**
+146|   * Pre-processes an argument list, expanding arguments of the form {@code @filename} by reading
+147|   * the content of the file and appending whitespace-delimited options to {@code arguments}.
+148|   */
+149|  private static void expandParamsFiles(Iterable<String> args, List<String> expanded) {
+150|    for (String arg : args) {
+151|      if (arg.isEmpty()) {
+152|        continue;
+153|      }
+154|      if (!arg.startsWith("@")) {
+155|        expanded.add(arg);
+156|      } else if (arg.startsWith("@@")) {
+157|        expanded.add(arg.substring(1));
+158|      } else {
+159|        Path path = Paths.get(arg.substring(1));
+160|        try {
+161|          String sequence = new String(Files.readAllBytes(path), UTF_8);
+162|          expandParamsFiles(ARG_SPLITTER.split(sequence), expanded);
+163|        } catch (IOException e) {
+164|          throw new UncheckedIOException(path + ": could not read file: " + e.getMessage(), e);
+165|        }
+166|      }
+167|    }
+168|  }
+169|}

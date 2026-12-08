@@ -1,0 +1,101 @@
+    return result;
+  }
+
+  private static TreeRangeMap<Integer, String> getReflowReplacements(
+      int columnLimit, final String input) throws FormatterException {
+    return new Reflower(columnLimit, input).getReflowReplacements();
+  }
+
+  private static class Reflower {
+
+    private final String input;
+    private final int columnLimit;
+    private final String separator;
+    private final JCTree.JCCompilationUnit unit;
+    private final Position.LineMap lineMap;
+
+    Reflower(int columnLimit, String input) throws FormatterException {
+      this.columnLimit = columnLimit;
+      this.input = input;
+      this.separator = Newlines.guessLineSeparator(input);
+      this.unit = parse(input, /* allowStringFolding= */ false);
+      this.lineMap = unit.getLineMap();
+    }
+
+    TreeRangeMap<Integer, String> getReflowReplacements() {
+      // Paths to string literals that extend past the column limit.
+      List<TreePath> longStringLiterals = new ArrayList<>();
+      // Paths to text blocks to be re-indented.
+      List<Tree> textBlocks = new ArrayList<>();
+      new LongStringsAndTextBlockScanner(longStringLiterals, textBlocks)
+          .scan(new TreePath(unit), null);
+      TreeRangeMap<Integer, String> replacements = TreeRangeMap.create();
+      indentTextBlocks(replacements, textBlocks);
+      wrapLongStrings(replacements, longStringLiterals);
+      return replacements;
+    }
+
+    private class LongStringsAndTextBlockScanner extends TreePathScanner<Void, Void> {
+
+      private final List<TreePath> longStringLiterals;
+      private final List<Tree> textBlocks;
+
+      LongStringsAndTextBlockScanner(List<TreePath> longStringLiterals, List<Tree> textBlocks) {
+        this.longStringLiterals = longStringLiterals;
+        this.textBlocks = textBlocks;
+      }
+
+      @Override
+      public Void visitLiteral(LiteralTree literalTree, Void aVoid) {
+        if (literalTree.getKind() != Kind.STRING_LITERAL) {
+          return null;
+        }
+        int pos = getStartPosition(literalTree);
+        if (input.substring(pos, min(input.length(), pos + 3)).equals(TEXT_BLOCK_DELIMITER)) {
+          textBlocks.add(literalTree);
+          return null;
+        }
+        Tree parent = getCurrentPath().getParentPath().getLeaf();
+        if (parent instanceof MemberSelectTree
+            && ((MemberSelectTree) parent).getExpression().equals(literalTree)) {
+          return null;
+        }
+        int endPosition = getEndPosition(literalTree, unit);
+        int lineEnd = endPosition;
+        while (Newlines.hasNewlineAt(input, lineEnd) == -1) {
+          lineEnd++;
+        }
+        if (lineMap.getColumnNumber(lineEnd) - 1 <= columnLimit) {
+          return null;
+        }
+        longStringLiterals.add(getCurrentPath());
+        return null;
+      }
+    }
+
+    private void indentTextBlocks(
+        TreeRangeMap<Integer, String> replacements, List<Tree> textBlocks) {
+      for (Tree tree : textBlocks) {
+        int startPosition = lineMap.getStartPosition(lineMap.getLineNumber(getStartPosition(tree)));
+        int endPosition = getEndPosition(tree, unit);
+        String text = input.substring(startPosition, endPosition);
+        int leadingWhitespace = CharMatcher.whitespace().negate().indexIn(text);
+
+        // Find the source code of the text block with incidental whitespace removed.
+        // The first line of the text block is always """, and it does not affect incidental
+        // whitespace.
+        ImmutableList<String> initialLines = text.lines().collect(toImmutableList());
+        String stripped = initialLines.stream().skip(1).collect(joining(separator)).stripIndent();
+        ImmutableList<String> lines = stripped.lines().collect(toImmutableList());
+        boolean deindent =
+            getLast(initialLines).stripTrailing().length()
+                == getLast(lines).stripTrailing().length();
+
+        String prefix = deindent ? "" : " ".repeat(leadingWhitespace);
+
+        StringBuilder output = new StringBuilder(prefix).append(initialLines.get(0).stripLeading());
+        for (int i = 0; i < lines.size(); i++) {
+          String line = lines.get(i);
+          String trimmed = line.stripTrailing();
+          output.append(separator);
+          if (!trimmed.isEmpty()) {
