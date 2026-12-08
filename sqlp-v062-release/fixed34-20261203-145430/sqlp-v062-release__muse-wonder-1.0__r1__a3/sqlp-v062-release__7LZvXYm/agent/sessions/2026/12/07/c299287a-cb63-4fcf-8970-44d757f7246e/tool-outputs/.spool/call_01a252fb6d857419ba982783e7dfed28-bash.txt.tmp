@@ -1,0 +1,52 @@
+Err("sql parser error: Expected: ), found: BY at Line: 1, Column: 37")
+                        if is_aggregate && self.parse_keywords(&[Keyword::ORDER, Keyword::BY]) {
+                            aggregate_order_by =
+                                Some(self.parse_comma_separated(Parser::parse_function_arg)?);
+                            break;
+                        }
+                        parsed_args.push(self.parse_function_arg()?);
+                        if !self.consume_token(&Token::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect_token(&Token::RParen)?;
+                args = Some(parsed_args);
+            }
+        }
+        if is_aggregate {
+            if let Some(ref a) = args {
+                for arg in a.iter().chain(aggregate_order_by.iter().flat_map(|v| v.iter())) {
+                    if matches!(arg.mode, Some(ArgMode::Out) | Some(ArgMode::InOut)) || arg.default_expr.is_some() {
+                        return Err(ParserError::ParserError(
+                            "Invalid argument for ALTER AGGREGATE".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        let function = FunctionDesc { name, args };
+        // Operations shared by FUNCTION and AGGREGATE
+        let operation = if self.parse_keywords(&[Keyword::RENAME, Keyword::TO]) {
+            AlterFunctionOperation::RenameTo { new_name: self.parse_identifier()? }
+        } else if self.parse_keywords(&[Keyword::OWNER, Keyword::TO]) {
+            AlterFunctionOperation::OwnerTo(self.parse_owner()?)
+        } else if self.parse_keywords(&[Keyword::SET, Keyword::SCHEMA]) {
+            AlterFunctionOperation::SetSchema { schema_name: self.parse_object_name(false)? }
+        } else if is_aggregate {
+            return self.expected("RENAME TO, OWNER TO, or SET SCHEMA", self.peek_token());
+        } else if self.parse_keyword(Keyword::NO) {
+            self.expect_keyword_is(Keyword::DEPENDS)?;
+            self.expect_keyword_is(Keyword::ON)?;
+            self.expect_keyword_is(Keyword::EXTENSION)?;
+            AlterFunctionOperation::DependsOnExtension { no: true, extension_name: self.parse_object_name(false)? }
+        } else if self.parse_keyword(Keyword::DEPENDS) {
+            self.expect_keyword_is(Keyword::ON)?;
+            self.expect_keyword_is(Keyword::EXTENSION)?;
+            AlterFunctionOperation::DependsOnExtension { no: false, extension_name: self.parse_object_name(false)? }
+        } else {
+            // Function actions
+            let mut actions = Vec::new();
+            let mut restrict = false;
+            loop {
+                if self.parse_keyword(Keyword::RESTRICT) {

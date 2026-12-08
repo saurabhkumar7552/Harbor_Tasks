@@ -1,0 +1,133 @@
+Read text file `/workspace/repo/src/ast/mod.rs`.
+(1389 line(s) above)
+1390|                }
+1391|                Ok(())
+1392|            }
+1393|        }
+1394|    }
+1395|}
+1396|
+1397|/// An element of a [`Expr::CompoundFieldAccess`].
+1398|/// It can be an expression or a subscript.
+1399|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1400|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1401|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1402|pub enum AccessExpr {
+1403|    /// Accesses a field using dot notation, e.g. `foo.bar.baz`.
+1404|    Dot(Expr),
+1405|    /// Accesses a field or array element using bracket notation, e.g. `foo['bar']`.
+1406|    Subscript(Subscript),
+1407|}
+1408|
+1409|impl fmt::Display for AccessExpr {
+1410|    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+1411|        match self {
+1412|            AccessExpr::Dot(expr) => write!(f, ".{expr}"),
+1413|            AccessExpr::Subscript(subscript) => write!(f, "[{subscript}]"),
+1414|        }
+1415|    }
+1416|}
+1417|
+1418|/// A lambda function.
+1419|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1420|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1421|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1422|pub struct LambdaFunction {
+1423|    /// The parameters to the lambda function.
+1424|    pub params: OneOrManyWithParens<Ident>,
+1425|    /// The body of the lambda function.
+1426|    pub body: Box<Expr>,
+1427|    /// The syntax style used to write the lambda function.
+1428|    pub syntax: LambdaSyntax,
+1429|}
+1430|
+1431|impl fmt::Display for LambdaFunction {
+1432|    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+1433|        match self.syntax {
+1434|            LambdaSyntax::Arrow => write!(f, "{} -> {}", self.params, self.body),
+1435|            LambdaSyntax::LambdaKeyword => {
+1436|                // For lambda keyword syntax, display params without parentheses
+1437|                // e.g., `lambda x, y : expr` not `lambda (x, y) : expr`
+1438|                write!(f, "lambda ")?;
+1439|                match &self.params {
+1440|                    OneOrManyWithParens::One(p) => write!(f, "{p}")?,
+1441|                    OneOrManyWithParens::Many(ps) => write!(f, "{}", display_comma_separated(ps))?,
+1442|                };
+1443|                write!(f, " : {}", self.body)
+1444|            }
+1445|        }
+1446|    }
+1447|}
+1448|
+1449|/// The syntax style for a lambda function.
+1450|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Copy)]
+1451|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1452|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1453|pub enum LambdaSyntax {
+1454|    /// Arrow syntax: `param -> expr` or `(param1, param2) -> expr`
+1455|    ///
+1456|    /// <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-lambda-functions>
+1457|    ///
+1458|    /// Supported, but deprecated in DuckDB:
+1459|    /// <https://duckdb.org/docs/stable/sql/functions/lambda>
+1460|    Arrow,
+1461|    /// Lambda keyword syntax: `lambda param : expr` or `lambda param1, param2 : expr`
+1462|    ///
+1463|    /// Recommended in DuckDB:
+1464|    /// <https://duckdb.org/docs/stable/sql/functions/lambda>
+1465|    LambdaKeyword,
+1466|}
+1467|
+1468|/// Encapsulates the common pattern in SQL where either one unparenthesized item
+1469|/// such as an identifier or expression is permitted, or multiple of the same
+1470|/// item in a parenthesized list. For accessing items regardless of the form,
+1471|/// `OneOrManyWithParens` implements `Deref<Target = [T]>` and `IntoIterator`,
+1472|/// so you can call slice methods on it and iterate over items
+1473|/// # Examples
+1474|/// Accessing as a slice:
+1475|/// ```
+1476|/// # use sqlparser::ast::OneOrManyWithParens;
+1477|/// let one = OneOrManyWithParens::One("a");
+1478|///
+1479|/// assert_eq!(one[0], "a");
+1480|/// assert_eq!(one.len(), 1);
+1481|/// ```
+1482|/// Iterating:
+1483|/// ```
+1484|/// # use sqlparser::ast::OneOrManyWithParens;
+1485|/// let one = OneOrManyWithParens::One("a");
+1486|/// let many = OneOrManyWithParens::Many(vec!["a", "b"]);
+1487|///
+1488|/// assert_eq!(one.into_iter().chain(many).collect::<Vec<_>>(), vec!["a", "a", "b"] );
+1489|/// ```
+1490|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1491|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1492|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1493|pub enum OneOrManyWithParens<T> {
+1494|    /// A single `T`, unparenthesized.
+1495|    One(T),
+1496|    /// One or more `T`s, parenthesized.
+1497|    Many(Vec<T>),
+1498|}
+1499|
+1500|impl<T> Deref for OneOrManyWithParens<T> {
+1501|    type Target = [T];
+1502|
+1503|    fn deref(&self) -> &[T] {
+1504|        match self {
+1505|            OneOrManyWithParens::One(one) => core::slice::from_ref(one),
+1506|            OneOrManyWithParens::Many(many) => many,
+1507|        }
+1508|    }
+1509|}
+1510|
+1511|impl<T> AsRef<[T]> for OneOrManyWithParens<T> {
+1512|    fn as_ref(&self) -> &[T] {
+1513|        self
+1514|    }
+1515|}
+1516|
+1517|impl<'a, T> IntoIterator for &'a OneOrManyWithParens<T> {
+1518|    type Item = &'a T;
+1519|    type IntoIter = core::slice::Iter<'a, T>;
+(more lines below)

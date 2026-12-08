@@ -1,0 +1,122 @@
+Read text file `/workspace/repo/src/ast/dml.rs`.
+1|// Licensed to the Apache Software Foundation (ASF) under one
+2|// or more contributor license agreements.  See the NOTICE file
+3|// distributed with this work for additional information
+4|// regarding copyright ownership.  The ASF licenses this file
+5|// to you under the Apache License, Version 2.0 (the
+6|// "License"); you may not use this file except in compliance
+7|// with the License.  You may obtain a copy of the License at
+8|//
+9|//   http://www.apache.org/licenses/LICENSE-2.0
+10|//
+11|// Unless required by applicable law or agreed to in writing,
+12|// software distributed under the License is distributed on an
+13|// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+14|// KIND, either express or implied.  See the License for the
+15|// specific language governing permissions and limitations
+16|// under the License.
+17|
+18|#[cfg(not(feature = "std"))]
+19|use alloc::{boxed::Box, format, string::ToString, vec::Vec};
+20|
+21|use core::fmt::{self, Display};
+22|#[cfg(feature = "serde")]
+23|use serde::{Deserialize, Serialize};
+24|#[cfg(feature = "visitor")]
+25|use sqlparser_derive::{Visit, VisitMut};
+26|
+27|use crate::{
+28|    ast::display_separated,
+29|    display_utils::{indented_list, Indent, SpaceOrNewline},
+30|};
+31|
+32|use super::{
+33|    display_comma_separated, helpers::attached_token::AttachedToken, query::InputFormatClause,
+34|    Assignment, Expr, FromTable, Ident, InsertAliases, MysqlInsertPriority, ObjectName, OnInsert,
+35|    OptimizerHint, OrderByExpr, Query, SelectInto, SelectItem, Setting, SqliteOnConflict,
+36|    TableFactor, TableObject, TableWithJoins, UpdateTableFromKind, Values,
+37|};
+38|
+39|/// INSERT statement.
+40|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+41|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+42|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+43|pub struct Insert {
+44|    /// Token for the `INSERT` keyword (or its substitutes)
+45|    pub insert_token: AttachedToken,
+46|    /// A query optimizer hint
+47|    ///
+48|    /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html)
+49|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/Comments.html#GUID-D316D545-89E2-4D54-977F-FC97815CD62E)
+50|    pub optimizer_hint: Option<OptimizerHint>,
+51|    /// Only for Sqlite
+52|    pub or: Option<SqliteOnConflict>,
+53|    /// Only for mysql
+54|    pub ignore: bool,
+55|    /// INTO - optional keyword
+56|    pub into: bool,
+57|    /// TABLE
+58|    pub table: TableObject,
+59|    /// table_name as foo (for PostgreSQL)
+60|    pub table_alias: Option<Ident>,
+61|    /// COLUMNS
+62|    pub columns: Vec<Ident>,
+63|    /// Overwrite (Hive)
+64|    pub overwrite: bool,
+65|    /// A SQL query that specifies what to insert
+66|    pub source: Option<Box<Query>>,
+67|    /// MySQL `INSERT INTO ... SET`
+68|    /// See: <https://dev.mysql.com/doc/refman/8.4/en/insert.html>
+69|    pub assignments: Vec<Assignment>,
+70|    /// partitioned insert (Hive)
+71|    pub partitioned: Option<Vec<Expr>>,
+72|    /// Columns defined after PARTITION
+73|    pub after_columns: Vec<Ident>,
+74|    /// whether the insert has the table keyword (Hive)
+75|    pub has_table_keyword: bool,
+76|    /// ON INSERT
+77|    pub on: Option<OnInsert>,
+78|    /// RETURNING
+79|    pub returning: Option<Vec<SelectItem>>,
+80|    /// Only for mysql
+81|    pub replace_into: bool,
+82|    /// Only for mysql
+83|    pub priority: Option<MysqlInsertPriority>,
+84|    /// Only for mysql
+85|    pub insert_alias: Option<InsertAliases>,
+86|    /// Settings used for ClickHouse.
+87|    ///
+88|    /// ClickHouse syntax: `INSERT INTO tbl SETTINGS format_template_resultset = '/some/path/resultset.format'`
+89|    ///
+90|    /// [ClickHouse `INSERT INTO`](https://clickhouse.com/docs/en/sql-reference/statements/insert-into)
+91|    pub settings: Option<Vec<Setting>>,
+92|    /// Format for `INSERT` statement when not using standard SQL format. Can be e.g. `CSV`,
+93|    /// `JSON`, `JSONAsString`, `LineAsString` and more.
+94|    ///
+95|    /// ClickHouse syntax: `INSERT INTO tbl FORMAT JSONEachRow {"foo": 1, "bar": 2}, {"foo": 3}`
+96|    ///
+97|    /// [ClickHouse formats JSON insert](https://clickhouse.com/docs/en/interfaces/formats#json-inserting-data)
+98|    pub format_clause: Option<InputFormatClause>,
+99|}
+100|
+101|impl Display for Insert {
+102|    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+103|        let table_name = if let Some(alias) = &self.table_alias {
+104|            format!("{0} AS {alias}", self.table)
+105|        } else {
+106|            self.table.to_string()
+107|        };
+108|
+109|        if let Some(on_conflict) = self.or {
+110|            f.write_str("INSERT")?;
+111|            if let Some(hint) = self.optimizer_hint.as_ref() {
+112|                write!(f, " {hint}")?;
+113|            }
+114|            write!(f, " {on_conflict} INTO {table_name} ")?;
+115|        } else {
+116|            write!(
+117|                f,
+118|                "{start}",
+119|                start = if self.replace_into {
+120|                    "REPLACE"
+(more lines below)

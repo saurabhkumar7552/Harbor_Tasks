@@ -1,0 +1,68 @@
+edited
+changed lines: lines 8702-8705
+--- original
++++ updated
+@@
+-        // SQLite supports `WITHOUT ROWID` at the end of `CREATE TABLE`
+-        let without_rowid = self.parse_keywords(&[Keyword::WITHOUT, Keyword::ROWID]);
+-
+-        let hive_distribution = self.parse_hive_distribution()?;
++        // SQLite supports `WITHOUT ROWID` at the end of `CREATE TABLE`
++        let without_rowid = self.parse_keywords(&[Keyword::WITHOUT, Keyword::ROWID]);
++
++        // Redshift `BACKUP`, `DISTSTYLE`, `DISTKEY`, `SORTKEY` options.
++        // See <https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_TABLE_NEW.html>
++        let (backup, diststyle, distkey, sortkey) = if dialect_of!(
++            self is RedshiftSqlDialect | GenericDialect
++        ) {
++            let backup = if self.parse_keyword(Keyword::BACKUP) {
++                if self.parse_keyword(Keyword::YES) {
++                    Some(true)
++                } else if self.parse_keyword(Keyword::NO) {
++                    Some(false)
++                } else {
++                    return self.expected("YES or NO after BACKUP", self.peek_token());
++                }
++            } else {
++                None
++            };
++            let diststyle = if self.parse_keyword(Keyword::DISTSTYLE) {
++                if self.parse_keyword(Keyword::AUTO) {
++                    Some(DistStyle::Auto)
++                } else if self.parse_keyword(Keyword::EVEN) {
++                    Some(DistStyle::Even)
++                } else if self.parse_keyword(Keyword::KEY) {
++                    Some(DistStyle::Key)
++                } else if self.parse_keyword(Keyword::ALL) {
++                    Some(DistStyle::All)
++                } else {
++                    return self.expected(
++                        "AUTO, EVEN, KEY or ALL after DISTSTYLE",
++                        self.peek_token(),
++                    );
++                }
++            } else {
++                None
++            };
++            let distkey = if self.parse_keyword(Keyword::DISTKEY) {
++                self.expect_token(&Token::LParen)?;
++                let expr = self.parse_expr()?;
++                self.expect_token(&Token::RParen)?;
++                Some(expr)
++            } else {
++                None
++            };
++            let sortkey = if self.parse_keyword(Keyword::SORTKEY) {
++                self.expect_token(&Token::LParen)?;
++                let columns = self.parse_comma_separated(Parser::parse_expr)?;
++                self.expect_token(&Token::RParen)?;
++                Some(columns)
++            } else {
++                None
++            };
++            (backup, diststyle, distkey, sortkey)
++        } else {
++            (None, None, None, None)
++        };
++
++        let hive_distribution = self.parse_hive_distribution()?;

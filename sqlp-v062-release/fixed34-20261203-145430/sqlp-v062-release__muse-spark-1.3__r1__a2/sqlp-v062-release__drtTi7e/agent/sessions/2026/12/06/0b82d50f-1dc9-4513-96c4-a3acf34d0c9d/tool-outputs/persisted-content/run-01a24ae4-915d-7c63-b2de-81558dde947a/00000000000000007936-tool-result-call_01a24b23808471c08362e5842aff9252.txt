@@ -1,0 +1,58 @@
+edited
+changed lines: lines 15888-15890
+--- original
++++ updated
+@@
+-    /// A table name or a parenthesized subquery, followed by optional `[AS] alias`
+-    #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
+-    pub fn parse_table_factor(&mut self) -> Result<TableFactor, ParserError> {
++    /// Parse a Snowflake stage reference used as a table factor, e.g.
++    /// `@mystage1`, `@mystage1 (file_format => ...)`, or
++    /// `@stage/day=18/23.parquet`.
++    ///
++    /// See <https://docs.snowflake.com/en/sql-reference/sql/select>
++    fn parse_stage_table_name(&mut self) -> Result<ObjectName, ParserError> {
++        self.expect_token(&Token::AtSign)?;
++        let mut name = String::from("@");
++        loop {
++            let accumulable = matches!(
++                self.peek_token_no_skip().token,
++                Token::Word(_)
++                    | Token::Number(_, _)
++                    | Token::Period
++                    | Token::Div
++                    | Token::Colon
++                    | Token::Eq
++                    | Token::Tilde
++                    | Token::Mod
++                    | Token::Plus
++                    | Token::Minus
++                    | Token::AtSign
++            );
++            if !accumulable {
++                break;
++            }
++            match self
++                .next_token_no_skip()
++                .map(|t| t.token.clone())
++            {
++                Some(Token::Word(w)) => name.push_str(&w.value),
++                Some(Token::Number(n, _)) => name.push_str(&n),
++                Some(Token::Period) => name.push('.'),
++                Some(Token::Div) => name.push('/'),
++                Some(Token::Colon) => name.push(':'),
++                Some(Token::Eq) => name.push('='),
++                Some(Token::Tilde) => name.push('~'),
++                Some(Token::Mod) => name.push('%'),
++                Some(Token::Plus) => name.push('+'),
++                Some(Token::Minus) => name.push('-'),
++                Some(Token::AtSign) => name.push('@'),
++                _ => break,
++            }
++        }
++        Ok(ObjectName::from(vec![Ident::new(name)]))
++    }
++
++    /// A table name or a parenthesized subquery, followed by optional `[AS] alias`
++    #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
++    pub fn parse_table_factor(&mut self) -> Result<TableFactor, ParserError> {

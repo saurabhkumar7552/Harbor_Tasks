@@ -1,0 +1,64 @@
+    pub index_options: Vec<IndexOption>,
+    /// Optional characteristics like `DEFERRABLE`.
+    pub characteristics: Option<ConstraintCharacteristics>,
+    /// Optional Postgres nulls handling: `[ NULLS [ NOT ] DISTINCT ]`
+    pub nulls_distinct: NullsDistinctOption,
+}
+
+impl fmt::Display for UniqueConstraint {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        use crate::ast::ddl::{display_constraint_name, display_option, display_option_spaced};
+        write!(
+            f,
+            "{}UNIQUE{}{:>}{}{} ({})",
+            display_constraint_name(&self.name),
+            self.nulls_distinct,
+            self.index_type_display,
+            display_option_spaced(&self.index_name),
+            display_option(" USING ", "", &self.index_type),
+            display_comma_separated(&self.columns),
+        )?;
+
+        if !self.index_options.is_empty() {
+            write!(f, " {}", display_separated(&self.index_options, " "))?;
+        }
+
+        write!(f, "{}", display_option_spaced(&self.characteristics))?;
+        Ok(())
+    }
+}
+
+impl crate::ast::Spanned for UniqueConstraint {
+    fn span(&self) -> Span {
+        fn union_spans<I: Iterator<Item = Span>>(iter: I) -> Span {
+            Span::union_iter(iter)
+        }
+
+        union_spans(
+            self.name
+                .iter()
+                .map(|i| i.span)
+                .chain(self.index_name.iter().map(|i| i.span))
+                .chain(self.columns.iter().map(|i| i.span()))
+                .chain(self.characteristics.iter().map(|i| i.span())),
+        )
+    }
+}
+
+/// PostgreSQL constraint that promotes an existing unique index to a table constraint.
+///
+/// `[ CONSTRAINT constraint_name ] { UNIQUE | PRIMARY KEY } USING INDEX index_name
+///   [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ]`
+///
+/// See <https://www.postgresql.org/docs/current/sql-altertable.html>
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+pub struct ConstraintUsingIndex {
+    /// Optional constraint name.
+    pub name: Option<Ident>,
+    /// The name of the existing unique index to promote.
+    pub index_name: Ident,
+    /// Optional characteristics like `DEFERRABLE`.
+    pub characteristics: Option<ConstraintCharacteristics>,
+}

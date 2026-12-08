@@ -1,0 +1,50 @@
+/// Read the `dialect/mod.rs` file that contains the Dialect trait.
+fn read_dialect_mod_file() -> Result<String, String> {
+    let manifest_dir =
+        std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR not set")?;
+    let path = std::path::Path::new(&manifest_dir).join("src/dialect/mod.rs");
+    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))
+}
+
+/// Extract all methods from the `Dialect` trait (excluding `dialect` for TypeId)
+fn extract_dialect_methods(file: &File) -> Result<Vec<DialectMethod>, Error> {
+    let dialect_trait = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Trait(t) if t.ident == "Dialect" => Some(t),
+            _ => None,
+        })
+        .ok_or_else(|| Error::new(proc_macro2::Span::call_site(), "Dialect trait not found"))?;
+
+    let mut methods: Vec<_> = dialect_trait
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TraitItem::Fn(m) if m.sig.ident != "dialect" => Some(DialectMethod {
+                name: m.sig.ident.clone(),
+                signature: m.sig.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    methods.sort_by_key(|m| m.name.to_string());
+    Ok(methods)
+}
+
+/// Check if a method signature is `fn name(&self) -> bool`
+fn is_bool_method(sig: &Signature) -> bool {
+    sig.inputs.len() == 1
+        && matches!(
+            sig.inputs.first(),
+            Some(FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_none()
+        )
+        && matches!(
+            &sig.output,
+            ReturnType::Type(_, ty) if matches!(ty.as_ref(), Type::Path(p) if p.path.is_ident("bool"))
+        )
+}
+262:    let manifest_dir =
+263:        std::env::var("CARGO_MANIFEST_DIR").map_err(|_| "CARGO_MANIFEST_DIR not set")?;
+264:    let path = std::path::Path::new(&manifest_dir).join("src/dialect/mod.rs");
+265:    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {e}", path.display()))

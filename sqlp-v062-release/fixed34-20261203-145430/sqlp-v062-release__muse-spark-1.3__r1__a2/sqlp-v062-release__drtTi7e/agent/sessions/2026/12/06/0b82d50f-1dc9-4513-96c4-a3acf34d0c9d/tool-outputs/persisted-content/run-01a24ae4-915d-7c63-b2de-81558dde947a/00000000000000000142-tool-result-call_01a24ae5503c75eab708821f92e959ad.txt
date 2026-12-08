@@ -1,0 +1,553 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+(2086 line(s) above)
+2087|    ///
+2088|    /// ```sql
+2089|    /// SET SESSION AUTHORIZATION { user_name | DEFAULT }
+2090|    /// ```
+2091|    ///
+2092|    /// See <https://www.postgresql.org/docs/current/sql-set-session-authorization.html>
+2093|    /// See <https://docs.aws.amazon.com/redshift/latest/dg/r_SET_SESSION_AUTHORIZATION.html>
+2094|    SetSessionAuthorization(SetSessionAuthorizationParam),
+2095|    /// MS-SQL session
+2096|    ///
+2097|    /// See <https://learn.microsoft.com/en-us/sql/t-sql/statements/set-statements-transact-sql>
+2098|    SetSessionParam(SetSessionParamKind),
+2099|    /// ```sql
+2100|    /// SET [ SESSION | LOCAL ] ROLE role_name
+2101|    /// ```
+2102|    ///
+2103|    /// Sets session state. Examples: [ANSI][1], [Postgresql][2], [MySQL][3], and [Oracle][4]
+2104|    ///
+2105|    /// [1]: https://jakewheat.github.io/sql-overview/sql-2016-foundation-grammar.html#set-role-statement
+2106|    /// [2]: https://www.postgresql.org/docs/14/sql-set-role.html
+2107|    /// [3]: https://dev.mysql.com/doc/refman/8.0/en/set-role.html
+2108|    /// [4]: https://docs.oracle.com/cd/B19306_01/server.102/b14200/statements_10004.htm
+2109|    SetRole {
+2110|        /// Non-ANSI optional identifier to inform if the role is defined inside the current session (`SESSION`) or transaction (`LOCAL`).
+2111|        context_modifier: Option<ContextModifier>,
+2112|        /// Role name. If NONE is specified, then the current role name is removed.
+2113|        role_name: Option<Ident>,
+2114|    },
+2115|    /// ```sql
+2116|    /// SET TIME ZONE <value>
+2117|    /// ```
+2118|    ///
+2119|    /// Note: this is a PostgreSQL-specific statements
+2120|    /// `SET TIME ZONE <value>` is an alias for `SET timezone TO <value>` in PostgreSQL
+2121|    /// However, we allow it for all dialects.
+2122|    /// `SET TIME ZONE` statement. `local` indicates the `LOCAL` keyword.
+2123|    /// `SET TIME ZONE <value>` statement.
+2124|    SetTimeZone {
+2125|        /// Whether the `LOCAL` keyword was specified.
+2126|        local: bool,
+2127|        /// Time zone expression value.
+2128|        value: Expr,
+2129|    },
+2130|    /// ```sql
+2131|    /// SET NAMES 'charset_name' [COLLATE 'collation_name']
+2132|    /// ```
+2133|    SetNames {
+2134|        /// Character set name to set.
+2135|        charset_name: Ident,
+2136|        /// Optional collation name.
+2137|        collation_name: Option<String>,
+2138|    },
+2139|    /// ```sql
+2140|    /// SET NAMES DEFAULT
+2141|    /// ```
+2142|    ///
+2143|    /// Note: this is a MySQL-specific statement.
+2144|    SetNamesDefault {},
+2145|    /// ```sql
+2146|    /// SET TRANSACTION ...
+2147|    /// ```
+2148|    SetTransaction {
+2149|        /// Transaction modes (e.g., ISOLATION LEVEL, READ ONLY).
+2150|        modes: Vec<TransactionMode>,
+2151|        /// Optional snapshot value for transaction snapshot control.
+2152|        snapshot: Option<ValueWithSpan>,
+2153|        /// `true` when the `SESSION` keyword was used.
+2154|        session: bool,
+2155|    },
+2156|}
+2157|
+2158|pub enum Statement {
+2159|    /// ```sql
+2160|    /// ANALYZE
+2161|    /// ```
+2162|    /// Analyze (Hive)
+2163|    Analyze(Analyze),
+2164|    /// `SET` statements (session, transaction, timezone, etc.).
+2165|    Set(Set),
+2166|    /// ```sql
+2167|    /// TRUNCATE
+2168|    /// ```
+2169|    /// Truncate (Hive)
+2170|    Truncate(Truncate),
+2171|    /// ```sql
+2172|    /// MSCK
+2173|    /// ```
+2174|    /// Msck (Hive)
+2175|    Msck(Msck),
+2176|    /// ```sql
+2177|    /// SELECT
+2178|    /// ```
+2179|    Query(Box<Query>),
+2180|    /// ```sql
+2181|    /// INSERT
+2182|    /// ```
+2183|    Insert(Insert),
+2184|    /// ```sql
+2185|    /// INSTALL
+2186|    /// ```
+2187|    Install {
+2188|        /// Only for DuckDB
+2189|        extension_name: Ident,
+2190|    },
+2191|    /// ```sql
+2192|    /// LOAD
+2193|    /// ```
+2194|    Load {
+2195|        /// Only for DuckDB
+2196|        extension_name: Ident,
+2197|    },
+2198|    // TODO: Support ROW FORMAT
+2199|    /// LOAD DATA from a directory or query source.
+2200|    Directory {
+2201|        /// Whether to overwrite existing files.
+2202|        overwrite: bool,
+2203|        /// Whether the directory is local to the server.
+2204|        local: bool,
+2205|        /// Path to the directory or files.
+2206|        path: String,
+2207|        /// Optional file format for the data.
+2208|        file_format: Option<FileFormat>,
+2209|        /// Source query providing data to load.
+2210|        source: Box<Query>,
+2211|    },
+2212|    /// A `CASE` statement.
+2213|    Case(CaseStatement),
+2214|    /// An `IF` statement.
+2215|    If(IfStatement),
+2216|    /// A `WHILE` statement.
+2217|    While(WhileStatement),
+2218|    /// A `RAISE` statement.
+2219|    Raise(RaiseStatement),
+2220|    /// ```sql
+2221|    /// CALL <function>
+2222|    /// ```
+2223|    Call(Function),
+2224|    /// ```sql
+2225|    /// COPY [TO | FROM] ...
+2226|    /// ```
+2227|    Copy {
+2228|        /// The source of 'COPY TO', or the target of 'COPY FROM'
+2229|        source: CopySource,
+2230|        /// If true, is a 'COPY TO' statement. If false is a 'COPY FROM'
+2231|        to: bool,
+2232|        /// The target of 'COPY TO', or the source of 'COPY FROM'
+2233|        target: CopyTarget,
+2234|        /// WITH options (from PostgreSQL version 9.0)
+2235|        options: Vec<CopyOption>,
+2236|        /// WITH options (before PostgreSQL version 9.0)
+2237|        legacy_options: Vec<CopyLegacyOption>,
+2238|        /// VALUES a vector of values to be copied
+2239|        values: Vec<Option<String>>,
+2240|    },
+2241|    /// ```sql
+2242|    /// COPY INTO <table> | <location>
+2243|    /// ```
+2244|    /// See:
+2245|    /// <https://docs.snowflake.com/en/sql-reference/sql/copy-into-table>
+2246|    /// <https://docs.snowflake.com/en/sql-reference/sql/copy-into-location>
+2247|    ///
+2248|    /// Copy Into syntax available for Snowflake is different than the one implemented in
+2249|    /// Postgres. Although they share common prefix, it is reasonable to implement them
+2250|    /// in different enums. This can be refactored later once custom dialects
+2251|    /// are allowed to have custom Statements.
+2252|    CopyIntoSnowflake {
+2253|        /// Kind of COPY INTO operation (table or location).
+2254|        kind: CopyIntoSnowflakeKind,
+2255|        /// Target object for the COPY INTO operation.
+2256|        into: ObjectName,
+2257|        /// Optional list of target columns.
+2258|        into_columns: Option<Vec<Ident>>,
+2259|        /// Optional source object name (staged data).
+2260|        from_obj: Option<ObjectName>,
+2261|        /// Optional alias for the source object.
+2262|        from_obj_alias: Option<Ident>,
+2263|        /// Stage-specific parameters (e.g., credentials, path).
+2264|        stage_params: StageParamsObject,
+2265|        /// Optional list of transformations applied when loading.
+2266|        from_transformations: Option<Vec<StageLoadSelectItemKind>>,
+2267|        /// Optional source query instead of a staged object.
+2268|        from_query: Option<Box<Query>>,
+2269|        /// Optional list of specific file names to load.
+2270|        files: Option<Vec<String>>,
+2271|        /// Optional filename matching pattern.
+2272|        pattern: Option<String>,
+2273|        /// File format options.
+2274|        file_format: KeyValueOptions,
+2275|        /// Additional copy options.
+2276|        copy_options: KeyValueOptions,
+2277|        /// Optional validation mode string.
+2278|        validation_mode: Option<String>,
+2279|        /// Optional partition expression for loading.
+2280|        partition: Option<Box<Expr>>,
+2281|    },
+2282|    /// ```sql
+2283|    /// OPEN cursor_name
+2284|    /// ```
+2285|    /// Opens a cursor.
+2286|    Open(OpenStatement),
+2287|    /// ```sql
+2288|    /// CLOSE
+2289|    /// ```
+2290|    /// Closes the portal underlying an open cursor.
+2291|    Close {
+2292|        /// Cursor name
+2293|        cursor: CloseCursor,
+2294|    },
+2295|    /// ```sql
+2296|    /// UPDATE
+2297|    /// ```
+2298|    Update(Update),
+2299|    /// ```sql
+2300|    /// DELETE
+2301|    /// ```
+2302|    Delete(Delete),
+2303|    /// ```sql
+2304|    /// CREATE VIEW
+2305|    /// ```
+2306|    CreateView(CreateView),
+2307|    /// ```sql
+2308|    /// CREATE TABLE
+2309|    /// ```
+2310|    CreateTable(CreateTable),
+2311|    /// ```sql
+2312|    /// CREATE VIRTUAL TABLE .. USING <module_name> (<module_args>)`
+2313|    /// ```
+2314|    /// Sqlite specific statement
+2315|    CreateVirtualTable {
+2316|        #[cfg_attr(feature = "visitor", visit(with = "visit_relation"))]
+2317|        /// Name of the virtual table module instance.
+2318|        name: ObjectName,
+2319|        /// `true` when `IF NOT EXISTS` was specified.
+2320|        if_not_exists: bool,
+2321|        /// Module name used by the virtual table.
+2322|        module_name: Ident,
+2323|        /// Arguments passed to the module.
+2324|        module_args: Vec<Ident>,
+2325|    },
+2326|    /// ```sql
+2327|    /// `CREATE INDEX`
+2328|    /// ```
+2329|    CreateIndex(CreateIndex),
+2330|    /// ```sql
+2331|    /// CREATE ROLE
+2332|    /// ```
+2333|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createrole.html)
+2334|    CreateRole(CreateRole),
+2335|    /// ```sql
+2336|    /// CREATE SECRET
+2337|    /// ```
+2338|    /// See [DuckDB](https://duckdb.org/docs/sql/statements/create_secret.html)
+2339|    CreateSecret {
+2340|        /// `true` when `OR REPLACE` was specified.
+2341|        or_replace: bool,
+2342|        /// Optional `TEMPORARY` flag.
+2343|        temporary: Option<bool>,
+2344|        /// `true` when `IF NOT EXISTS` was present.
+2345|        if_not_exists: bool,
+2346|        /// Optional secret name.
+2347|        name: Option<Ident>,
+2348|        /// Optional storage specifier identifier.
+2349|        storage_specifier: Option<Ident>,
+2350|        /// The secret type identifier.
+2351|        secret_type: Ident,
+2352|        /// Additional secret options.
+2353|        options: Vec<SecretOption>,
+2354|    },
+2355|    /// A `CREATE SERVER` statement.
+2356|    CreateServer(CreateServerStatement),
+2357|    /// ```sql
+2358|    /// CREATE POLICY
+2359|    /// ```
+2360|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createpolicy.html)
+2361|    CreatePolicy(CreatePolicy),
+2362|    /// ```sql
+2363|    /// CREATE CONNECTOR
+2364|    /// ```
+2365|    /// See [Hive](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=27362034#LanguageManualDDL-CreateDataConnectorCreateConnector)
+2366|    CreateConnector(CreateConnector),
+2367|    /// ```sql
+2368|    /// CREATE OPERATOR
+2369|    /// ```
+2370|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createoperator.html)
+2371|    CreateOperator(CreateOperator),
+2372|    /// ```sql
+2373|    /// CREATE OPERATOR FAMILY
+2374|    /// ```
+2375|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createopfamily.html)
+2376|    CreateOperatorFamily(CreateOperatorFamily),
+2377|    /// ```sql
+2378|    /// CREATE OPERATOR CLASS
+2379|    /// ```
+2380|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-createopclass.html)
+2381|    CreateOperatorClass(CreateOperatorClass),
+2382|    /// ```sql
+2383|    /// ALTER TABLE
+2384|    /// ```
+2385|    AlterTable(AlterTable),
+2386|    /// ```sql
+2387|    /// ALTER SCHEMA
+2388|    /// ```
+2389|    /// See [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/data-definition-language#alter_schema_collate_statement)
+2390|    AlterSchema(AlterSchema),
+2391|    /// ```sql
+2392|    /// ALTER INDEX
+2393|    /// ```
+2394|    AlterIndex {
+2395|        /// Name of the index to alter.
+2396|        name: ObjectName,
+2397|        /// The operation to perform on the index.
+2398|        operation: AlterIndexOperation,
+2399|    },
+2400|    /// ```sql
+2401|    /// ALTER VIEW
+2402|    /// ```
+2403|    AlterView {
+2404|        /// View name being altered.
+2405|        #[cfg_attr(feature = "visitor", visit(with = "visit_relation"))]
+2406|        name: ObjectName,
+2407|        /// Optional new column list for the view.
+2408|        columns: Vec<Ident>,
+2409|        /// Replacement query for the view definition.
+2410|        query: Box<Query>,
+2411|        /// Additional WITH options for the view.
+2412|        with_options: Vec<SqlOption>,
+2413|    },
+2414|    /// ```sql
+2415|    /// ALTER FUNCTION
+2416|    /// ALTER AGGREGATE
+2417|    /// ```
+2418|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alterfunction.html)
+2419|    /// and [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteraggregate.html)
+2420|    AlterFunction(AlterFunction),
+2421|    /// ```sql
+2422|    /// ALTER TYPE
+2423|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-altertype.html)
+2424|    /// ```
+2425|    AlterType(AlterType),
+2426|    /// ```sql
+2427|    /// ALTER COLLATION
+2428|    /// ```
+2429|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-altercollation.html)
+2430|    AlterCollation(AlterCollation),
+2431|    /// ```sql
+2432|    /// ALTER OPERATOR
+2433|    /// ```
+2434|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteroperator.html)
+2435|    AlterOperator(AlterOperator),
+2436|    /// ```sql
+2437|    /// ALTER OPERATOR FAMILY
+2438|    /// ```
+2439|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteropfamily.html)
+2440|    AlterOperatorFamily(AlterOperatorFamily),
+2441|    /// ```sql
+2442|    /// ALTER OPERATOR CLASS
+2443|    /// ```
+2444|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteropclass.html)
+2445|    AlterOperatorClass(AlterOperatorClass),
+2446|    /// ```sql
+2447|    /// ALTER ROLE
+2448|    /// ```
+2449|    AlterRole {
+2450|        /// Role name being altered.
+2451|        name: Ident,
+2452|        /// Operation to perform on the role.
+2453|        operation: AlterRoleOperation,
+2454|    },
+2455|    /// ```sql
+2456|    /// ALTER POLICY <NAME> ON <TABLE NAME> [<OPERATION>]
+2457|    /// ```
+2458|    /// (Postgresql-specific)
+2459|    AlterPolicy(AlterPolicy),
+2460|    /// ```sql
+2461|    /// ALTER CONNECTOR connector_name SET DCPROPERTIES(property_name=property_value, ...);
+2462|    /// or
+2463|    /// ALTER CONNECTOR connector_name SET URL new_url;
+2464|    /// or
+2465|    /// ALTER CONNECTOR connector_name SET OWNER [USER|ROLE] user_or_role;
+2466|    /// ```
+2467|    /// (Hive-specific)
+2468|    AlterConnector {
+2469|        /// Name of the connector to alter.
+2470|        name: Ident,
+2471|        /// Optional connector properties to set.
+2472|        properties: Option<Vec<SqlOption>>,
+2473|        /// Optional new URL for the connector.
+2474|        url: Option<String>,
+2475|        /// Optional new owner specification.
+2476|        owner: Option<ddl::AlterConnectorOwner>,
+2477|    },
+2478|    /// ```sql
+2479|    /// ALTER SESSION SET sessionParam
+2480|    /// ALTER SESSION UNSET <param_name> [ , <param_name> , ... ]
+2481|    /// ```
+2482|    /// See <https://docs.snowflake.com/en/sql-reference/sql/alter-session>
+2483|    AlterSession {
+2484|        /// true is to set for the session parameters, false is to unset
+2485|        set: bool,
+2486|        /// The session parameters to set or unset
+2487|        session_params: KeyValueOptions,
+2488|    },
+2489|    /// ```sql
+2490|    /// ATTACH DATABASE 'path/to/file' AS alias
+2491|    /// ```
+2492|    /// (SQLite-specific)
+2493|    AttachDatabase {
+2494|        /// The name to bind to the newly attached database
+2495|        schema_name: Ident,
+2496|        /// An expression that indicates the path to the database file
+2497|        database_file_name: Expr,
+2498|        /// true if the syntax is 'ATTACH DATABASE', false if it's just 'ATTACH'
+2499|        database: bool,
+2500|    },
+2501|    /// (DuckDB-specific)
+2502|    /// ```sql
+2503|    /// ATTACH 'sqlite_file.db' AS sqlite_db (READ_ONLY, TYPE SQLITE);
+2504|    /// ```
+2505|    /// See <https://duckdb.org/docs/sql/statements/attach.html>
+2506|    AttachDuckDBDatabase {
+2507|        /// `true` when `IF NOT EXISTS` was present.
+2508|        if_not_exists: bool,
+2509|        /// `true` if the syntax used `ATTACH DATABASE` rather than `ATTACH`.
+2510|        database: bool,
+2511|        /// The path identifier to the database file being attached.
+2512|        database_path: Ident,
+2513|        /// Optional alias assigned to the attached database.
+2514|        database_alias: Option<Ident>,
+2515|        /// Dialect-specific attach options (e.g., `READ_ONLY`).
+2516|        attach_options: Vec<AttachDuckDBDatabaseOption>,
+2517|    },
+2518|    /// (DuckDB-specific)
+2519|    /// ```sql
+2520|    /// DETACH db_alias;
+2521|    /// ```
+2522|    /// See <https://duckdb.org/docs/sql/statements/attach.html>
+2523|    DetachDuckDBDatabase {
+2524|        /// `true` when `IF EXISTS` was present.
+2525|        if_exists: bool,
+2526|        /// `true` if the syntax used `DETACH DATABASE` rather than `DETACH`.
+2527|        database: bool,
+2528|        /// Alias of the database to detach.
+2529|        database_alias: Ident,
+2530|    },
+2531|    /// ```sql
+2532|    /// DROP [TABLE, VIEW, ...]
+2533|    /// ```
+2534|    Drop {
+2535|        /// The type of the object to drop: TABLE, VIEW, etc.
+2536|        object_type: ObjectType,
+2537|        /// An optional `IF EXISTS` clause. (Non-standard.)
+2538|        if_exists: bool,
+2539|        /// One or more objects to drop. (ANSI SQL requires exactly one.)
+2540|        names: Vec<ObjectName>,
+2541|        /// Whether `CASCADE` was specified. This will be `false` when
+2542|        /// `RESTRICT` or no drop behavior at all was specified.
+2543|        cascade: bool,
+2544|        /// Whether `RESTRICT` was specified. This will be `false` when
+2545|        /// `CASCADE` or no drop behavior at all was specified.
+2546|        restrict: bool,
+2547|        /// Hive allows you specify whether the table's stored data will be
+2548|        /// deleted along with the dropped table
+2549|        purge: bool,
+2550|        /// MySQL-specific "TEMPORARY" keyword
+2551|        temporary: bool,
+2552|        /// MySQL-specific drop index syntax, which requires table specification
+2553|        /// See <https://dev.mysql.com/doc/refman/8.4/en/drop-index.html>
+2554|        table: Option<ObjectName>,
+2555|    },
+2556|    /// ```sql
+2557|    /// DROP FUNCTION
+2558|    /// ```
+2559|    DropFunction(DropFunction),
+2560|    /// ```sql
+2561|    /// DROP DOMAIN
+2562|    /// ```
+2563|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-dropdomain.html)
+2564|    ///
+2565|    /// DROP DOMAIN [ IF EXISTS ] name [, ...] [ CASCADE | RESTRICT ]
+2566|    ///
+2567|    DropDomain(DropDomain),
+2568|    /// ```sql
+2569|    /// DROP PROCEDURE
+2570|    /// ```
+2571|    DropProcedure {
+2572|        /// `true` when `IF EXISTS` was present.
+2573|        if_exists: bool,
+2574|        /// One or more functions/procedures to drop.
+2575|        proc_desc: Vec<FunctionDesc>,
+2576|        /// Optional drop behavior (`CASCADE` or `RESTRICT`).
+2577|        drop_behavior: Option<DropBehavior>,
+2578|    },
+2579|    /// ```sql
+2580|    /// DROP SECRET
+2581|    /// ```
+2582|    DropSecret {
+2583|        /// `true` when `IF EXISTS` was present.
+2584|        if_exists: bool,
+2585|        /// Optional `TEMPORARY` marker.
+2586|        temporary: Option<bool>,
+2587|        /// Name of the secret to drop.
+2588|        name: Ident,
+2589|        /// Optional storage specifier identifier.
+2590|        storage_specifier: Option<Ident>,
+2591|    },
+2592|    ///```sql
+2593|    /// DROP POLICY
+2594|    /// ```
+2595|    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-droppolicy.html)
+2596|    DropPolicy(DropPolicy),
+2597|    /// ```sql
+2598|    /// DROP CONNECTOR
+2599|    /// ```
+2600|    /// See [Hive](https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=27362034#LanguageManualDDL-DropConnector)
+2601|    DropConnector {
+2602|        /// `true` when `IF EXISTS` was present.
+2603|        if_exists: bool,
+2604|        /// Name of the connector to drop.
+2605|        name: Ident,
+2606|    },
+2607|    /// ```sql
+2608|    /// DECLARE
+2609|    /// ```
+2610|    /// Declare Cursor Variables
+2611|    ///
+2612|    /// Note: this is a PostgreSQL-specific statement,
+2613|    /// but may also compatible with other SQL.
+2614|    Declare {
+2615|        /// Cursor declaration statements collected by `DECLARE`.
+2616|        stmts: Vec<Declare>,
+2617|    },
+2618|    /// ```sql
+2619|    /// CREATE EXTENSION [ IF NOT EXISTS ] extension_name
+2620|    ///     [ WITH ] [ SCHEMA schema_name ]
+2621|    ///              [ VERSION version ]
+2622|    ///              [ CASCADE ]
+2623|    /// ```
+2624|    ///
+2625|    /// Note: this is a PostgreSQL-specific statement,
+2626|    CreateExtension(CreateExtension),
+2627|    /// ```sql
+2628|    /// CREATE COLLATION
+2629|    /// ```
+2630|    /// Note: this is a PostgreSQL-specific statement.
+2631|    /// <https://www.postgresql.org/docs/current/sql-createcollation.html>
+2632|    CreateCollation(CreateCollation),
+2633|    /// ```sql
+2634|    /// DROP EXTENSION [ IF EXISTS ] name [, ...] [ CASCADE | RESTRICT ]
+2635|    /// ```
+2636|    /// Note: this is a PostgreSQL-specific statement.
+(more lines below)

@@ -1,0 +1,703 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+(1387 line(s) above)
+1388|// ===== src/ast/mod.rs =====
+1389|/// A item `T` enclosed in a pair of parentheses
+1390|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1391|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1392|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1393|pub struct Parens<T> {
+1394|    /// the opening parenthesis token, i.e. `(`
+1395|    pub opening_token: AttachedToken,
+1396|    /// content enclosed in parentheses
+1397|    pub content: T,
+1398|    /// the closing parenthesis token, i.e. `)`
+1399|    pub closing_token: AttachedToken,
+1400|}
+1401|
+1402|/// Options for `CAST` / `TRY_CAST`
+1403|/// BigQuery: <https://cloud.google.com/bigquery/docs/reference/standard-sql/format-elements#formatting_syntax>
+1404|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1405|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1406|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1407|pub enum CastFormat {
+1408|    /// A simple cast format specified by a `Value`.
+1409|    Value(ValueWithSpan),
+1410|    /// A cast format with an explicit time zone: `(format, timezone)`.
+1411|    ValueAtTimeZone(ValueWithSpan, ValueWithSpan),
+1412|}
+1413|
+1414|/// An element of a JSON path.
+1415|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1416|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1417|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1418|pub enum JsonPathElem {
+1419|    /// Accesses an object field using dot notation, e.g. `obj:foo.bar.baz`.
+1420|    ///
+1421|    /// See <https://docs.snowflake.com/en/user-guide/querying-semistructured#dot-notation>.
+1422|    Dot {
+1423|        /// The object key text (without quotes).
+1424|        key: String,
+1425|        /// `true` when the key was quoted in the source.
+1426|        quoted: bool,
+1427|    },
+1428|    /// Accesses an object field or array element using bracket notation,
+1429|    /// e.g. `obj['foo']`.
+1430|    ///
+1431|    /// See <https://docs.snowflake.com/en/user-guide/querying-semistructured#bracket-notation>.
+1432|    Bracket {
+1433|        /// The expression used as the bracket key (string or numeric expression).
+1434|        key: Expr,
+1435|    },
+1436|    /// Access an object field using colon bracket notation
+1437|    /// e.g. `obj:['foo']`
+1438|    ///
+1439|    /// See <https://docs.databricks.com/en/sql/language-manual/functions/colonsign.html>
+1440|    ColonBracket {
+1441|        /// The expression used as the bracket key (string or numeric expression).
+1442|        key: Expr,
+1443|    },
+1444|}
+1445|
+1446|/// The syntax used in a CEIL or FLOOR expression.
+1447|///
+1448|/// The `CEIL/FLOOR(<datetime value expression> TO <time unit>)` is an Amazon Kinesis Data Analytics extension.
+1449|/// See <https://docs.aws.amazon.com/kinesisanalytics/latest/sqlref/sql-reference-ceil.html> for
+1450|/// details.
+1451|///
+1452|/// Other dialects either support `CEIL/FLOOR( <expr> [, <scale>])` format or just
+1453|/// `CEIL/FLOOR(<expr>)`.
+1454|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1455|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1456|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1457|pub enum CeilFloorKind {
+1458|    /// `CEIL( <expr> TO <DateTimeField>)`
+1459|    DateTimeField(DateTimeField),
+1460|    /// `CEIL( <expr> [, <scale>])`
+1461|    Scale(ValueWithSpan),
+1462|}
+1463|
+1464|pub enum Expr {
+1465|    /// Identifier e.g. table name or column name
+1466|    Identifier(Ident),
+1467|    /// Multi-part identifier, e.g. `table_alias.column` or `schema.table.col`
+1468|    CompoundIdentifier(Vec<Ident>),
+1469|    /// Multi-part expression access.
+1470|    ///
+1471|    /// This structure represents an access chain in structured / nested types
+1472|    /// such as maps, arrays, and lists:
+1473|    /// - Array
+1474|    ///     - A 1-dim array `a[1]` will be represented like:
+1475|    ///       `CompoundFieldAccess(Ident('a'), vec![Subscript(1)]`
+1476|    ///     - A 2-dim array `a[1][2]` will be represented like:
+1477|    ///       `CompoundFieldAccess(Ident('a'), vec![Subscript(1), Subscript(2)]`
+1478|    /// - Map or Struct (Bracket-style)
+1479|    ///     - A map `a['field1']` will be represented like:
+1480|    ///       `CompoundFieldAccess(Ident('a'), vec![Subscript('field')]`
+1481|    ///     - A 2-dim map `a['field1']['field2']` will be represented like:
+1482|    ///       `CompoundFieldAccess(Ident('a'), vec![Subscript('field1'), Subscript('field2')]`
+1483|    /// - Struct (Dot-style) (only effect when the chain contains both subscript and expr)
+1484|    ///     - A struct access `a[field1].field2` will be represented like:
+1485|    ///       `CompoundFieldAccess(Ident('a'), vec![Subscript('field1'), Ident('field2')]`
+1486|    /// - If a struct access likes `a.field1.field2`, it will be represented by CompoundIdentifier([a, field1, field2])
+1487|    CompoundFieldAccess {
+1488|        /// The base expression being accessed.
+1489|        root: Box<Expr>,
+1490|        /// Sequence of access operations (subscript or identifier accesses).
+1491|        access_chain: Vec<AccessExpr>,
+1492|    },
+1493|    /// Access data nested in a value containing semi-structured data, such as
+1494|    /// the `VARIANT` type on Snowflake. for example `src:customer[0].name`.
+1495|    ///
+1496|    /// See <https://docs.snowflake.com/en/user-guide/querying-semistructured>.
+1497|    /// See <https://docs.databricks.com/en/sql/language-manual/functions/colonsign.html>.
+1498|    JsonAccess {
+1499|        /// The value being queried.
+1500|        value: Box<Expr>,
+1501|        /// The path to the data to extract.
+1502|        path: JsonPath,
+1503|    },
+1504|    /// `IS FALSE` operator
+1505|    IsFalse(Box<Expr>),
+1506|    /// `IS NOT FALSE` operator
+1507|    IsNotFalse(Box<Expr>),
+1508|    /// `IS TRUE` operator
+1509|    IsTrue(Box<Expr>),
+1510|    /// `IS NOT TRUE` operator
+1511|    IsNotTrue(Box<Expr>),
+1512|    /// `IS NULL` operator
+1513|    IsNull(Box<Expr>),
+1514|    /// `IS NOT NULL` operator
+1515|    IsNotNull(Box<Expr>),
+1516|    /// `IS UNKNOWN` operator
+1517|    IsUnknown(Box<Expr>),
+1518|    /// `IS NOT UNKNOWN` operator
+1519|    IsNotUnknown(Box<Expr>),
+1520|    /// `IS DISTINCT FROM` operator
+1521|    IsDistinctFrom(Box<Expr>, Box<Expr>),
+1522|    /// `IS NOT DISTINCT FROM` operator
+1523|    IsNotDistinctFrom(Box<Expr>, Box<Expr>),
+1524|    /// `<expr> IS [ NOT ] [ form ] NORMALIZED`
+1525|    IsNormalized {
+1526|        /// Expression being tested.
+1527|        expr: Box<Expr>,
+1528|        /// Optional normalization `form` (e.g., NFC, NFD).
+1529|        form: Option<NormalizationForm>,
+1530|        /// `true` when `NOT` is present.
+1531|        negated: bool,
+1532|    },
+1533|    /// `[ NOT ] IN (val1, val2, ...)`
+1534|    InList {
+1535|        /// Left-hand expression to test for membership.
+1536|        expr: Box<Expr>,
+1537|        /// Literal list of expressions to check against.
+1538|        list: Vec<Expr>,
+1539|        /// `true` when the `NOT` modifier is present.
+1540|        negated: bool,
+1541|    },
+1542|    /// `[ NOT ] IN (SELECT ...)`
+1543|    InSubquery {
+1544|        /// Left-hand expression to test for membership.
+1545|        expr: Box<Expr>,
+1546|        /// The subquery providing the candidate values.
+1547|        subquery: Box<Query>,
+1548|        /// `true` when the `NOT` modifier is present.
+1549|        negated: bool,
+1550|    },
+1551|    /// `[ NOT ] IN UNNEST(array_expression)`
+1552|    InUnnest {
+1553|        /// Left-hand expression to test for membership.
+1554|        expr: Box<Expr>,
+1555|        /// Array expression being unnested.
+1556|        array_expr: Box<Expr>,
+1557|        /// `true` when the `NOT` modifier is present.
+1558|        negated: bool,
+1559|    },
+1560|    /// `<expr> [ NOT ] BETWEEN <low> AND <high>`
+1561|    Between {
+1562|        /// Expression being compared.
+1563|        expr: Box<Expr>,
+1564|        /// `true` when the `NOT` modifier is present.
+1565|        negated: bool,
+1566|        /// Lower bound.
+1567|        low: Box<Expr>,
+1568|        /// Upper bound.
+1569|        high: Box<Expr>,
+1570|    },
+1571|    /// Binary operation e.g. `1 + 1` or `foo > bar`
+1572|    BinaryOp {
+1573|        /// Left operand.
+1574|        left: Box<Expr>,
+1575|        /// Operator between operands.
+1576|        op: BinaryOperator,
+1577|        /// Right operand.
+1578|        right: Box<Expr>,
+1579|    },
+1580|    /// `[NOT] LIKE <pattern> [ESCAPE <escape_character>]`
+1581|    Like {
+1582|        /// `true` when `NOT` is present.
+1583|        negated: bool,
+1584|        /// Snowflake supports the ANY keyword to match against a list of patterns
+1585|        /// <https://docs.snowflake.com/en/sql-reference/functions/like_any>
+1586|        any: bool,
+1587|        /// Expression to match.
+1588|        expr: Box<Expr>,
+1589|        /// Pattern expression.
+1590|        pattern: Box<Expr>,
+1591|        /// Optional escape character.
+1592|        escape_char: Option<ValueWithSpan>,
+1593|    },
+1594|    /// `ILIKE` (case-insensitive `LIKE`)
+1595|    ILike {
+1596|        /// `true` when `NOT` is present.
+1597|        negated: bool,
+1598|        /// Snowflake supports the ANY keyword to match against a list of patterns
+1599|        /// <https://docs.snowflake.com/en/sql-reference/functions/like_any>
+1600|        any: bool,
+1601|        /// Expression to match.
+1602|        expr: Box<Expr>,
+1603|        /// Pattern expression.
+1604|        pattern: Box<Expr>,
+1605|        /// Optional escape character.
+1606|        escape_char: Option<ValueWithSpan>,
+1607|    },
+1608|    /// `SIMILAR TO` regex
+1609|    SimilarTo {
+1610|        /// `true` when `NOT` is present.
+1611|        negated: bool,
+1612|        /// Expression to test.
+1613|        expr: Box<Expr>,
+1614|        /// Pattern expression.
+1615|        pattern: Box<Expr>,
+1616|        /// Optional escape character.
+1617|        escape_char: Option<ValueWithSpan>,
+1618|    },
+1619|    /// MySQL: `RLIKE` regex or `REGEXP` regex
+1620|    RLike {
+1621|        /// `true` when `NOT` is present.
+1622|        negated: bool,
+1623|        /// Expression to test.
+1624|        expr: Box<Expr>,
+1625|        /// Pattern expression.
+1626|        pattern: Box<Expr>,
+1627|        /// true for REGEXP, false for RLIKE (no difference in semantics)
+1628|        regexp: bool,
+1629|    },
+1630|    /// `ANY` operation e.g. `foo > ANY(bar)`, comparison operator is one of `[=, >, <, =>, =<, !=]`
+1631|    /// <https://docs.snowflake.com/en/sql-reference/operators-subquery#all-any>
+1632|    AnyOp {
+1633|        /// Left operand.
+1634|        left: Box<Expr>,
+1635|        /// Comparison operator.
+1636|        compare_op: BinaryOperator,
+1637|        /// Right-hand subquery expression.
+1638|        right: Box<Expr>,
+1639|        /// ANY and SOME are synonymous: <https://docs.cloudera.com/cdw-runtime/cloud/using-hiveql/topics/hive_comparison_predicates.html>
+1640|        is_some: bool,
+1641|    },
+1642|    /// `ALL` operation e.g. `foo > ALL(bar)`, comparison operator is one of `[=, >, <, =>, =<, !=]`
+1643|    /// <https://docs.snowflake.com/en/sql-reference/operators-subquery#all-any>
+1644|    AllOp {
+1645|        /// Left operand.
+1646|        left: Box<Expr>,
+1647|        /// Comparison operator.
+1648|        compare_op: BinaryOperator,
+1649|        /// Right-hand subquery expression.
+1650|        right: Box<Expr>,
+1651|    },
+1652|
+1653|    /// Unary operation e.g. `NOT foo`
+1654|    UnaryOp {
+1655|        /// The unary operator (e.g., `NOT`, `-`).
+1656|        op: UnaryOperator,
+1657|        /// Operand expression.
+1658|        expr: Box<Expr>,
+1659|    },
+1660|    /// CONVERT a value to a different data type or character encoding. e.g. `CONVERT(foo USING utf8mb4)`
+1661|    Convert {
+1662|        /// CONVERT (false) or TRY_CONVERT (true)
+1663|        /// <https://learn.microsoft.com/en-us/sql/t-sql/functions/try-convert-transact-sql?view=sql-server-ver16>
+1664|        is_try: bool,
+1665|        /// The expression to convert.
+1666|        expr: Box<Expr>,
+1667|        /// The target data type, if provided.
+1668|        data_type: Option<DataType>,
+1669|        /// Optional target character encoding (e.g., `utf8mb4`).
+1670|        charset: Option<ObjectName>,
+1671|        /// `true` when target precedes the value (MSSQL syntax).
+1672|        target_before_value: bool,
+1673|        /// How to translate the expression.
+1674|        ///
+1675|        /// [MSSQL]: https://learn.microsoft.com/en-us/sql/t-sql/functions/cast-and-convert-transact-sql?view=sql-server-ver16#style
+1676|        styles: Vec<Expr>,
+1677|    },
+1678|    /// `CAST` an expression to a different data type e.g. `CAST(foo AS VARCHAR(123))`
+1679|    Cast {
+1680|        /// The cast kind (e.g., `CAST`, `TRY_CAST`).
+1681|        kind: CastKind,
+1682|        /// Expression being cast.
+1683|        expr: Box<Expr>,
+1684|        /// Target data type.
+1685|        data_type: DataType,
+1686|        /// [MySQL] allows CAST(... AS type ARRAY) in functional index definitions for InnoDB
+1687|        /// multi-valued indices. It's not really a datatype, and is only allowed in `CAST` in key
+1688|        /// specifications, so it's a flag here.
+1689|        ///
+1690|        /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/cast-functions.html#function_cast
+1691|        array: bool,
+1692|        /// Optional CAST(string_expression AS type FORMAT format_string_expression) as used by [BigQuery]
+1693|        ///
+1694|        /// [BigQuery]: https://cloud.google.com/bigquery/docs/reference/standard-sql/format-elements#formatting_syntax
+1695|        format: Option<CastFormat>,
+1696|    },
+1697|    /// AT a timestamp to a different timezone e.g. `FROM_UNIXTIME(0) AT TIME ZONE 'UTC-06:00'`
+1698|    AtTimeZone {
+1699|        /// Timestamp expression to shift.
+1700|        timestamp: Box<Expr>,
+1701|        /// Time zone expression to apply.
+1702|        time_zone: Box<Expr>,
+1703|    },
+1704|    /// Extract a field from a timestamp e.g. `EXTRACT(MONTH FROM foo)`
+1705|    /// Or `EXTRACT(MONTH, foo)`
+1706|    ///
+1707|    /// Syntax:
+1708|    /// ```sql
+1709|    /// EXTRACT(DateTimeField FROM <expr>) | EXTRACT(DateTimeField, <expr>)
+1710|    /// ```
+1711|    Extract {
+1712|        /// Which datetime field is being extracted.
+1713|        field: DateTimeField,
+1714|        /// Syntax variant used (`From` or `Comma`).
+1715|        syntax: ExtractSyntax,
+1716|        /// Expression to extract from.
+1717|        expr: Box<Expr>,
+1718|    },
+1719|    /// ```sql
+1720|    /// CEIL(<expr> [TO DateTimeField])
+1721|    /// ```
+1722|    /// ```sql
+1723|    /// CEIL( <input_expr> [, <scale_expr> ] )
+1724|    /// ```
+1725|    Ceil {
+1726|        /// Expression to ceil.
+1727|        expr: Box<Expr>,
+1728|        /// The CEIL/FLOOR kind (datetime field or scale).
+1729|        field: CeilFloorKind,
+1730|    },
+1731|    /// ```sql
+1732|    /// FLOOR(<expr> [TO DateTimeField])
+1733|    /// ```
+1734|    /// ```sql
+1735|    /// FLOOR( <input_expr> [, <scale_expr> ] )
+1736|    ///
+1737|    Floor {
+1738|        /// Expression to floor.
+1739|        expr: Box<Expr>,
+1740|        /// The CEIL/FLOOR kind (datetime field or scale).
+1741|        field: CeilFloorKind,
+1742|    },
+1743|    /// ```sql
+1744|    /// POSITION(<expr> in <expr>)
+1745|    /// ```
+1746|    Position {
+1747|        /// Expression to search for.
+1748|        expr: Box<Expr>,
+1749|        /// Expression to search in.
+1750|        r#in: Box<Expr>,
+1751|    },
+1752|    /// ```sql
+1753|    /// SUBSTRING(<expr> [FROM <expr>] [FOR <expr>])
+1754|    /// ```
+1755|    /// or
+1756|    /// ```sql
+1757|    /// SUBSTRING(<expr>, <expr>, <expr>)
+1758|    /// ```
+1759|    Substring {
+1760|        /// Source expression.
+1761|        expr: Box<Expr>,
+1762|        /// Optional `FROM` expression.
+1763|        substring_from: Option<Box<Expr>>,
+1764|        /// Optional `FOR` expression.
+1765|        substring_for: Option<Box<Expr>>,
+1766|
+1767|        /// false if the expression is represented using the `SUBSTRING(expr [FROM start] [FOR len])` syntax
+1768|        /// true if the expression is represented using the `SUBSTRING(expr, start, len)` syntax
+1769|        /// This flag is used for formatting.
+1770|        special: bool,
+1771|
+1772|        /// true if the expression is represented using the `SUBSTR` shorthand
+1773|        /// This flag is used for formatting.
+1774|        shorthand: bool,
+1775|    },
+1776|    /// ```sql
+1777|    /// TRIM([BOTH | LEADING | TRAILING] [<expr> FROM] <expr>)
+1778|    /// TRIM(<expr>)
+1779|    /// TRIM(<expr>, [, characters]) -- PostgreSQL, DuckDB, Snowflake, BigQuery, Generic
+1780|    /// ```
+1781|    Trim {
+1782|        /// Which side to trim: `BOTH`, `LEADING`, or `TRAILING`.
+1783|        trim_where: Option<TrimWhereField>,
+1784|        /// Optional expression specifying what to trim from the value `expr`.
+1785|        trim_what: Option<Box<Expr>>,
+1786|        /// The expression to trim from.
+1787|        expr: Box<Expr>,
+1788|        /// Optional list of characters to trim (dialect-specific).
+1789|        trim_characters: Option<Vec<Expr>>,
+1790|    },
+1791|    /// ```sql
+1792|    /// OVERLAY(<expr> PLACING <expr> FROM <expr>[ FOR <expr> ]
+1793|    /// ```
+1794|    Overlay {
+1795|        /// The target expression being overlayed.
+1796|        expr: Box<Expr>,
+1797|        /// The expression to place into the target.
+1798|        overlay_what: Box<Expr>,
+1799|        /// The `FROM` position expression indicating where to start overlay.
+1800|        overlay_from: Box<Expr>,
+1801|        /// Optional `FOR` length expression limiting the overlay span.
+1802|        overlay_for: Option<Box<Expr>>,
+1803|    },
+1804|    /// `expr COLLATE collation`
+1805|    Collate {
+1806|        /// The expression being collated.
+1807|        expr: Box<Expr>,
+1808|        /// The collation name to apply to the expression.
+1809|        collation: ObjectName,
+1810|    },
+1811|    /// Nested expression e.g. `(foo > bar)` or `(1)`
+1812|    Nested(Box<Expr>),
+1813|    /// A literal value, such as string, number, date or NULL
+1814|    Value(ValueWithSpan),
+1815|    /// Prefixed expression, e.g. introducer strings, projection prefix
+1816|    /// <https://dev.mysql.com/doc/refman/8.0/en/charset-introducer.html>
+1817|    /// <https://docs.snowflake.com/en/sql-reference/constructs/connect-by>
+1818|    Prefixed {
+1819|        /// The prefix identifier (introducer or projection prefix).
+1820|        prefix: Ident,
+1821|        /// The value expression being prefixed.
+1822|        /// Hint: you can unwrap the string value using `value.into_string()`.
+1823|        value: Box<Expr>,
+1824|    },
+1825|    /// A constant of form `<data_type> 'value'`.
+1826|    /// This can represent ANSI SQL `DATE`, `TIME`, and `TIMESTAMP` literals (such as `DATE '2020-01-01'`),
+1827|    /// as well as constants of other types (a non-standard PostgreSQL extension).
+1828|    TypedString(TypedString),
+1829|    /// Scalar function call e.g. `LEFT(foo, 5)`
+1830|    Function(Function),
+1831|    /// `CASE [<operand>] WHEN <condition> THEN <result> ... [ELSE <result>] END`
+1832|    ///
+1833|    /// Note we only recognize a complete single expression as `<condition>`,
+1834|    /// not `< 0` nor `1, 2, 3` as allowed in a `<simple when clause>` per
+1835|    /// <https://jakewheat.github.io/sql-overview/sql-2011-foundation-grammar.html#simple-when-clause>
+1836|    Case {
+1837|        /// The attached `CASE` token (keeps original spacing/comments).
+1838|        case_token: AttachedToken,
+1839|        /// The attached `END` token (keeps original spacing/comments).
+1840|        end_token: AttachedToken,
+1841|        /// Optional operand expression after `CASE` (for simple CASE).
+1842|        operand: Option<Box<Expr>>,
+1843|        /// The `WHEN ... THEN` conditions and results.
+1844|        conditions: Vec<CaseWhen>,
+1845|        /// Optional `ELSE` result expression.
+1846|        else_result: Option<Box<Expr>>,
+1847|    },
+1848|    /// An exists expression `[ NOT ] EXISTS(SELECT ...)`, used in expressions like
+1849|    /// `WHERE [ NOT ] EXISTS (SELECT ...)`.
+1850|    Exists {
+1851|        /// The subquery checked by `EXISTS`.
+1852|        subquery: Box<Query>,
+1853|        /// Whether the `EXISTS` is negated (`NOT EXISTS`).
+1854|        negated: bool,
+1855|    },
+1856|    /// A parenthesized subquery `(SELECT ...)`, used in expression like
+1857|    /// `SELECT (subquery) AS x` or `WHERE (subquery) = x`
+1858|    Subquery(Box<Query>),
+1859|    /// The `GROUPING SETS` expr.
+1860|    GroupingSets(Vec<Vec<Expr>>),
+1861|    /// The `CUBE` expr.
+1862|    Cube(Vec<Vec<Expr>>),
+1863|    /// The `ROLLUP` expr.
+1864|    Rollup(Vec<Vec<Expr>>),
+1865|    /// ROW / TUPLE a single value, such as `SELECT (1, 2)`
+1866|    Tuple(Vec<Expr>),
+1867|    /// `Struct` literal expression
+1868|    /// Syntax:
+1869|    /// ```sql
+1870|    /// STRUCT<[field_name] field_type, ...>( expr1 [, ... ])
+1871|    ///
+1872|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/data-types#struct_type)
+1873|    /// [Databricks](https://docs.databricks.com/en/sql/language-manual/functions/struct.html)
+1874|    /// ```
+1875|    Struct {
+1876|        /// Struct values.
+1877|        values: Vec<Expr>,
+1878|        /// Struct field definitions.
+1879|        fields: Vec<StructField>,
+1880|    },
+1881|    /// `BigQuery` specific: An named expression in a typeless struct [1]
+1882|    ///
+1883|    /// Syntax
+1884|    /// ```sql
+1885|    /// 1 AS A
+1886|    /// ```
+1887|    /// [1]: https://cloud.google.com/bigquery/docs/reference/standard-sql/data-types#struct_type
+1888|    Named {
+1889|        /// The expression being named.
+1890|        expr: Box<Expr>,
+1891|        /// The assigned identifier name for the expression.
+1892|        name: Ident,
+1893|    },
+1894|    /// `DuckDB` specific `Struct` literal expression [1]
+1895|    ///
+1896|    /// Syntax:
+1897|    /// ```sql
+1898|    /// syntax: {'field_name': expr1[, ... ]}
+1899|    /// ```
+1900|    /// [1]: https://duckdb.org/docs/sql/data_types/struct#creating-structs
+1901|    Dictionary(Vec<DictionaryField>),
+1902|    /// `DuckDB` specific `Map` literal expression [1]
+1903|    ///
+1904|    /// Syntax:
+1905|    /// ```sql
+1906|    /// syntax: Map {key1: value1[, ... ]}
+1907|    /// ```
+1908|    /// [1]: https://duckdb.org/docs/sql/data_types/map#creating-maps
+1909|    Map(Map),
+1910|    /// An array expression e.g. `ARRAY[1, 2]`
+1911|    Array(Array),
+1912|    /// An interval expression e.g. `INTERVAL '1' YEAR`
+1913|    Interval(Interval),
+1914|    /// `MySQL` specific text search function [(1)].
+1915|    ///
+1916|    /// Syntax:
+1917|    /// ```sql
+1918|    /// MATCH (<col>, <col>, ...) AGAINST (<expr> [<search modifier>])
+1919|    ///
+1920|    /// <col> = CompoundIdentifier
+1921|    /// <expr> = String literal
+1922|    /// ```
+1923|    /// [(1)]: https://dev.mysql.com/doc/refman/8.0/en/fulltext-search.html#function_match
+1924|    MatchAgainst {
+1925|        /// `(<col>, <col>, ...)`.
+1926|        columns: Vec<ObjectName>,
+1927|        /// `<expr>`.
+1928|        match_value: ValueWithSpan,
+1929|        /// `<search modifier>`
+1930|        opt_search_modifier: Option<SearchModifier>,
+1931|    },
+1932|    /// An unqualified `*` wildcard token (e.g. `*`).
+1933|    Wildcard(AttachedToken),
+1934|    /// Qualified wildcard, e.g. `alias.*` or `schema.table.*`.
+1935|    /// (Same caveats apply to `QualifiedWildcard` as to `Wildcard`.)
+1936|    QualifiedWildcard(ObjectName, AttachedToken),
+1937|    /// Some dialects support an older syntax for outer joins where columns are
+1938|    /// marked with the `(+)` operator in the WHERE clause, for example:
+1939|    ///
+1940|    /// ```sql
+1941|    /// SELECT t1.c1, t2.c2 FROM t1, t2 WHERE t1.c1 = t2.c2 (+)
+1942|    /// ```
+1943|    ///
+1944|    /// which is equivalent to
+1945|    ///
+1946|    /// ```sql
+1947|    /// SELECT t1.c1, t2.c2 FROM t1 LEFT OUTER JOIN t2 ON t1.c1 = t2.c2
+1948|    /// ```
+1949|    ///
+1950|    /// See <https://docs.snowflake.com/en/sql-reference/constructs/where#joins-in-the-where-clause>.
+1951|    OuterJoin(Box<Expr>),
+1952|    /// A reference to the prior level in a CONNECT BY clause.
+1953|    Prior(Box<Expr>),
+1954|    /// A lambda function.
+1955|    ///
+1956|    /// Syntax:
+1957|    /// ```plaintext
+1958|    /// param -> expr | (param1, ...) -> expr
+1959|    /// ```
+1960|    ///
+1961|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/functions#higher-order-functions---operator-and-lambdaparams-expr-function)
+1962|    /// [Databricks](https://docs.databricks.com/en/sql/language-manual/sql-ref-lambda-functions.html)
+1963|    /// [DuckDB](https://duckdb.org/docs/stable/sql/functions/lambda)
+1964|    Lambda(LambdaFunction),
+1965|    /// Checks membership of a value in a JSON array
+1966|    MemberOf(MemberOf),
+1967|}
+1968|
+1969|/// A lambda function.
+1970|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1971|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1972|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1973|pub struct LambdaFunction {
+1974|    /// The parameters to the lambda function.
+1975|    pub params: OneOrManyWithParens<LambdaFunctionParameter>,
+1976|    /// The body of the lambda function.
+1977|    pub body: Box<Expr>,
+1978|    /// The syntax style used to write the lambda function.
+1979|    pub syntax: LambdaSyntax,
+1980|}
+1981|
+1982|/// A parameter to a lambda function, optionally with a data type.
+1983|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1984|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1985|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1986|pub struct LambdaFunctionParameter {
+1987|    /// The name of the parameter
+1988|    pub name: Ident,
+1989|    /// The optional data type of the parameter
+1990|    /// [Snowflake Syntax](https://docs.snowflake.com/en/sql-reference/functions/filter#arguments)
+1991|    pub data_type: Option<DataType>,
+1992|}
+1993|
+1994|#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+1995|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+1996|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+1997|/// Objects that can be targeted by a `COMMENT` statement.
+1998|pub enum CommentObject {
+1999|    /// A collation.
+2000|    Collation,
+2001|    /// A table column.
+2002|    Column,
+2003|    /// A database.
+2004|    Database,
+2005|    /// A domain.
+2006|    Domain,
+2007|    /// An extension.
+2008|    Extension,
+2009|    /// A function.
+2010|    Function,
+2011|    /// An index.
+2012|    Index,
+2013|    /// A materialized view.
+2014|    MaterializedView,
+2015|    /// A procedure.
+2016|    Procedure,
+2017|    /// A role.
+2018|    Role,
+2019|    /// A schema.
+2020|    Schema,
+2021|    /// A sequence.
+2022|    Sequence,
+2023|    /// A table.
+2024|    Table,
+2025|    /// A type.
+2026|    Type,
+2027|    /// A user.
+2028|    User,
+2029|    /// A view.
+2030|    View,
+2031|}
+2032|
+2033|/// A MSSQL `THROW` statement.
+2034|///
+2035|/// ```sql
+2036|/// THROW [ error_number, message, state ]
+2037|/// ```
+2038|///
+2039|/// [MSSQL](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/throw-transact-sql)
+2040|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+2041|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+2042|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+2043|pub struct ThrowStatement {
+2044|    /// Error number expression.
+2045|    pub error_number: Option<Box<Expr>>,
+2046|    /// Error message expression.
+2047|    pub message: Option<Box<Expr>>,
+2048|    /// State expression.
+2049|    pub state: Option<Box<Expr>>,
+2050|}
+2051|
+2052|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+2053|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+2054|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+2055|/// Variants for the `SET` family of statements.
+2056|pub enum Set {
+2057|    /// SQL Standard-style
+2058|    /// SET a = 1;
+2059|    /// `SET var = value` (standard SQL-style assignment).
+2060|    SingleAssignment {
+2061|        /// Optional scope modifier (`SESSION` / `LOCAL`).
+2062|        scope: Option<ContextModifier>,
+2063|        /// Whether this is a Hive-style `HIVEVAR:` assignment.
+2064|        hivevar: bool,
+2065|        /// Variable name to assign.
+2066|        variable: ObjectName,
+2067|        /// Values assigned to the variable.
+2068|        values: Vec<Expr>,
+2069|    },
+2070|    /// Snowflake-style
+2071|    /// SET (a, b, ..) = (1, 2, ..);
+2072|    /// `SET (a, b) = (1, 2)` (tuple assignment syntax).
+2073|    ParenthesizedAssignments {
+2074|        /// Variables being assigned in tuple form.
+2075|        variables: Vec<ObjectName>,
+2076|        /// Corresponding values for the variables.
+2077|        values: Vec<Expr>,
+2078|    },
+2079|    /// MySQL-style
+2080|    /// SET a = 1, b = 2, ..;
+2081|    /// `SET a = 1, b = 2` (MySQL-style comma-separated assignments).
+2082|    MultipleAssignments {
+2083|        /// List of `SET` assignments (MySQL-style comma-separated).
+2084|        assignments: Vec<SetAssignment>,
+2085|    },
+2086|    /// Session authorization for Postgres/Redshift
+2087|    ///
+(more lines below)

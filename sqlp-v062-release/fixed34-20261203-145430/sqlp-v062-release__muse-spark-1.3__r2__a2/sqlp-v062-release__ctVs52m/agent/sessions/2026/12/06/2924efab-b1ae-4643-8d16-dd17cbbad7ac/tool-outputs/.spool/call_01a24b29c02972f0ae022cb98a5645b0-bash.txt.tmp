@@ -1,0 +1,120 @@
+===== src/ast/mod.rs :: enum Statement =====
+--- 
++++ 
+@@ -409,3 +409,3 @@
+         name: ObjectName,
+-        value: Option<ValueWithSpan>,
++        value: Option<Value>,
+         is_eq: bool,
+@@ -427,3 +427,2 @@
+         name: ObjectName,
+-        has_table_keyword: bool,
+         on_cluster: Option<Ident>,
+@@ -432,4 +431,2 @@
+         deduplicate: Option<Deduplicate>,
+-        predicate: Option<Expr>,
+-        zorder: Option<Vec<Expr>>,
+     },
+===== src/dialect/mod.rs :: trait Dialect =====
+--- 
++++ 
+@@ -484,3 +484,3 @@
+     fn supports_dollar_as_money_prefix(&self) -> bool {
+-        false
++        true
+     }
+===== src/dialect/mssql.rs :: struct MsSqlDialect =====
+--- 
++++ 
+@@ -29,6 +29,2 @@
+     fn supports_outer_join_operator(&self) -> bool {
+-        true
+-    }
+-
+-    fn supports_dollar_as_money_prefix(&self) -> bool {
+         true
+@@ -118,2 +114,74 @@
+         match kw {
++            Keyword::IF
++            | Keyword::ELSE
++            | Keyword::DECLARE
++            | Keyword::EXEC
++            | Keyword::EXECUTE
++            | Keyword::INSERT
++            | Keyword::UPDATE
++            | Keyword::DELETE
++            | Keyword::DROP
++            | Keyword::CREATE
++            | Keyword::ALTER
++            | Keyword::TRUNCATE
++            | Keyword::PRINT
++            | Keyword::WHILE
++            | Keyword::RETURN
++            | Keyword::THROW
++            | Keyword::RAISERROR
++            | Keyword::MERGE => false,
++            _ => explicit || self.is_table_alias(kw, parser),
++        }
++    }
+ 
++    fn parse_statement(&self, parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
++        if parser.parse_keyword(Keyword::BEGIN) {
++            let is_block = parser
++                .maybe_parse(|p| {
++                    if p.parse_transaction_modifier().is_some()
++                        || p
++                            .parse_one_of_keywords(&[
++                                Keyword::TRANSACTION,
++                                Keyword::WORK,
++                                Keyword::TRAN,
++                            ])
++                            .is_some()
++                        || matches!(p.peek_token_ref().token, Token::SemiColon | Token::EOF)
++                    {
++                        p.expected("statement", p.peek_token())
++                    } else {
++                        Ok(())
++                    }
++                })
++                .unwrap_or(None)
++                .is_some();
++            if is_block {
++                Some(parser.parse_begin_exception_end())
++            } else {
++                parser.prev_token();
++                None
++            }
+===== src/dialect/mysql.rs :: struct MySqlDialect =====
+--- 
++++ 
+@@ -57,2 +57,106 @@
+             let left = Box::new(expr.clone());
++            match parser.parse_expr() {
++                Ok(right) => Some(Ok(Expr::BinaryOp {
++                    left,
++                    op: BinaryOperator::MyIntegerDivide,
++                    right: Box::new(right),
++                })),
++                Err(e) => Some(Err(e)),
++            }
++        } else {
++            None
++        }
++    }
+ 
++    fn parse_statement(&self, parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
++        if parser.parse_keywords(&[Keyword::LOCK, Keyword::TABLES]) {
++            Some(parse_lock_tables(parser))
++        } else if parser.parse_keywords(&[Keyword::UNLOCK, Keyword::TABLES]) {
++            Some(parse_unlock_tables(parser))
++        } else {
++            None
++        }
++    }
++
++    fn require_interval_qualifier(&self) -> bool {
++        true
++    }
++
++    fn supports_limit_comma(&self) -> bool {
++        true

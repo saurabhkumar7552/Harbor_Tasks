@@ -1,0 +1,42 @@
+1260:            _ => return parser.expected("stage name identifier", parser.peek_token()),
+6421:    pub fn parse_create_view(
+6422-        &mut self,
+6423-        or_alter: bool,
+6424-        or_replace: bool,
+6425-        temporary: bool,
+6426-        create_view_params: Option<CreateViewParams>,
+6427-    ) -> Result<CreateView, ParserError> {
+6428-        let secure = self.parse_keyword(Keyword::SECURE);
+6429-        let materialized = self.parse_keyword(Keyword::MATERIALIZED);
+6430-        self.expect_keyword_is(Keyword::VIEW)?;
+6431-        let allow_unquoted_hyphen = dialect_of!(self is BigQueryDialect);
+6432-        // Tries to parse IF NOT EXISTS either before name or after name
+6433-        // Name before IF NOT EXISTS is supported by snowflake but undocumented
+6434-        let if_not_exists_first =
+6435-            self.parse_keywords(&[Keyword::IF, Keyword::NOT, Keyword::EXISTS]);
+6436-        let name = self.parse_object_name(allow_unquoted_hyphen)?;
+6437-        let name_before_not_exists = !if_not_exists_first
+6438-            && self.parse_keywords(&[Keyword::IF, Keyword::NOT, Keyword::EXISTS]);
+6439-        let if_not_exists = if_not_exists_first || name_before_not_exists;
+6440-        // Many dialects support `OR ALTER` right after `CREATE`, but we don't (yet).
+6441-        // ANSI SQL and Postgres support RECURSIVE here, but we don't support it either.
+6442-        let columns = self.parse_view_columns()?;
+6443-        let mut options = CreateTableOptions::None;
+6444-        let with_options = self.parse_options(Keyword::WITH)?;
+6445-        if !with_options.is_empty() {
+6446-            options = CreateTableOptions::With(with_options);
+6447-        }
+6448-
+6449-        let cluster_by = if self.parse_keyword(Keyword::CLUSTER) {
+6450-            self.expect_keyword_is(Keyword::BY)?;
+6451-            self.parse_parenthesized_column_list(Optional, false)?
+6452-        } else {
+6453-            vec![]
+6454-        };
+6455-
+6456-        if dialect_of!(self is BigQueryDialect | GenericDialect) {
+6457-            if let Some(opts) = self.maybe_parse_options(Keyword::OPTIONS)? {
+6458-                if !opts.is_empty() {
+6459-                    options = CreateTableOptions::Options(opts);
+6460-                }
+6461-            };

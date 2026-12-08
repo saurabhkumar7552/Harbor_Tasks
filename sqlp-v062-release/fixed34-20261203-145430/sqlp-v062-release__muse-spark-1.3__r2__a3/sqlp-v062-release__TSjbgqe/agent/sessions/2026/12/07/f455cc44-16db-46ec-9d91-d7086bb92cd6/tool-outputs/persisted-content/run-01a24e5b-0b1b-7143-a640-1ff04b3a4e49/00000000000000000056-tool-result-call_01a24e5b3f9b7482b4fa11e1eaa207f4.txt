@@ -1,0 +1,2003 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+(4500 line(s) above)
+4501|        name: Ident,
+4502|        /// Columns or expressions to unpivot, optionally aliased.
+4503|        columns: Vec<ExprWithAlias>,
+4504|        /// Whether to include or exclude NULLs during unpivot.
+4505|        null_inclusion: Option<NullInclusion>,
+4506|        /// Optional alias for the resulting table.
+4507|        alias: Option<TableAlias>,
+4508|    },
+4509|    /// A `MATCH_RECOGNIZE` operation on a table.
+4510|    ///
+4511|    /// See <https://docs.snowflake.com/en/sql-reference/constructs/match_recognize>.
+4512|    MatchRecognize {
+4513|        /// The input table to apply `MATCH_RECOGNIZE` on.
+4514|        table: Box<TableFactor>,
+4515|        /// `PARTITION BY <expr> [, ... ]`
+4516|        partition_by: Vec<Expr>,
+4517|        /// `ORDER BY <expr> [, ... ]`
+4518|        order_by: Vec<OrderByExpr>,
+4519|        /// `MEASURES <expr> [AS] <alias> [, ... ]`
+4520|        measures: Vec<Measure>,
+4521|        /// `ONE ROW PER MATCH | ALL ROWS PER MATCH [ <option> ]`
+4522|        rows_per_match: Option<RowsPerMatch>,
+4523|        /// `AFTER MATCH SKIP <option>`
+4524|        after_match_skip: Option<AfterMatchSkip>,
+4525|        /// `PATTERN ( <pattern> )`
+4526|        pattern: MatchRecognizePattern,
+4527|        /// `DEFINE <symbol> AS <expr> [, ... ]`
+4528|        symbols: Vec<SymbolDefinition>,
+4529|        /// The alias for the table.
+4530|        alias: Option<TableAlias>,
+4531|    },
+4532|    /// The `XMLTABLE` table-valued function.
+4533|    /// Part of the SQL standard, supported by PostgreSQL, Oracle, and DB2.
+4534|    ///
+4535|    /// <https://www.postgresql.org/docs/15/functions-xml.html#FUNCTIONS-XML-PROCESSING>
+4536|    ///
+4537|    /// ```sql
+4538|    /// SELECT xmltable.*
+4539|    /// FROM xmldata,
+4540|    /// XMLTABLE('//ROWS/ROW'
+4541|    ///     PASSING data
+4542|    ///     COLUMNS id int PATH '@id',
+4543|    ///     ordinality FOR ORDINALITY,
+4544|    ///     "COUNTRY_NAME" text,
+4545|    ///     country_id text PATH 'COUNTRY_ID',
+4546|    ///     size_sq_km float PATH 'SIZE[@unit = "sq_km"]',
+4547|    ///     size_other text PATH 'concat(SIZE[@unit!="sq_km"], " ", SIZE[@unit!="sq_km"]/@unit)',
+4548|    ///     premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified'
+4549|    /// );
+4550|    /// ````
+4551|    XmlTable {
+4552|        /// Optional XMLNAMESPACES clause (empty if not present)
+4553|        namespaces: Vec<XmlNamespaceDefinition>,
+4554|        /// The row-generating XPath expression.
+4555|        row_expression: Expr,
+4556|        /// The PASSING clause specifying the document expression.
+4557|        passing: XmlPassingClause,
+4558|        /// The columns to be extracted from each generated row.
+4559|        columns: Vec<XmlTableColumn>,
+4560|        /// The alias for the table.
+4561|        alias: Option<TableAlias>,
+4562|    },
+4563|    /// Snowflake's SEMANTIC_VIEW function for semantic models.
+4564|    ///
+4565|    /// <https://docs.snowflake.com/en/sql-reference/constructs/semantic_view>
+4566|    ///
+4567|    /// ```sql
+4568|    /// SELECT * FROM SEMANTIC_VIEW(
+4569|    ///     tpch_analysis
+4570|    ///     DIMENSIONS customer.customer_market_segment
+4571|    ///     METRICS orders.order_average_value
+4572|    /// );
+4573|    /// ```
+4574|    SemanticView {
+4575|        /// The name of the semantic model
+4576|        name: ObjectName,
+4577|        /// List of dimensions or expression referring to dimensions (e.g. DATE_PART('year', col))
+4578|        dimensions: Vec<Expr>,
+4579|        /// List of metrics (references to objects like orders.value, value, orders.*)
+4580|        metrics: Vec<Expr>,
+4581|        /// List of facts or expressions referring to facts or dimensions.
+4582|        facts: Vec<Expr>,
+4583|        /// WHERE clause for filtering
+4584|        where_clause: Option<Expr>,
+4585|        /// The alias for the table
+4586|        alias: Option<TableAlias>,
+4587|    },
+4588|}
+4589|
+4590|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4591|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4592|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4593|/// `SEED` or `REPEATABLE` clause used with sampling.
+4594|pub struct TableSampleSeed {
+4595|    /// Seed modifier (e.g. `REPEATABLE` or `SEED`).
+4596|    pub modifier: TableSampleSeedModifier,
+4597|    /// The seed value expression.
+4598|    pub value: ValueWithSpan,
+4599|}
+4600|
+4601|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4602|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4603|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4604|/// Bucket-based sampling clause: `BUCKET <bucket> OUT OF <total> [ON <expr>]`.
+4605|pub struct TableSampleBucket {
+4606|    /// The bucket index expression.
+4607|    pub bucket: ValueWithSpan,
+4608|    /// The total number of buckets expression.
+4609|    pub total: ValueWithSpan,
+4610|    /// Optional `ON <expr>` specification.
+4611|    pub on: Option<Expr>,
+4612|}
+4613|
+4614|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4615|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4616|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4617|/// An alias for a table reference, optionally including an explicit `AS` and column names.
+4618|pub struct TableAlias {
+4619|    /// Tells whether the alias was introduced with an explicit, preceding "AS"
+4620|    /// keyword, e.g. `AS name`. Typically, the keyword is preceding the name
+4621|    /// (e.g. `.. FROM table AS t ..`).
+4622|    pub explicit: bool,
+4623|    /// Alias identifier for the table.
+4624|    pub name: Ident,
+4625|    /// Optional column aliases declared in parentheses after the table alias.
+4626|    pub columns: Vec<TableAliasColumnDef>,
+4627|    /// Optional PartiQL index alias declared with `AT`. For example:
+4628|    /// ```sql
+4629|    /// SELECT element, index FROM bar AS b, b.data.scalar_array AS element AT index
+4630|    /// ```
+4631|    /// See: <https://docs.aws.amazon.com/redshift/latest/dg/query-super.html>
+4632|    pub at: Option<Ident>,
+4633|}
+4634|
+4635|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4636|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4637|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4638|/// Specifies a table version selection, e.g. `FOR SYSTEM_TIME AS OF` or `AT(...)`.
+4639|pub enum TableVersion {
+4640|    /// When the table version is defined using `FOR SYSTEM_TIME AS OF`.
+4641|    /// For example: `SELECT * FROM tbl FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)`
+4642|    ForSystemTimeAsOf(Expr),
+4643|    /// When the table version is defined using `TIMESTAMP AS OF`.
+4644|    /// Databricks supports this syntax.
+4645|    /// For example: `SELECT * FROM tbl TIMESTAMP AS OF CURRENT_TIMESTAMP() - INTERVAL 1 HOUR`
+4646|    TimestampAsOf(Expr),
+4647|    /// When the table version is defined using `VERSION AS OF`.
+4648|    /// Databricks supports this syntax.
+4649|    /// For example: `SELECT * FROM tbl VERSION AS OF 2`
+4650|    VersionAsOf(Expr),
+4651|    /// When the table version is defined using a function.
+4652|    /// For example: `SELECT * FROM tbl AT(TIMESTAMP => '2020-08-14 09:30:00')`
+4653|    Function(Expr),
+4654|    /// Snowflake `CHANGES` clause for change tracking queries.
+4655|    /// For example:
+4656|    /// ```sql
+4657|    /// SELECT * FROM t
+4658|    ///   CHANGES(INFORMATION => DEFAULT)
+4659|    ///   AT(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
+4660|    ///   END(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
+4661|    /// ```
+4662|    /// <https://docs.snowflake.com/en/sql-reference/constructs/changes>
+4663|    Changes {
+4664|        /// The `CHANGES(INFORMATION => ...)` function-call expression.
+4665|        changes: Expr,
+4666|        /// The `AT(TIMESTAMP => ...)` function-call expression.
+4667|        at: Expr,
+4668|        /// The optional `END(TIMESTAMP => ...)` function-call expression.
+4669|        end: Option<Expr>,
+4670|    },
+4671|}
+4672|
+4673|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4674|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4675|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4676|/// The operator used for joining two tables, e.g. `INNER`, `LEFT`, `CROSS`, `ASOF`, etc.
+4677|pub enum JoinOperator {
+4678|    /// Generic `JOIN` with an optional constraint.
+4679|    Join(JoinConstraint),
+4680|    /// `INNER JOIN` with an optional constraint.
+4681|    Inner(JoinConstraint),
+4682|    /// `LEFT JOIN` with an optional constraint.
+4683|    Left(JoinConstraint),
+4684|    /// `LEFT OUTER JOIN` with an optional constraint.
+4685|    LeftOuter(JoinConstraint),
+4686|    /// `RIGHT JOIN` with an optional constraint.
+4687|    Right(JoinConstraint),
+4688|    /// `RIGHT OUTER JOIN` with an optional constraint.
+4689|    RightOuter(JoinConstraint),
+4690|    /// `FULL OUTER JOIN` with an optional constraint.
+4691|    FullOuter(JoinConstraint),
+4692|    /// `CROSS JOIN` (constraint usage is non-standard).
+4693|    CrossJoin(JoinConstraint),
+4694|    /// `SEMI JOIN` (non-standard)
+4695|    Semi(JoinConstraint),
+4696|    /// `LEFT SEMI JOIN` (non-standard)
+4697|    LeftSemi(JoinConstraint),
+4698|    /// `RIGHT SEMI JOIN` (non-standard)
+4699|    RightSemi(JoinConstraint),
+4700|    /// `ANTI JOIN` (non-standard)
+4701|    Anti(JoinConstraint),
+4702|    /// `LEFT ANTI JOIN` (non-standard)
+4703|    LeftAnti(JoinConstraint),
+4704|    /// `RIGHT ANTI JOIN` (non-standard)
+4705|    RightAnti(JoinConstraint),
+4706|    /// `CROSS APPLY` (non-standard)
+4707|    CrossApply,
+4708|    /// `OUTER APPLY` (non-standard)
+4709|    OuterApply,
+4710|    /// `ASOF` joins are used for joining time-series tables whose timestamp columns do not match exactly.
+4711|    ///
+4712|    /// See <https://docs.snowflake.com/en/sql-reference/constructs/asof-join>.
+4713|    AsOf {
+4714|        /// Condition used to match records in the `ASOF` join.
+4715|        match_condition: Expr,
+4716|        /// Additional constraint applied to the `ASOF` join.
+4717|        constraint: JoinConstraint,
+4718|    },
+4719|    /// `STRAIGHT_JOIN` (MySQL non-standard behavior)
+4720|    ///
+4721|    /// See <https://dev.mysql.com/doc/refman/8.4/en/join.html>.
+4722|    StraightJoin(JoinConstraint),
+4723|    /// ClickHouse: `ARRAY JOIN` for unnesting arrays inline.
+4724|    ///
+4725|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/array-join>.
+4726|    ArrayJoin,
+4727|    /// ClickHouse: `LEFT ARRAY JOIN` for unnesting arrays inline (preserves rows with empty arrays).
+4728|    LeftArrayJoin,
+4729|    /// ClickHouse: `INNER ARRAY JOIN` for unnesting arrays inline (filters rows with empty arrays).
+4730|    InnerArrayJoin,
+4731|}
+4732|
+4733|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4734|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4735|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4736|/// An explicit `VALUES` clause and its rows.
+4737|pub struct Values {
+4738|    /// Was there an explicit `ROW` keyword (MySQL)?
+4739|    /// <https://dev.mysql.com/doc/refman/8.0/en/values.html>
+4740|    pub explicit_row: bool,
+4741|    /// `true` if `VALUE` (singular) keyword was used instead of `VALUES`.
+4742|    /// <https://dev.mysql.com/doc/refman/9.2/en/insert.html>
+4743|    pub value_keyword: bool,
+4744|    /// The list of rows, each row is a list of expressions.
+4745|    pub rows: Vec<Parens<Vec<Expr>>>,
+4746|}
+4747|
+4748|/// A nested column in a JSON_TABLE column list
+4749|///
+4750|/// See <https://mariadb.com/kb/en/json_table/#nested-paths>
+4751|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4752|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4753|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4754|/// A nested column in a `JSON_TABLE` column list.
+4755|pub struct JsonTableNestedColumn {
+4756|    /// JSON path expression (must be a literal `Value`).
+4757|    pub path: ValueWithSpan,
+4758|    /// Columns extracted from the matched nested array.
+4759|    pub columns: Vec<JsonTableColumn>,
+4760|}
+4761|
+4762|/// A single column definition in MySQL's `JSON_TABLE` table valued function.
+4763|///
+4764|/// See <https://mariadb.com/kb/en/json_table/#path-columns>
+4765|///
+4766|/// ```sql
+4767|///         value VARCHAR(20) PATH '$'
+4768|/// ```
+4769|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4770|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4771|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4772|pub struct JsonTableNamedColumn {
+4773|    /// The name of the column to be extracted.
+4774|    pub name: Ident,
+4775|    /// The type of the column to be extracted.
+4776|    pub r#type: DataType,
+4777|    /// The path to the column to be extracted. Must be a literal string.
+4778|    pub path: ValueWithSpan,
+4779|    /// true if the column is a boolean set to true if the given path exists
+4780|    pub exists: bool,
+4781|    /// The empty handling clause of the column
+4782|    pub on_empty: Option<JsonTableColumnErrorHandling>,
+4783|    /// The error handling clause of the column
+4784|    pub on_error: Option<JsonTableColumnErrorHandling>,
+4785|}
+4786|
+4787|/// Stores the error handling clause of a `JSON_TABLE` table valued function:
+4788|/// {NULL | DEFAULT json_string | ERROR} ON {ERROR | EMPTY }
+4789|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4790|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4791|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4792|/// Error/empty-value handling for `JSON_TABLE` columns.
+4793|pub enum JsonTableColumnErrorHandling {
+4794|    /// `NULL` — return NULL when the path does not match.
+4795|    Null,
+4796|    /// `DEFAULT <value>` — use the provided `Value` as a default.
+4797|    Default(ValueWithSpan),
+4798|    /// `ERROR` — raise an error.
+4799|    Error,
+4800|}
+4801|
+4802|// ===== src/ast/table_constraints.rs =====
+4803|/// A table-level constraint, specified in a `CREATE TABLE` or an
+4804|/// `ALTER TABLE ADD <constraint>` statement.
+4805|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4806|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4807|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4808|pub enum TableConstraint {
+4809|    /// MySQL [definition][1] for `UNIQUE` constraints statements:\
+4810|    /// * `[CONSTRAINT [<name>]] UNIQUE <index_type_display> [<index_name>] [index_type] (<columns>) <index_options>`
+4811|    ///
+4812|    /// where:
+4813|    /// * [index_type][2] is `USING {BTREE | HASH}`
+4814|    /// * [index_options][3] is `{index_type | COMMENT 'string' | ... %currently unsupported stmts% } ...`
+4815|    /// * [index_type_display][4] is `[INDEX | KEY]`
+4816|    ///
+4817|    /// [1]: https://dev.mysql.com/doc/refman/8.3/en/create-table.html
+4818|    /// [2]: IndexType
+4819|    /// [3]: IndexOption
+4820|    /// [4]: KeyOrIndexDisplay
+4821|    Unique(UniqueConstraint),
+4822|    /// MySQL [definition][1] for `PRIMARY KEY` constraints statements:\
+4823|    /// * `[CONSTRAINT [<name>]] PRIMARY KEY [index_name] [index_type] (<columns>) <index_options>`
+4824|    ///
+4825|    /// Actually the specification have no `[index_name]` but the next query will complete successfully:
+4826|    /// ```sql
+4827|    /// CREATE TABLE unspec_table (
+4828|    ///   xid INT NOT NULL,
+4829|    ///   CONSTRAINT p_name PRIMARY KEY index_name USING BTREE (xid)
+4830|    /// );
+4831|    /// ```
+4832|    ///
+4833|    /// where:
+4834|    /// * [index_type][2] is `USING {BTREE | HASH}`
+4835|    /// * [index_options][3] is `{index_type | COMMENT 'string' | ... %currently unsupported stmts% } ...`
+4836|    ///
+4837|    /// [1]: https://dev.mysql.com/doc/refman/8.3/en/create-table.html
+4838|    /// [2]: IndexType
+4839|    /// [3]: IndexOption
+4840|    PrimaryKey(PrimaryKeyConstraint),
+4841|    /// A referential integrity constraint (`[ CONSTRAINT <name> ] FOREIGN KEY (<columns>)
+4842|    /// REFERENCES <foreign_table> (<referred_columns>)
+4843|    /// { [ON DELETE <referential_action>] [ON UPDATE <referential_action>] |
+4844|    ///   [ON UPDATE <referential_action>] [ON DELETE <referential_action>]
+4845|    /// }`).
+4846|    ForeignKey(ForeignKeyConstraint),
+4847|    /// `[ CONSTRAINT <name> ] CHECK (<expr>) [[NOT] ENFORCED]`
+4848|    Check(CheckConstraint),
+4849|    /// MySQLs [index definition][1] for index creation. Not present on ANSI so, for now, the usage
+4850|    /// is restricted to MySQL, as no other dialects that support this syntax were found.
+4851|    ///
+4852|    /// `{INDEX | KEY} [index_name] [index_type] (key_part,...) [index_option]...`
+4853|    ///
+4854|    /// [1]: https://dev.mysql.com/doc/refman/8.0/en/create-table.html
+4855|    Index(IndexConstraint),
+4856|    /// MySQLs [fulltext][1] definition. Since the [`SPATIAL`][2] definition is exactly the same,
+4857|    /// and MySQL displays both the same way, it is part of this definition as well.
+4858|    ///
+4859|    /// Supported syntax:
+4860|    ///
+4861|    /// ```markdown
+4862|    /// {FULLTEXT | SPATIAL} [INDEX | KEY] [index_name] (key_part,...)
+4863|    ///
+4864|    /// key_part: col_name
+4865|    /// ```
+4866|    ///
+4867|    /// [1]: https://dev.mysql.com/doc/refman/8.0/en/fulltext-natural-language.html
+4868|    /// [2]: https://dev.mysql.com/doc/refman/8.0/en/spatial-types.html
+4869|    FulltextOrSpatial(FullTextOrSpatialConstraint),
+4870|    /// PostgreSQL [definition][1] for promoting an existing unique index to a
+4871|    /// `PRIMARY KEY` constraint:
+4872|    ///
+4873|    /// `[ CONSTRAINT constraint_name ] PRIMARY KEY USING INDEX index_name
+4874|    ///   [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ]`
+4875|    ///
+4876|    /// [1]: https://www.postgresql.org/docs/current/sql-altertable.html
+4877|    PrimaryKeyUsingIndex(ConstraintUsingIndex),
+4878|    /// PostgreSQL [definition][1] for promoting an existing unique index to a
+4879|    /// `UNIQUE` constraint:
+4880|    ///
+4881|    /// `[ CONSTRAINT constraint_name ] UNIQUE USING INDEX index_name
+4882|    ///   [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ]`
+4883|    ///
+4884|    /// [1]: https://www.postgresql.org/docs/current/sql-altertable.html
+4885|    UniqueUsingIndex(ConstraintUsingIndex),
+4886|}
+4887|
+4888|/// PostgreSQL constraint that promotes an existing unique index to a table constraint.
+4889|///
+4890|/// `[ CONSTRAINT constraint_name ] { UNIQUE | PRIMARY KEY } USING INDEX index_name
+4891|///   [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ]`
+4892|///
+4893|/// See <https://www.postgresql.org/docs/current/sql-altertable.html>
+4894|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4895|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4896|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4897|pub struct ConstraintUsingIndex {
+4898|    /// Optional constraint name.
+4899|    pub name: Option<Ident>,
+4900|    /// The name of the existing unique index to promote.
+4901|    pub index_name: Ident,
+4902|    /// Optional characteristics like `DEFERRABLE`.
+4903|    pub characteristics: Option<ConstraintCharacteristics>,
+4904|}
+4905|
+4906|// ===== src/ast/value.rs =====
+4907|pub struct ValueWithSpan {
+4908|    /// The wrapped `Value`.
+4909|    pub value: Value,
+4910|    /// The source `Span` covering the token(s) that produced the value.
+4911|    pub span: Span,
+4912|}
+4913|
+4914|/// Primitive SQL values such as number and string
+4915|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4916|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4917|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4918|pub enum Value {
+4919|    /// Numeric literal
+4920|    #[cfg(not(feature = "bigdecimal"))]
+4921|    Number(String, bool),
+4922|    #[cfg(feature = "bigdecimal")]
+4923|    /// HINT: use `test_utils::number` to make an instance of
+4924|    /// Value::Number This might help if you your tests pass locally
+4925|    /// but fail on CI with the `--all-features` flag enabled
+4926|    /// Numeric literal (uses `BigDecimal` when the `bigdecimal` feature is enabled).
+4927|    Number(BigDecimal, bool),
+4928|    /// 'string value'
+4929|    SingleQuotedString(String),
+4930|    /// Dollar-quoted string literal, e.g. `$$...$$` or `$tag$...$tag$` (Postgres syntax).
+4931|    DollarQuotedString(DollarQuotedString),
+4932|    /// Triple single quoted strings: Example '''abc'''
+4933|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4934|    TripleSingleQuotedString(String),
+4935|    /// Triple double quoted strings: Example """abc"""
+4936|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4937|    TripleDoubleQuotedString(String),
+4938|    /// e'string value' (postgres extension)
+4939|    /// See [Postgres docs](https://www.postgresql.org/docs/8.3/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS)
+4940|    /// for more details.
+4941|    EscapedStringLiteral(String),
+4942|    /// u&'string value' (postgres extension)
+4943|    /// See [Postgres docs](https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-UESCAPE)
+4944|    /// for more details.
+4945|    UnicodeStringLiteral(String),
+4946|    /// B'string value'
+4947|    SingleQuotedByteStringLiteral(String),
+4948|    /// B"string value"
+4949|    DoubleQuotedByteStringLiteral(String),
+4950|    /// Triple single quoted literal with byte string prefix. Example `B'''abc'''`
+4951|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4952|    TripleSingleQuotedByteStringLiteral(String),
+4953|    /// Triple double quoted literal with byte string prefix. Example `B"""abc"""`
+4954|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4955|    TripleDoubleQuotedByteStringLiteral(String),
+4956|    /// Single quoted literal with raw string prefix. Example `R'abc'`
+4957|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4958|    SingleQuotedRawStringLiteral(String),
+4959|    /// Double quoted literal with raw string prefix. Example `R"abc"`
+4960|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4961|    DoubleQuotedRawStringLiteral(String),
+4962|    /// Triple single quoted literal with raw string prefix. Example `R'''abc'''`
+4963|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4964|    TripleSingleQuotedRawStringLiteral(String),
+4965|    /// Triple double quoted literal with raw string prefix. Example `R"""abc"""`
+4966|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/lexical#quoted_literals)
+4967|    TripleDoubleQuotedRawStringLiteral(String),
+4968|    /// N'string value'
+4969|    NationalStringLiteral(String),
+4970|    /// Quote delimited literal. Examples `Q'{ab'c}'`, `Q'|ab'c|'`, `Q'|ab|c|'`
+4971|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/Literals.html#GUID-1824CBAA-6E16-4921-B2A6-112FB02248DA)
+4972|    QuoteDelimitedStringLiteral(QuoteDelimitedString),
+4973|    /// "National" quote delimited literal. Examples `Q'{ab'c}'`, `Q'|ab'c|'`, `Q'|ab|c|'`
+4974|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/Literals.html#GUID-1824CBAA-6E16-4921-B2A6-112FB02248DA)
+4975|    NationalQuoteDelimitedStringLiteral(QuoteDelimitedString),
+4976|    /// X'hex value'
+4977|    HexStringLiteral(String),
+4978|
+4979|    /// Double quoted string literal, e.g. `"abc"`.
+4980|    DoubleQuotedString(String),
+4981|    /// Boolean value true or false
+4982|    Boolean(bool),
+4983|    /// `NULL` value
+4984|    Null,
+4985|    /// `?` or `$` Prepared statement arg placeholder
+4986|    Placeholder(String),
+4987|}
+4988|
+4989|// ===== src/dialect/clickhouse.rs =====
+4990|/// A [`Dialect`] for [ClickHouse](https://clickhouse.com/).
+4991|#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+4992|#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+4993|pub struct ClickHouseDialect {}
+4994|
+4995|impl Dialect for ClickHouseDialect {
+4996|    fn is_identifier_start(&self, ch: char) -> bool {
+4997|        // See https://clickhouse.com/docs/en/sql-reference/syntax/#syntax-identifiers
+4998|        ch.is_ascii_lowercase() || ch.is_ascii_uppercase() || ch == '_'
+4999|    }
+5000|
+5001|    fn is_identifier_part(&self, ch: char) -> bool {
+5002|        self.is_identifier_start(ch) || ch.is_ascii_digit()
+5003|    }
+5004|
+5005|    fn supports_string_literal_backslash_escape(&self) -> bool {
+5006|        true
+5007|    }
+5008|
+5009|    fn supports_select_wildcard_except(&self) -> bool {
+5010|        true
+5011|    }
+5012|
+5013|    fn describe_requires_table_keyword(&self) -> bool {
+5014|        true
+5015|    }
+5016|
+5017|    fn require_interval_qualifier(&self) -> bool {
+5018|        true
+5019|    }
+5020|
+5021|    fn supports_limit_comma(&self) -> bool {
+5022|        true
+5023|    }
+5024|
+5025|    fn supports_insert_table_function(&self) -> bool {
+5026|        true
+5027|    }
+5028|
+5029|    fn supports_insert_format(&self) -> bool {
+5030|        true
+5031|    }
+5032|
+5033|    fn supports_numeric_literal_underscores(&self) -> bool {
+5034|        true
+5035|    }
+5036|
+5037|    fn supports_partition_by_after_order_by(&self) -> bool {
+5038|        true
+5039|    }
+5040|
+5041|    fn supports_array_join_syntax(&self) -> bool {
+5042|        true
+5043|    }
+5044|
+5045|    // ClickHouse uses this for some FORMAT expressions in `INSERT` context, e.g. when inserting
+5046|    // with FORMAT JSONEachRow a raw JSON key-value expression is valid and expected.
+5047|    //
+5048|    // [ClickHouse formats](https://clickhouse.com/docs/en/interfaces/formats)
+5049|    fn supports_dictionary_syntax(&self) -> bool {
+5050|        true
+5051|    }
+5052|
+5053|    /// See <https://clickhouse.com/docs/en/sql-reference/functions#higher-order-functions---operator-and-lambdaparams-expr-function>
+5054|    fn supports_lambda_functions(&self) -> bool {
+5055|        true
+5056|    }
+5057|
+5058|    fn supports_from_first_select(&self) -> bool {
+5059|        true
+5060|    }
+5061|
+5062|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/order-by>
+5063|    fn supports_order_by_all(&self) -> bool {
+5064|        true
+5065|    }
+5066|
+5067|    // See <https://clickhouse.com/docs/en/sql-reference/aggregate-functions/grouping_function#grouping-sets>
+5068|    fn supports_group_by_expr(&self) -> bool {
+5069|        true
+5070|    }
+5071|
+5072|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/group-by#rollup-modifier>
+5073|    fn supports_group_by_with_modifier(&self) -> bool {
+5074|        true
+5075|    }
+5076|
+5077|    /// Supported since 2020.
+5078|    /// See <https://clickhouse.com/docs/whats-new/changelog/2020#backward-incompatible-change-2>
+5079|    fn supports_nested_comments(&self) -> bool {
+5080|        true
+5081|    }
+5082|
+5083|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/optimize>
+5084|    fn supports_optimize_table(&self) -> bool {
+5085|        true
+5086|    }
+5087|
+5088|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/prewhere>
+5089|    fn supports_prewhere(&self) -> bool {
+5090|        true
+5091|    }
+5092|
+5093|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/order-by#order-by-expr-with-fill-modifier>
+5094|    fn supports_with_fill(&self) -> bool {
+5095|        true
+5096|    }
+5097|
+5098|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/limit-by>
+5099|    fn supports_limit_by(&self) -> bool {
+5100|        true
+5101|    }
+5102|
+5103|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/order-by#order-by-expr-with-fill-modifier>
+5104|    fn supports_interpolate(&self) -> bool {
+5105|        true
+5106|    }
+5107|
+5108|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select#settings-in-select-query>
+5109|    fn supports_settings(&self) -> bool {
+5110|        true
+5111|    }
+5112|
+5113|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/format>
+5114|    fn supports_select_format(&self) -> bool {
+5115|        true
+5116|    }
+5117|
+5118|    /// See <https://clickhouse.com/docs/sql-reference/statements/select#replace>
+5119|    fn supports_select_wildcard_replace(&self) -> bool {
+5120|        true
+5121|    }
+5122|
+5123|    fn supports_comma_separated_trim(&self) -> bool {
+5124|        true
+5125|    }
+5126|}
+5127|
+5128|// ===== src/dialect/hive.rs =====
+5129|/// A [`Dialect`] for [Hive](https://hive.apache.org/).
+5130|#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+5131|#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+5132|pub struct HiveDialect {}
+5133|
+5134|impl Dialect for HiveDialect {
+5135|    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+5136|        (ch == '"') || (ch == '`')
+5137|    }
+5138|
+5139|    fn is_identifier_start(&self, ch: char) -> bool {
+5140|        ch.is_ascii_lowercase() || ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '$'
+5141|    }
+5142|
+5143|    fn is_identifier_part(&self, ch: char) -> bool {
+5144|        ch.is_ascii_lowercase()
+5145|            || ch.is_ascii_uppercase()
+5146|            || ch.is_ascii_digit()
+5147|            || ch == '_'
+5148|            || ch == '$'
+5149|            || ch == '{'
+5150|            || ch == '}'
+5151|    }
+5152|
+5153|    fn supports_filter_during_aggregation(&self) -> bool {
+5154|        true
+5155|    }
+5156|
+5157|    fn supports_numeric_prefix(&self) -> bool {
+5158|        true
+5159|    }
+5160|
+5161|    fn require_interval_qualifier(&self) -> bool {
+5162|        true
+5163|    }
+5164|
+5165|    /// See <https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=27362061#Tutorial-BuiltInOperators>
+5166|    fn supports_bang_not_operator(&self) -> bool {
+5167|        true
+5168|    }
+5169|
+5170|    /// See <https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=27362036#LanguageManualDML-Loadingfilesintotables>
+5171|    fn supports_load_data(&self) -> bool {
+5172|        true
+5173|    }
+5174|
+5175|    /// See <https://cwiki.apache.org/confluence/display/hive/languagemanual+sampling>
+5176|    fn supports_table_sample_before_alias(&self) -> bool {
+5177|        true
+5178|    }
+5179|
+5180|    /// See <https://cwiki.apache.org/confluence/pages/viewpage.action?pageId=30151323#EnhancedAggregation,Cube,GroupingandRollup-CubesandRollupsr>
+5181|    fn supports_group_by_with_modifier(&self) -> bool {
+5182|        true
+5183|    }
+5184|
+5185|    // TODO: The parsing of the FROM keyword seems wrong, as it happens within the CTE.
+5186|    // See https://github.com/apache/datafusion-sqlparser-rs/issues/2236 for more details.
+5187|    /// See <https://hive.apache.org/docs/latest/language/common-table-expression/>
+5188|    fn supports_from_first_insert(&self) -> bool {
+5189|        true
+5190|    }
+5191|}
+5192|
+5193|// ===== src/dialect/mod.rs =====
+5194|/// Encapsulates the differences between SQL implementations.
+5195|///
+5196|/// # SQL Dialects
+5197|///
+5198|/// SQL implementations deviate from one another, either due to
+5199|/// custom extensions or various historical reasons. This trait
+5200|/// encapsulates the parsing differences between dialects.
+5201|///
+5202|/// [`GenericDialect`] is the most permissive dialect, and parses the union of
+5203|/// all the other dialects, when there is no ambiguity. However, it does not
+5204|/// currently allow `CREATE TABLE` statements without types specified for all
+5205|/// columns; use [`SQLiteDialect`] if you require that.
+5206|///
+5207|/// # Examples
+5208|/// Most users create a [`Dialect`] directly, as shown on the [module
+5209|/// level documentation]:
+5210|///
+5211|/// ```
+5212|/// # use sqlparser::dialect::AnsiDialect;
+5213|/// let dialect = AnsiDialect {};
+5214|/// ```
+5215|///
+5216|/// It is also possible to dynamically create a [`Dialect`] from its
+5217|/// name. For example:
+5218|///
+5219|/// ```
+5220|/// # use sqlparser::dialect::{AnsiDialect, dialect_from_str};
+5221|/// let dialect = dialect_from_str("ansi").unwrap();
+5222|///
+5223|/// // Parsed dialect is an instance of `AnsiDialect`:
+5224|/// assert!(dialect.is::<AnsiDialect>());
+5225|/// ```
+5226|///
+5227|/// [module level documentation]: crate
+5228|pub trait Dialect: Debug + Any {
+5229|    /// Determine the [`TypeId`] of this dialect.
+5230|    ///
+5231|    /// By default, return the same [`TypeId`] as [`Any::type_id`]. Can be overridden by
+5232|    /// dialects that behave like other dialects (for example, when wrapping a dialect).
+5233|    fn dialect(&self) -> TypeId {
+5234|        self.type_id()
+5235|    }
+5236|
+5237|    /// Determine if a character starts a quoted identifier. The default
+5238|    /// implementation, accepting "double quoted" ids is both ANSI-compliant
+5239|    /// and appropriate for most dialects (with the notable exception of
+5240|    /// MySQL, MS SQL, and sqlite). You can accept one of characters listed
+5241|    /// in `Word::matching_end_quote` here
+5242|    fn is_delimited_identifier_start(&self, ch: char) -> bool {
+5243|        ch == '"' || ch == '`'
+5244|    }
+5245|
+5246|    /// Determine if a character starts a potential nested quoted identifier.
+5247|    /// Example: RedShift supports the following quote styles to all mean the same thing:
+5248|    /// ```sql
+5249|    /// SELECT 1 AS foo;
+5250|    /// SELECT 1 AS "foo";
+5251|    /// SELECT 1 AS [foo];
+5252|    /// SELECT 1 AS ["foo"];
+5253|    /// ```
+5254|    fn is_nested_delimited_identifier_start(&self, _ch: char) -> bool {
+5255|        false
+5256|    }
+5257|
+5258|    /// Only applicable whenever [`Self::is_nested_delimited_identifier_start`] returns true
+5259|    /// If the next sequence of tokens potentially represent a nested identifier, then this method
+5260|    /// returns a tuple containing the outer quote style, and if present, the inner (nested) quote style.
+5261|    ///
+5262|    /// Example (Redshift):
+5263|    /// ```text
+5264|    /// `["foo"]` => Some(`[`, Some(`"`))
+5265|    /// `[foo]` => Some(`[`, None)
+5266|    /// `[0]` => None
+5267|    /// `"foo"` => None
+5268|    /// ```
+5269|    fn peek_nested_delimited_identifier_quotes(
+5270|        &self,
+5271|        mut _chars: Peekable<Chars<'_>>,
+5272|    ) -> Option<(char, Option<char>)> {
+5273|        None
+5274|    }
+5275|
+5276|    /// Return the character used to quote identifiers.
+5277|    fn identifier_quote_style(&self, _identifier: &str) -> Option<char> {
+5278|        None
+5279|    }
+5280|
+5281|    /// Determine if a character is a valid start character for an unquoted identifier
+5282|    fn is_identifier_start(&self, ch: char) -> bool;
+5283|
+5284|    /// Determine if a character is a valid unquoted identifier character
+5285|    fn is_identifier_part(&self, ch: char) -> bool;
+5286|
+5287|    /// Most dialects do not have custom operators. Override this method to provide custom operators.
+5288|    fn is_custom_operator_part(&self, _ch: char) -> bool {
+5289|        false
+5290|    }
+5291|
+5292|    /// Determine if the dialect supports escaping characters via '\' in string literals.
+5293|    ///
+5294|    /// Some dialects like BigQuery and Snowflake support this while others like
+5295|    /// Postgres do not. Such that the following is accepted by the former but
+5296|    /// rejected by the latter.
+5297|    /// ```sql
+5298|    /// SELECT 'ab\'cd';
+5299|    /// ```
+5300|    ///
+5301|    /// Conversely, such dialects reject the following statement which
+5302|    /// otherwise would be valid in the other dialects.
+5303|    /// ```sql
+5304|    /// SELECT '\';
+5305|    /// ```
+5306|    fn supports_string_literal_backslash_escape(&self) -> bool {
+5307|        false
+5308|    }
+5309|
+5310|    /// Determine whether the dialect strips the backslash when escaping LIKE wildcards (%, _).
+5311|    ///
+5312|    /// [MySQL] has a special case when escaping single quoted strings which leaves these unescaped
+5313|    /// so they can be used in LIKE patterns without double-escaping (as is necessary in other
+5314|    /// escaping dialects, such as [Snowflake]). Generally, special characters have escaping rules
+5315|    /// causing them to be replaced with a different byte sequences (e.g. `'\0'` becoming the zero
+5316|    /// byte), and the default if an escaped character does not have a specific escaping rule is to
+5317|    /// strip the backslash (e.g. there is no rule for `h`, so `'\h' = 'h'`). MySQL's special case
+5318|    /// for ignoring LIKE wildcard escapes is to *not* strip the backslash, so that `'\%' = '\\%'`.
+5319|    /// This applies to all string literals though, not just those used in LIKE patterns.
+5320|    ///
+5321|    /// ```text
+5322|    /// mysql> select '\_', hex('\\'), hex('_'), hex('\_');
+5323|    /// +----+-----------+----------+-----------+
+5324|    /// | \_ | hex('\\') | hex('_') | hex('\_') |
+5325|    /// +----+-----------+----------+-----------+
+5326|    /// | \_ | 5C        | 5F       | 5C5F      |
+5327|    /// +----+-----------+----------+-----------+
+5328|    /// 1 row in set (0.00 sec)
+5329|    /// ```
+5330|    ///
+5331|    /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/string-literals.html
+5332|    /// [Snowflake]: https://docs.snowflake.com/en/sql-reference/functions/like#usage-notes
+5333|    fn ignores_wildcard_escapes(&self) -> bool {
+5334|        false
+5335|    }
+5336|
+5337|    /// Determine if the dialect supports string literals with `U&` prefix.
+5338|    /// This is used to specify Unicode code points in string literals.
+5339|    /// For example, in PostgreSQL, the following is a valid string literal:
+5340|    /// ```sql
+5341|    /// SELECT U&'\0061\0062\0063';
+5342|    /// ```
+5343|    /// This is equivalent to the string literal `'abc'`.
+5344|    /// See
+5345|    ///  - [Postgres docs](https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-UESCAPE)
+5346|    ///  - [H2 docs](http://www.h2database.com/html/grammar.html#string)
+5347|    fn supports_unicode_string_literal(&self) -> bool {
+5348|        false
+5349|    }
+5350|
+5351|    /// Does the dialect support `FILTER (WHERE expr)` for aggregate queries?
+5352|    fn supports_filter_during_aggregation(&self) -> bool {
+5353|        false
+5354|    }
+5355|
+5356|    /// Returns true if the dialect supports referencing another named window
+5357|    /// within a window clause declaration.
+5358|    ///
+5359|    /// Example
+5360|    /// ```sql
+5361|    /// SELECT * FROM mytable
+5362|    /// WINDOW mynamed_window AS another_named_window
+5363|    /// ```
+5364|    fn supports_window_clause_named_window_reference(&self) -> bool {
+5365|        false
+5366|    }
+5367|
+5368|    /// Returns true if the dialect supports `ARRAY_AGG() [WITHIN GROUP (ORDER BY)]` expressions.
+5369|    /// Otherwise, the dialect should expect an `ORDER BY` without the `WITHIN GROUP` clause, e.g. [`ANSI`]
+5370|    ///
+5371|    /// [`ANSI`]: https://jakewheat.github.io/sql-overview/sql-2016-foundation-grammar.html#array-aggregate-function
+5372|    fn supports_within_after_array_aggregation(&self) -> bool {
+5373|        false
+5374|    }
+5375|
+5376|    /// Returns true if the dialect supports `PARTITION BY` appearing after `ORDER BY`
+5377|    /// in a `CREATE TABLE` statement (in addition to the standard placement before `ORDER BY`).
+5378|    ///
+5379|    /// ClickHouse DDL uses this ordering:
+5380|    /// <https://clickhouse.com/docs/en/sql-reference/statements/create/table#partition-by>
+5381|    fn supports_partition_by_after_order_by(&self) -> bool {
+5382|        false
+5383|    }
+5384|
+5385|    /// Returns true if the dialect supports ClickHouse-style `ARRAY JOIN` / `LEFT ARRAY JOIN` /
+5386|    /// `INNER ARRAY JOIN` syntax for unnesting arrays inline.
+5387|    ///
+5388|    /// <https://clickhouse.com/docs/en/sql-reference/statements/select/array-join>
+5389|    fn supports_array_join_syntax(&self) -> bool {
+5390|        false
+5391|    }
+5392|
+5393|    /// Returns true if the dialects supports `group sets, roll up, or cube` expressions.
+5394|    fn supports_group_by_expr(&self) -> bool {
+5395|        false
+5396|    }
+5397|
+5398|    /// Returns true if the dialects supports `GROUP BY` modifiers prefixed by a `WITH` keyword.
+5399|    /// Example: `GROUP BY value WITH ROLLUP`.
+5400|    fn supports_group_by_with_modifier(&self) -> bool {
+5401|        false
+5402|    }
+5403|
+5404|    /// Indicates whether the dialect supports left-associative join parsing
+5405|    /// by default when parentheses are omitted in nested joins.
+5406|    ///
+5407|    /// Most dialects (like MySQL or Postgres) assume **left-associative** precedence,
+5408|    /// so a query like:
+5409|    ///
+5410|    /// ```sql
+5411|    /// SELECT * FROM t1 NATURAL JOIN t5 INNER JOIN t0 ON ...
+5412|    /// ```
+5413|    /// is interpreted as:
+5414|    /// ```sql
+5415|    /// ((t1 NATURAL JOIN t5) INNER JOIN t0 ON ...)
+5416|    /// ```
+5417|    /// and internally represented as a **flat list** of joins.
+5418|    ///
+5419|    /// In contrast, some dialects (e.g. **Snowflake**) assume **right-associative**
+5420|    /// precedence and interpret the same query as:
+5421|    /// ```sql
+5422|    /// (t1 NATURAL JOIN (t5 INNER JOIN t0 ON ...))
+5423|    /// ```
+5424|    /// which results in a **nested join** structure in the AST.
+5425|    ///
+5426|    /// If this method returns `false`, the parser must build nested join trees
+5427|    /// even in the absence of parentheses to reflect the correct associativity
+5428|    fn supports_left_associative_joins_without_parens(&self) -> bool {
+5429|        true
+5430|    }
+5431|
+5432|    /// Returns true if the dialect supports the `(+)` syntax for OUTER JOIN.
+5433|    fn supports_outer_join_operator(&self) -> bool {
+5434|        false
+5435|    }
+5436|
+5437|    /// Returns true if the dialect supports a join specification on CROSS JOIN.
+5438|    fn supports_cross_join_constraint(&self) -> bool {
+5439|        false
+5440|    }
+5441|
+5442|    /// Returns true if the dialect supports CONNECT BY.
+5443|    fn supports_connect_by(&self) -> bool {
+5444|        false
+5445|    }
+5446|
+5447|    /// Returns true if the dialect supports `EXECUTE IMMEDIATE` statements.
+5448|    fn supports_execute_immediate(&self) -> bool {
+5449|        false
+5450|    }
+5451|
+5452|    /// Returns true if the dialect supports the MATCH_RECOGNIZE operation.
+5453|    fn supports_match_recognize(&self) -> bool {
+5454|        false
+5455|    }
+5456|
+5457|    /// Returns true if the dialect supports `(NOT) IN ()` expressions
+5458|    fn supports_in_empty_list(&self) -> bool {
+5459|        false
+5460|    }
+5461|
+5462|    /// Returns true if the dialect supports `BEGIN {DEFERRED | IMMEDIATE | EXCLUSIVE | TRY | CATCH} [TRANSACTION]` statements
+5463|    fn supports_start_transaction_modifier(&self) -> bool {
+5464|        false
+5465|    }
+5466|
+5467|    /// Returns true if the dialect supports `END {TRY | CATCH}` statements
+5468|    fn supports_end_transaction_modifier(&self) -> bool {
+5469|        false
+5470|    }
+5471|
+5472|    /// Returns true if the dialect supports named arguments of the form `FUN(a = '1', b = '2')`.
+5473|    fn supports_named_fn_args_with_eq_operator(&self) -> bool {
+5474|        false
+5475|    }
+5476|
+5477|    /// Returns true if the dialect supports named arguments of the form `FUN(a : '1', b : '2')`.
+5478|    fn supports_named_fn_args_with_colon_operator(&self) -> bool {
+5479|        false
+5480|    }
+5481|
+5482|    /// Returns true if the dialect supports named arguments of the form `FUN(a := '1', b := '2')`.
+5483|    fn supports_named_fn_args_with_assignment_operator(&self) -> bool {
+5484|        false
+5485|    }
+5486|
+5487|    /// Returns true if the dialect supports named arguments of the form `FUN(a => '1', b => '2')`.
+5488|    fn supports_named_fn_args_with_rarrow_operator(&self) -> bool {
+5489|        true
+5490|    }
+5491|
+5492|    /// Returns true if dialect supports argument name as arbitrary expression.
+5493|    /// e.g. `FUN(LOWER('a'):'1',  b:'2')`
+5494|    /// Such function arguments are represented in the AST by the `FunctionArg::ExprNamed` variant,
+5495|    /// otherwise use the `FunctionArg::Named` variant (compatible reason).
+5496|    fn supports_named_fn_args_with_expr_name(&self) -> bool {
+5497|        false
+5498|    }
+5499|
+5500|    /// Returns true if the dialect supports identifiers starting with a numeric
+5501|    /// prefix such as tables named `59901_user_login`
+5502|    fn supports_numeric_prefix(&self) -> bool {
+5503|        false
+5504|    }
+5505|
+5506|    /// Returns true if the dialect supports numbers containing underscores, e.g. `10_000_000`
+5507|    fn supports_numeric_literal_underscores(&self) -> bool {
+5508|        false
+5509|    }
+5510|
+5511|    /// Returns true if the dialects supports specifying null treatment
+5512|    /// as part of a window function's parameter list as opposed
+5513|    /// to after the parameter list.
+5514|    ///
+5515|    /// i.e The following syntax returns true
+5516|    /// ```sql
+5517|    /// FIRST_VALUE(a IGNORE NULLS) OVER ()
+5518|    /// ```
+5519|    /// while the following syntax returns false
+5520|    /// ```sql
+5521|    /// FIRST_VALUE(a) IGNORE NULLS OVER ()
+5522|    /// ```
+5523|    fn supports_window_function_null_treatment_arg(&self) -> bool {
+5524|        false
+5525|    }
+5526|
+5527|    /// Returns true if the dialect supports defining structs or objects using a
+5528|    /// syntax like `{'x': 1, 'y': 2, 'z': 3}`.
+5529|    fn supports_dictionary_syntax(&self) -> bool {
+5530|        false
+5531|    }
+5532|
+5533|    /// Returns true if the dialect supports defining object using the
+5534|    /// syntax like `Map {1: 10, 2: 20}`.
+5535|    fn support_map_literal_syntax(&self) -> bool {
+5536|        false
+5537|    }
+5538|
+5539|    /// Returns true if the dialect supports lambda functions, for example:
+5540|    ///
+5541|    /// ```sql
+5542|    /// SELECT transform(array(1, 2, 3), x -> x + 1); -- returns [2,3,4]
+5543|    /// ```
+5544|    fn supports_lambda_functions(&self) -> bool {
+5545|        false
+5546|    }
+5547|
+5548|    /// Returns true if the dialect supports multiple variable assignment
+5549|    /// using parentheses in a `SET` variable declaration.
+5550|    ///
+5551|    /// ```sql
+5552|    /// SET (variable[, ...]) = (expression[, ...]);
+5553|    /// ```
+5554|    fn supports_parenthesized_set_variables(&self) -> bool {
+5555|        false
+5556|    }
+5557|
+5558|    /// Returns true if the dialect supports multiple `SET` statements
+5559|    /// in a single statement.
+5560|    ///
+5561|    /// ```sql
+5562|    /// SET variable = expression [, variable = expression];
+5563|    /// ```
+5564|    fn supports_comma_separated_set_assignments(&self) -> bool {
+5565|        false
+5566|    }
+5567|
+5568|    /// Returns true if the dialect supports `ORDER BY` in `UPDATE` statements.
+5569|    ///
+5570|    /// ```sql
+5571|    /// UPDATE foo SET bar = false WHERE foo = true ORDER BY foo ASC;
+5572|    /// ```
+5573|    /// See <https://dev.mysql.com/doc/refman/8.4/en/update.html>
+5574|    fn supports_update_order_by(&self) -> bool {
+5575|        false
+5576|    }
+5577|
+5578|    /// Returns true if the dialect supports an `EXCEPT` clause following a
+5579|    /// wildcard in a select list.
+5580|    ///
+5581|    /// For example
+5582|    /// ```sql
+5583|    /// SELECT * EXCEPT order_id FROM orders;
+5584|    /// ```
+5585|    fn supports_select_wildcard_except(&self) -> bool {
+5586|        false
+5587|    }
+5588|
+5589|    /// Returns true if the dialect has a CONVERT function which accepts a type first
+5590|    /// and an expression second, e.g. `CONVERT(varchar, 1)`
+5591|    fn convert_type_before_value(&self) -> bool {
+5592|        false
+5593|    }
+5594|
+5595|    /// Returns true if the dialect supports triple quoted string
+5596|    /// e.g. `"""abc"""`
+5597|    fn supports_triple_quoted_string(&self) -> bool {
+5598|        false
+5599|    }
+5600|
+5601|    /// Dialect-specific prefix parser override
+5602|    fn parse_prefix(&self, _parser: &mut Parser) -> Option<Result<Expr, ParserError>> {
+5603|        // return None to fall back to the default behavior
+5604|        None
+5605|    }
+5606|
+5607|    /// Does the dialect support trailing commas around the query?
+5608|    fn supports_trailing_commas(&self) -> bool {
+5609|        false
+5610|    }
+5611|
+5612|    /// Does the dialect support parsing `LIMIT 1, 2` as `LIMIT 2 OFFSET 1`?
+5613|    fn supports_limit_comma(&self) -> bool {
+5614|        false
+5615|    }
+5616|
+5617|    /// Returns true if the dialect supports concatenating of string literal
+5618|    /// Example: `SELECT 'Hello ' "world" => SELECT 'Hello world'`
+5619|    fn supports_string_literal_concatenation(&self) -> bool {
+5620|        false
+5621|    }
+5622|
+5623|    /// Returns true if the dialect supports concatenating string literals with a newline.
+5624|    /// For example, the following statement would return `true`:
+5625|    /// ```sql
+5626|    /// SELECT 'abc' in (
+5627|    ///   'a'
+5628|    ///   'b'
+5629|    ///   'c'
+5630|    /// );
+5631|    /// ```
+5632|    fn supports_string_literal_concatenation_with_newline(&self) -> bool {
+5633|        false
+5634|    }
+5635|
+5636|    /// Does the dialect support trailing commas in the projection list?
+5637|    fn supports_projection_trailing_commas(&self) -> bool {
+5638|        self.supports_trailing_commas()
+5639|    }
+5640|
+5641|    /// Returns true if the dialect supports trailing commas in the `FROM` clause of a `SELECT` statement.
+5642|    /// Example: `SELECT 1 FROM T, U, LIMIT 1`
+5643|    fn supports_from_trailing_commas(&self) -> bool {
+5644|        false
+5645|    }
+5646|
+5647|    /// Returns true if the dialect supports trailing commas in the
+5648|    /// column definitions list of a `CREATE` statement.
+5649|    /// Example: `CREATE TABLE T (x INT, y TEXT,)`
+5650|    fn supports_column_definition_trailing_commas(&self) -> bool {
+5651|        false
+5652|    }
+5653|
+5654|    /// Returns true if the dialect supports double dot notation for object names
+5655|    ///
+5656|    /// Example
+5657|    /// ```sql
+5658|    /// SELECT * FROM db_name..table_name
+5659|    /// ```
+5660|    fn supports_object_name_double_dot_notation(&self) -> bool {
+5661|        false
+5662|    }
+5663|
+5664|    /// Return true if the dialect supports the STRUCT literal
+5665|    ///
+5666|    /// Example
+5667|    /// ```sql
+5668|    /// SELECT STRUCT(1 as one, 'foo' as foo, false)
+5669|    /// ```
+5670|    fn supports_struct_literal(&self) -> bool {
+5671|        false
+5672|    }
+5673|
+5674|    /// Return true if the dialect supports empty projections in SELECT statements
+5675|    ///
+5676|    /// Example
+5677|    /// ```sql
+5678|    /// SELECT from table_name
+5679|    /// ```
+5680|    fn supports_empty_projections(&self) -> bool {
+5681|        false
+5682|    }
+5683|
+5684|    /// Return true if the dialect supports wildcard expansion on
+5685|    /// arbitrary expressions in projections.
+5686|    ///
+5687|    /// Example:
+5688|    /// ```sql
+5689|    /// SELECT STRUCT<STRING>('foo').* FROM T
+5690|    /// ```
+5691|    fn supports_select_expr_star(&self) -> bool {
+5692|        false
+5693|    }
+5694|
+5695|    /// Return true if the dialect supports "FROM-first" selects.
+5696|    ///
+5697|    /// Example:
+5698|    /// ```sql
+5699|    /// FROM table
+5700|    /// SELECT *
+5701|    /// ```
+5702|    fn supports_from_first_select(&self) -> bool {
+5703|        false
+5704|    }
+5705|
+5706|    /// Return true if the dialect supports "FROM-first" inserts.
+5707|    ///
+5708|    /// Example:
+5709|    /// ```sql
+5710|    /// WITH cte AS (SELECT key FROM src)
+5711|    /// FROM cte
+5712|    /// INSERT OVERWRITE table my_table
+5713|    /// SELECT *
+5714|    ///
+5715|    /// See <https://hive.apache.org/docs/latest/language/common-table-expression/>
+5716|    /// ```
+5717|    fn supports_from_first_insert(&self) -> bool {
+5718|        false
+5719|    }
+5720|
+5721|    /// Return true if the dialect supports pipe operator.
+5722|    ///
+5723|    /// Example:
+5724|    /// ```sql
+5725|    /// SELECT *
+5726|    /// FROM table
+5727|    /// |> limit 1
+5728|    /// ```
+5729|    ///
+5730|    /// See <https://cloud.google.com/bigquery/docs/pipe-syntax-guide#basic_syntax>
+5731|    fn supports_pipe_operator(&self) -> bool {
+5732|        false
+5733|    }
+5734|
+5735|    /// Does the dialect support MySQL-style `'user'@'host'` grantee syntax?
+5736|    fn supports_user_host_grantee(&self) -> bool {
+5737|        false
+5738|    }
+5739|
+5740|    /// Does the dialect support the `MATCH() AGAINST()` syntax?
+5741|    fn supports_match_against(&self) -> bool {
+5742|        false
+5743|    }
+5744|
+5745|    /// Returns true if the dialect supports an exclude option
+5746|    /// following a wildcard in the projection section. For example:
+5747|    /// `SELECT * EXCLUDE col1 FROM tbl`.
+5748|    ///
+5749|    /// [Redshift](https://docs.aws.amazon.com/redshift/latest/dg/r_EXCLUDE_list.html)
+5750|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/sql/select)
+5751|    fn supports_select_wildcard_exclude(&self) -> bool {
+5752|        false
+5753|    }
+5754|
+5755|    /// Returns true if the dialect supports an exclude option
+5756|    /// as the last item in the projection section, not necessarily
+5757|    /// after a wildcard. For example:
+5758|    /// `SELECT *, c1, c2 EXCLUDE c3 FROM tbl`
+5759|    ///
+5760|    /// [Redshift](https://docs.aws.amazon.com/redshift/latest/dg/r_EXCLUDE_list.html)
+5761|    fn supports_select_exclude(&self) -> bool {
+5762|        false
+5763|    }
+5764|
+5765|    /// Returns true if the dialect supports specifying multiple options
+5766|    /// in a `CREATE TABLE` statement for the structure of the new table. For example:
+5767|    /// `CREATE TABLE t (a INT, b INT) AS SELECT 1 AS b, 2 AS a`
+5768|    fn supports_create_table_multi_schema_info_sources(&self) -> bool {
+5769|        false
+5770|    }
+5771|
+5772|    /// Returns true if the dialect supports MySQL-specific SELECT modifiers
+5773|    /// like `HIGH_PRIORITY`, `STRAIGHT_JOIN`, `SQL_SMALL_RESULT`, etc.
+5774|    ///
+5775|    /// For example:
+5776|    /// ```sql
+5777|    /// SELECT HIGH_PRIORITY STRAIGHT_JOIN SQL_SMALL_RESULT * FROM t1 JOIN t2 ON ...
+5778|    /// ```
+5779|    ///
+5780|    /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/select.html)
+5781|    fn supports_select_modifiers(&self) -> bool {
+5782|        false
+5783|    }
+5784|
+5785|    /// Dialect-specific infix parser override
+5786|    ///
+5787|    /// This method is called to parse the next infix expression.
+5788|    ///
+5789|    /// If `None` is returned, falls back to the default behavior.
+5790|    fn parse_infix(
+5791|        &self,
+5792|        _parser: &mut Parser,
+5793|        _expr: &Expr,
+5794|        _precedence: u8,
+5795|    ) -> Option<Result<Expr, ParserError>> {
+5796|        // return None to fall back to the default behavior
+5797|        None
+5798|    }
+5799|
+5800|    /// Dialect-specific precedence override
+5801|    ///
+5802|    /// This method is called to get the precedence of the next token.
+5803|    ///
+5804|    /// If `None` is returned, falls back to the default behavior.
+5805|    fn get_next_precedence(&self, _parser: &Parser) -> Option<Result<u8, ParserError>> {
+5806|        // return None to fall back to the default behavior
+5807|        None
+5808|    }
+5809|
+5810|    /// Get the precedence of the next token, looking at the full token stream.
+5811|    ///
+5812|    /// A higher number => higher precedence
+5813|    ///
+5814|    /// See [`Self::get_next_precedence`] to override the behavior for just the
+5815|    /// next token.
+5816|    ///
+5817|    /// The default implementation is used for many dialects, but can be
+5818|    /// overridden to provide dialect-specific behavior.
+5819|    fn get_next_precedence_default(&self, parser: &Parser) -> Result<u8, ParserError> {
+5820|        if let Some(precedence) = self.get_next_precedence(parser) {
+5821|            return precedence;
+5822|        }
+5823|        macro_rules! p {
+5824|            ($precedence:ident) => {
+5825|                self.prec_value(Precedence::$precedence)
+5826|            };
+5827|        }
+5828|
+5829|        let token = parser.peek_token_ref();
+5830|        debug!("get_next_precedence_full() {token:?}");
+5831|        match &token.token {
+5832|            Token::Word(w) if w.keyword == Keyword::OR => Ok(p!(Or)),
+5833|            Token::Word(w) if w.keyword == Keyword::AND => Ok(p!(And)),
+5834|            Token::Word(w) if w.keyword == Keyword::XOR => Ok(p!(Xor)),
+5835|
+5836|            Token::Word(w) if w.keyword == Keyword::AT => {
+5837|                match (
+5838|                    &parser.peek_nth_token_ref(1).token,
+5839|                    &parser.peek_nth_token_ref(2).token,
+5840|                ) {
+5841|                    (Token::Word(w), Token::Word(w2))
+5842|                        if w.keyword == Keyword::TIME && w2.keyword == Keyword::ZONE =>
+5843|                    {
+5844|                        Ok(p!(AtTz))
+5845|                    }
+5846|                    _ => Ok(self.prec_unknown()),
+5847|                }
+5848|            }
+5849|
+5850|            Token::Word(w) if w.keyword == Keyword::NOT => {
+5851|                match &parser.peek_nth_token_ref(1).token {
+5852|                    // The precedence of NOT varies depending on keyword that
+5853|                    // follows it. If it is followed by IN, BETWEEN, or LIKE,
+5854|                    // it takes on the precedence of those tokens. Otherwise, it
+5855|                    // is not an infix operator, and therefore has zero
+5856|                    // precedence.
+5857|                    Token::Word(w) if w.keyword == Keyword::IN => Ok(p!(Between)),
+5858|                    Token::Word(w) if w.keyword == Keyword::BETWEEN => Ok(p!(Between)),
+5859|                    Token::Word(w) if w.keyword == Keyword::LIKE => Ok(p!(Like)),
+5860|                    Token::Word(w) if w.keyword == Keyword::ILIKE => Ok(p!(Like)),
+5861|                    Token::Word(w) if w.keyword == Keyword::RLIKE => Ok(p!(Like)),
+5862|                    Token::Word(w) if w.keyword == Keyword::REGEXP => Ok(p!(Like)),
+5863|                    Token::Word(w) if w.keyword == Keyword::MATCH => Ok(p!(Like)),
+5864|                    Token::Word(w) if w.keyword == Keyword::SIMILAR => Ok(p!(Like)),
+5865|                    Token::Word(w) if w.keyword == Keyword::MEMBER => Ok(p!(Like)),
+5866|                    Token::Word(w)
+5867|                        if w.keyword == Keyword::NULL && !parser.in_column_definition_state() =>
+5868|                    {
+5869|                        Ok(p!(Is))
+5870|                    }
+5871|                    _ => Ok(self.prec_unknown()),
+5872|                }
+5873|            }
+5874|            Token::Word(w) if w.keyword == Keyword::NOTNULL && self.supports_notnull_operator() => {
+5875|                Ok(p!(Is))
+5876|            }
+5877|            Token::Word(w) if w.keyword == Keyword::IS => Ok(p!(Is)),
+5878|            Token::Word(w) if w.keyword == Keyword::IN => Ok(p!(Between)),
+5879|            Token::Word(w) if w.keyword == Keyword::BETWEEN => Ok(p!(Between)),
+5880|            Token::Word(w) if w.keyword == Keyword::OVERLAPS => Ok(p!(Between)),
+5881|            Token::Word(w) if w.keyword == Keyword::LIKE => Ok(p!(Like)),
+5882|            Token::Word(w) if w.keyword == Keyword::ILIKE => Ok(p!(Like)),
+5883|            Token::Word(w) if w.keyword == Keyword::RLIKE => Ok(p!(Like)),
+5884|            Token::Word(w) if w.keyword == Keyword::REGEXP => Ok(p!(Like)),
+5885|            Token::Word(w) if w.keyword == Keyword::MATCH => Ok(p!(Like)),
+5886|            Token::Word(w) if w.keyword == Keyword::SIMILAR => Ok(p!(Like)),
+5887|            Token::Word(w) if w.keyword == Keyword::MEMBER => Ok(p!(Like)),
+5888|            Token::Word(w) if w.keyword == Keyword::OPERATOR => Ok(p!(Between)),
+5889|            Token::Word(w) if w.keyword == Keyword::DIV => Ok(p!(MulDivModOp)),
+5890|            Token::Period => Ok(p!(Period)),
+5891|            Token::Assignment
+5892|            | Token::Eq
+5893|            | Token::Lt
+5894|            | Token::LtEq
+5895|            | Token::Neq
+5896|            | Token::Gt
+5897|            | Token::GtEq
+5898|            | Token::DoubleEq
+5899|            | Token::Tilde
+5900|            | Token::TildeAsterisk
+5901|            | Token::ExclamationMarkTilde
+5902|            | Token::ExclamationMarkTildeAsterisk
+5903|            | Token::DoubleTilde
+5904|            | Token::DoubleTildeAsterisk
+5905|            | Token::ExclamationMarkDoubleTilde
+5906|            | Token::ExclamationMarkDoubleTildeAsterisk
+5907|            | Token::Spaceship => Ok(p!(Eq)),
+5908|            Token::Pipe
+5909|            | Token::QuestionMarkDash
+5910|            | Token::DoubleSharp
+5911|            | Token::Overlap
+5912|            | Token::AmpersandLeftAngleBracket
+5913|            | Token::AmpersandRightAngleBracket
+5914|            | Token::QuestionMarkDashVerticalBar
+5915|            | Token::AmpersandLeftAngleBracketVerticalBar
+5916|            | Token::VerticalBarAmpersandRightAngleBracket
+5917|            | Token::TwoWayArrow
+5918|            | Token::LeftAngleBracketCaret
+5919|            | Token::RightAngleBracketCaret
+5920|            | Token::QuestionMarkSharp
+5921|            | Token::QuestionMarkDoubleVerticalBar
+5922|            | Token::QuestionPipe
+5923|            | Token::TildeEqual
+5924|            | Token::AtSign
+5925|            | Token::ShiftLeftVerticalBar
+5926|            | Token::VerticalBarShiftRight => Ok(p!(Pipe)),
+5927|            Token::Caret | Token::Sharp | Token::ShiftRight | Token::ShiftLeft => Ok(p!(Caret)),
+5928|            Token::Ampersand => Ok(p!(Ampersand)),
+5929|            Token::Plus | Token::Minus => Ok(p!(PlusMinus)),
+5930|            Token::Mul | Token::Div | Token::DuckIntDiv | Token::Mod | Token::StringConcat => {
+5931|                Ok(p!(MulDivModOp))
+5932|            }
+5933|            Token::DoubleColon | Token::ExclamationMark | Token::LBracket | Token::CaretAt => {
+5934|                Ok(p!(DoubleColon))
+5935|            }
+5936|            Token::Colon => match &parser.peek_nth_token_ref(1).token {
+5937|                // When colon is followed by a string or a number, it's usually in MAP syntax.
+5938|                Token::SingleQuotedString(_) | Token::Number(_, _) => Ok(self.prec_unknown()),
+5939|                // In other cases, it's used in semi-structured data traversal like in variant or JSON
+5940|                // string columns. See `JsonAccess`.
+5941|                _ => Ok(p!(Colon)),
+5942|            },
+5943|            Token::Arrow
+5944|            | Token::LongArrow
+5945|            | Token::HashArrow
+5946|            | Token::HashLongArrow
+5947|            | Token::AtArrow
+5948|            | Token::ArrowAt
+5949|            | Token::HashMinus
+5950|            | Token::AtQuestion
+5951|            | Token::AtAt
+5952|            | Token::Question
+5953|            | Token::QuestionAnd
+5954|            | Token::CustomBinaryOperator(_) => Ok(p!(PgOther)),
+5955|            _ => Ok(self.prec_unknown()),
+5956|        }
+5957|    }
+5958|
+5959|    /// Dialect-specific statement parser override
+5960|    ///
+5961|    /// This method is called to parse the next statement.
+5962|    ///
+5963|    /// If `None` is returned, falls back to the default behavior.
+5964|    fn parse_statement(&self, _parser: &mut Parser) -> Option<Result<Statement, ParserError>> {
+5965|        // return None to fall back to the default behavior
+5966|        None
+5967|    }
+5968|
+5969|    /// Dialect-specific column option parser override
+5970|    ///
+5971|    /// This method is called to parse the next column option.
+5972|    ///
+5973|    /// If `None` is returned, falls back to the default behavior.
+5974|    fn parse_column_option(
+5975|        &self,
+5976|        _parser: &mut Parser,
+5977|    ) -> Result<Option<Result<Option<ColumnOption>, ParserError>>, ParserError> {
+5978|        // return None to fall back to the default behavior
+5979|        Ok(None)
+5980|    }
+5981|
+5982|    /// Decide the lexical Precedence of operators.
+5983|    ///
+5984|    /// Uses (APPROXIMATELY) <https://www.postgresql.org/docs/7.0/operators.htm#AEN2026> as a reference
+5985|    fn prec_value(&self, prec: Precedence) -> u8 {
+5986|        match prec {
+5987|            Precedence::Period => 100,
+5988|            Precedence::DoubleColon => 50,
+5989|            Precedence::AtTz => 41,
+5990|            Precedence::MulDivModOp => 40,
+5991|            Precedence::PlusMinus => 30,
+5992|            Precedence::Xor => 24,
+5993|            Precedence::Ampersand => 23,
+5994|            Precedence::Caret => 22,
+5995|            Precedence::Pipe => 21,
+5996|            Precedence::Colon => 21,
+5997|            Precedence::Between => 20,
+5998|            Precedence::Eq => 20,
+5999|            Precedence::Like => 19,
+6000|            Precedence::Is => 17,
+6001|            Precedence::PgOther => 16,
+6002|            Precedence::UnaryNot => 15,
+6003|            Precedence::And => 10,
+6004|            Precedence::Or => 5,
+6005|        }
+6006|    }
+6007|
+6008|    /// Returns the precedence when the precedence is otherwise unknown
+6009|    fn prec_unknown(&self) -> u8 {
+6010|        0
+6011|    }
+6012|
+6013|    /// Returns true if this dialect requires the `TABLE` keyword after `DESCRIBE`
+6014|    ///
+6015|    /// Defaults to false.
+6016|    ///
+6017|    /// If true, the following statement is valid: `DESCRIBE TABLE my_table`
+6018|    /// If false, the following statements are valid: `DESCRIBE my_table` and `DESCRIBE table`
+6019|    fn describe_requires_table_keyword(&self) -> bool {
+6020|        false
+6021|    }
+6022|
+6023|    /// Returns true if this dialect allows the `EXTRACT` function to words other than [`Keyword`].
+6024|    fn allow_extract_custom(&self) -> bool {
+6025|        false
+6026|    }
+6027|
+6028|    /// Returns true if this dialect allows the `EXTRACT` function to use single quotes in the part being extracted.
+6029|    fn allow_extract_single_quotes(&self) -> bool {
+6030|        false
+6031|    }
+6032|
+6033|    /// Returns true if this dialect supports the `EXTRACT` function
+6034|    /// with a comma separator instead of `FROM`.
+6035|    ///
+6036|    /// Example:
+6037|    /// ```sql
+6038|    /// SELECT EXTRACT(YEAR, date_column) FROM table;
+6039|    /// ```
+6040|    ///
+6041|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/functions/extract)
+6042|    fn supports_extract_comma_syntax(&self) -> bool {
+6043|        false
+6044|    }
+6045|
+6046|    /// Returns true if this dialect supports a subquery passed to a function
+6047|    /// as the only argument without enclosing parentheses.
+6048|    ///
+6049|    /// Example:
+6050|    /// ```sql
+6051|    /// SELECT FLATTEN(SELECT * FROM tbl);
+6052|    /// ```
+6053|    ///
+6054|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/functions/flatten)
+6055|    fn supports_subquery_as_function_arg(&self) -> bool {
+6056|        false
+6057|    }
+6058|
+6059|    /// Returns true if this dialect supports the `COMMENT` clause in
+6060|    /// `CREATE VIEW` statements using the `COMMENT = 'comment'` syntax.
+6061|    ///
+6062|    /// Example:
+6063|    /// ```sql
+6064|    /// CREATE VIEW v COMMENT = 'my comment' AS SELECT 1;
+6065|    /// ```
+6066|    ///
+6067|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/sql/create-view#optional-parameters)
+6068|    fn supports_create_view_comment_syntax(&self) -> bool {
+6069|        false
+6070|    }
+6071|
+6072|    /// Returns true if this dialect supports the `ARRAY` type without
+6073|    /// specifying an element type.
+6074|    ///
+6075|    /// Example:
+6076|    /// ```sql
+6077|    /// CREATE TABLE t (a ARRAY);
+6078|    /// ```
+6079|    ///
+6080|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/data-types-semistructured#array)
+6081|    fn supports_array_typedef_without_element_type(&self) -> bool {
+6082|        false
+6083|    }
+6084|
+6085|    /// Returns true if this dialect supports extra parentheses around
+6086|    /// lone table names or derived tables in the `FROM` clause.
+6087|    ///
+6088|    /// Example:
+6089|    /// ```sql
+6090|    /// SELECT * FROM (mytable);
+6091|    /// SELECT * FROM ((SELECT 1));
+6092|    /// SELECT * FROM (mytable) AS alias;
+6093|    /// ```
+6094|    ///
+6095|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/from)
+6096|    fn supports_parens_around_table_factor(&self) -> bool {
+6097|        false
+6098|    }
+6099|
+6100|    /// Returns true if this dialect supports `VALUES` as a table factor
+6101|    /// without requiring parentheses around the entire clause.
+6102|    ///
+6103|    /// Example:
+6104|    /// ```sql
+6105|    /// SELECT * FROM VALUES (1, 'a'), (2, 'b') AS t (col1, col2);
+6106|    /// ```
+6107|    ///
+6108|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/values)
+6109|    /// [Databricks](https://docs.databricks.com/en/sql/language-manual/sql-ref-syntax-qry-select-values.html)
+6110|    fn supports_values_as_table_factor(&self) -> bool {
+6111|        false
+6112|    }
+6113|
+6114|    /// Returns true if this dialect allows dollar placeholders
+6115|    /// e.g. `SELECT $var` (SQLite)
+6116|    fn supports_dollar_placeholder(&self) -> bool {
+6117|        false
+6118|    }
+6119|
+6120|    /// Returns true if this dialect supports `$` as a prefix for money literals
+6121|    /// e.g. `SELECT $123.45` (SQL Server)
+6122|    fn supports_dollar_as_money_prefix(&self) -> bool {
+6123|        false
+6124|    }
+6125|
+6126|    /// Does the dialect support with clause in create index statement?
+6127|    /// e.g. `CREATE INDEX idx ON t WITH (key = value, key2)`
+6128|    fn supports_create_index_with_clause(&self) -> bool {
+6129|        false
+6130|    }
+6131|
+6132|    /// Whether `INTERVAL` expressions require units (called "qualifiers" in the ANSI SQL spec) to be specified,
+6133|    /// e.g. `INTERVAL 1 DAY` vs `INTERVAL 1`.
+6134|    ///
+6135|    /// Expressions within intervals (e.g. `INTERVAL '1' + '1' DAY`) are only allowed when units are required.
+6136|    ///
+6137|    /// See <https://github.com/sqlparser-rs/sqlparser-rs/pull/1398> for more information.
+6138|    ///
+6139|    /// When `true`:
+6140|    /// * `INTERVAL '1' DAY` is VALID
+6141|    /// * `INTERVAL 1 + 1 DAY` is VALID
+6142|    /// * `INTERVAL '1' + '1' DAY` is VALID
+6143|    /// * `INTERVAL '1'` is INVALID
+6144|    ///
+6145|    /// When `false`:
+6146|    /// * `INTERVAL '1'` is VALID
+6147|    /// * `INTERVAL '1' DAY` is VALID — unit is not required, but still allowed
+6148|    /// * `INTERVAL 1 + 1 DAY` is INVALID
+6149|    fn require_interval_qualifier(&self) -> bool {
+6150|        false
+6151|    }
+6152|
+6153|    /// Returns true if the dialect supports `EXPLAIN` statements with utility options
+6154|    /// e.g. `EXPLAIN (ANALYZE TRUE, BUFFERS TRUE) SELECT * FROM tbl;`
+6155|    fn supports_explain_with_utility_options(&self) -> bool {
+6156|        false
+6157|    }
+6158|
+6159|    /// Returns true if the dialect supports `ASC` and `DESC` in column definitions
+6160|    /// e.g. `CREATE TABLE t (a INT ASC, b INT DESC);`
+6161|    fn supports_asc_desc_in_column_definition(&self) -> bool {
+6162|        false
+6163|    }
+6164|
+6165|    /// Returns true if the dialect supports `a!` expressions
+6166|    fn supports_factorial_operator(&self) -> bool {
+6167|        false
+6168|    }
+6169|
+6170|    /// Returns true if the dialect supports `<<` and `>>` shift operators.
+6171|    fn supports_bitwise_shift_operators(&self) -> bool {
+6172|        false
+6173|    }
+6174|
+6175|    /// Returns true if the dialect supports nested comments
+6176|    /// e.g. `/* /* nested */ */`
+6177|    fn supports_nested_comments(&self) -> bool {
+6178|        false
+6179|    }
+6180|
+6181|    /// Returns true if the dialect supports optimizer hints in multiline comments
+6182|    /// e.g. `/*!50110 KEY_BLOCK_SIZE = 1024*/`
+6183|    fn supports_multiline_comment_hints(&self) -> bool {
+6184|        false
+6185|    }
+6186|
+6187|    /// Returns true if this dialect supports treating the equals operator `=` within a `SelectItem`
+6188|    /// as an alias assignment operator, rather than a boolean expression.
+6189|    /// For example: the following statements are equivalent for such a dialect:
+6190|    /// ```sql
+6191|    ///  SELECT col_alias = col FROM tbl;
+6192|    ///  SELECT col_alias AS col FROM tbl;
+6193|    /// ```
+6194|    fn supports_eq_alias_assignment(&self) -> bool {
+6195|        false
+6196|    }
+6197|
+6198|    /// Returns true if this dialect supports the `TRY_CONVERT` function
+6199|    fn supports_try_convert(&self) -> bool {
+6200|        false
+6201|    }
+6202|
+6203|    /// Returns true if the dialect supports `!a` syntax for boolean `NOT` expressions.
+6204|    fn supports_bang_not_operator(&self) -> bool {
+6205|        false
+6206|    }
+6207|
+6208|    /// Returns true if the dialect supports the `LISTEN`, `UNLISTEN` and `NOTIFY` statements
+6209|    fn supports_listen_notify(&self) -> bool {
+6210|        false
+6211|    }
+6212|
+6213|    /// Returns true if the dialect supports the `LOAD DATA` statement
+6214|    fn supports_load_data(&self) -> bool {
+6215|        false
+6216|    }
+6217|
+6218|    /// Returns true if the dialect supports the `LOAD extension` statement
+6219|    fn supports_load_extension(&self) -> bool {
+6220|        false
+6221|    }
+6222|
+6223|    /// Returns true if this dialect expects the `TOP` option
+6224|    /// before the `ALL`/`DISTINCT` options in a `SELECT` statement.
+6225|    fn supports_top_before_distinct(&self) -> bool {
+6226|        false
+6227|    }
+6228|
+6229|    /// Returns true if the dialect supports boolean literals (`true` and `false`).
+6230|    /// For example, in MSSQL these are treated as identifiers rather than boolean literals.
+6231|    fn supports_boolean_literals(&self) -> bool {
+6232|        true
+6233|    }
+6234|
+6235|    /// Returns true if this dialect supports the `LIKE 'pattern'` option in
+6236|    /// a `SHOW` statement before the `IN` option
+6237|    fn supports_show_like_before_in(&self) -> bool {
+6238|        false
+6239|    }
+6240|
+6241|    /// Returns true if this dialect supports the `COMMENT` statement
+6242|    fn supports_comment_on(&self) -> bool {
+6243|        false
+6244|    }
+6245|
+6246|    /// Returns true if the dialect supports the `CREATE TABLE SELECT` statement
+6247|    fn supports_create_table_select(&self) -> bool {
+6248|        false
+6249|    }
+6250|
+6251|    /// Returns true if the dialect supports PartiQL for querying semi-structured data
+6252|    /// <https://partiql.org/index.html>
+6253|    fn supports_partiql(&self) -> bool {
+6254|        false
+6255|    }
+6256|
+6257|    /// Returns true if the dialect supports the `CONSTRAINT` keyword without a name
+6258|    /// in table constraint definitions.
+6259|    ///
+6260|    /// Example:
+6261|    /// ```sql
+6262|    /// CREATE TABLE t (a INT, CONSTRAINT CHECK (a > 0))
+6263|    /// ```
+6264|    ///
+6265|    /// This is a MySQL extension; the SQL standard requires a name after `CONSTRAINT`.
+6266|    /// When the name is omitted, the output normalizes to just the constraint type
+6267|    /// without the `CONSTRAINT` keyword (e.g., `CHECK (a > 0)`).
+6268|    ///
+6269|    /// <https://dev.mysql.com/doc/refman/8.4/en/create-table.html>
+6270|    fn supports_constraint_keyword_without_name(&self) -> bool {
+6271|        false
+6272|    }
+6273|
+6274|    /// Returns true if the dialect supports the `KEY` keyword as part of
+6275|    /// column-level constraints in a `CREATE TABLE` statement.
+6276|    ///
+6277|    /// When enabled, the parser accepts these MySQL-specific column options:
+6278|    /// - `UNIQUE [KEY]` — optional `KEY` after `UNIQUE`
+6279|    /// - `[PRIMARY] KEY` — standalone `KEY` as shorthand for `PRIMARY KEY`
+6280|    ///
+6281|    /// <https://dev.mysql.com/doc/refman/8.4/en/create-table.html>
+6282|    fn supports_key_column_option(&self) -> bool {
+6283|        false
+6284|    }
+6285|
+6286|    /// Returns true if the specified keyword is reserved and cannot be
+6287|    /// used as an identifier without special handling like quoting.
+6288|    fn is_reserved_for_identifier(&self, kw: Keyword) -> bool {
+6289|        keywords::RESERVED_FOR_IDENTIFIER.contains(&kw)
+6290|    }
+6291|
+6292|    /// Returns reserved keywords that may prefix a select item expression
+6293|    /// e.g. `SELECT CONNECT_BY_ROOT name FROM Tbl2` (Snowflake)
+6294|    fn get_reserved_keywords_for_select_item_operator(&self) -> &[Keyword] {
+6295|        &[]
+6296|    }
+6297|
+6298|    /// Returns grantee types that should be treated as identifiers
+6299|    fn get_reserved_grantees_types(&self) -> &[GranteesType] {
+6300|        &[]
+6301|    }
+6302|
+6303|    /// Returns true if this dialect supports the `TABLESAMPLE` option
+6304|    /// before the table alias option. For example:
+6305|    ///
+6306|    /// Table sample before alias: `SELECT * FROM tbl AS t TABLESAMPLE (10)`
+6307|    /// Table sample after alias: `SELECT * FROM tbl TABLESAMPLE (10) AS t`
+6308|    ///
+6309|    /// <https://jakewheat.github.io/sql-overview/sql-2016-foundation-grammar.html#_7_6_table_reference>
+6310|    fn supports_table_sample_before_alias(&self) -> bool {
+6311|        false
+6312|    }
+6313|
+6314|    /// Returns true if this dialect supports the `INSERT INTO ... SET col1 = 1, ...` syntax.
+6315|    ///
+6316|    /// MySQL: <https://dev.mysql.com/doc/refman/8.4/en/insert.html>
+6317|    fn supports_insert_set(&self) -> bool {
+6318|        false
+6319|    }
+6320|
+6321|    /// Does the dialect support table function in insertion?
+6322|    fn supports_insert_table_function(&self) -> bool {
+6323|        false
+6324|    }
+6325|
+6326|    /// Does the dialect support table queries in insertion?
+6327|    ///
+6328|    /// e.g. `SELECT INTO (<query>) ...`
+6329|    fn supports_insert_table_query(&self) -> bool {
+6330|        false
+6331|    }
+6332|
+6333|    /// Does the dialect support insert formats, e.g. `INSERT INTO ... FORMAT <format>`
+6334|    fn supports_insert_format(&self) -> bool {
+6335|        false
+6336|    }
+6337|
+6338|    /// Returns true if this dialect supports `INSERT INTO t [[AS] alias] ...`.
+6339|    fn supports_insert_table_alias(&self) -> bool {
+6340|        false
+6341|    }
+6342|
+6343|    /// Returns true if this dialect supports `SET` statements without an explicit
+6344|    /// assignment operator such as `=`. For example: `SET SHOWPLAN_XML ON`.
+6345|    fn supports_set_stmt_without_operator(&self) -> bool {
+6346|        false
+6347|    }
+6348|
+6349|    /// Returns true if the specified keyword should be parsed as a column identifier.
+6350|    /// See [keywords::RESERVED_FOR_COLUMN_ALIAS]
+6351|    fn is_column_alias(&self, kw: &Keyword, _parser: &mut Parser) -> bool {
+6352|        !keywords::RESERVED_FOR_COLUMN_ALIAS.contains(kw)
+6353|    }
+6354|
+6355|    /// Returns true if the specified keyword should be parsed as a select item alias.
+6356|    /// When explicit is true, the keyword is preceded by an `AS` word. Parser is provided
+6357|    /// to enable looking ahead if needed.
+6358|    fn is_select_item_alias(&self, explicit: bool, kw: &Keyword, parser: &mut Parser) -> bool {
+6359|        explicit || self.is_column_alias(kw, parser)
+6360|    }
+6361|
+6362|    /// Returns true if the specified keyword should be parsed as a table factor identifier.
+6363|    /// See [keywords::RESERVED_FOR_TABLE_FACTOR]
+6364|    fn is_table_factor(&self, kw: &Keyword, _parser: &mut Parser) -> bool {
+6365|        !keywords::RESERVED_FOR_TABLE_FACTOR.contains(kw)
+6366|    }
+6367|
+6368|    /// Returns true if the specified keyword should be parsed as a table factor alias.
+6369|    /// See [keywords::RESERVED_FOR_TABLE_ALIAS]
+6370|    fn is_table_alias(&self, kw: &Keyword, _parser: &mut Parser) -> bool {
+6371|        !keywords::RESERVED_FOR_TABLE_ALIAS.contains(kw)
+6372|    }
+6373|
+6374|    /// Returns true if the specified keyword should be parsed as a table factor alias.
+6375|    /// When explicit is true, the keyword is preceded by an `AS` word. Parser is provided
+6376|    /// to enable looking ahead if needed.
+6377|    fn is_table_factor_alias(&self, explicit: bool, kw: &Keyword, parser: &mut Parser) -> bool {
+6378|        explicit || self.is_table_alias(kw, parser)
+6379|    }
+6380|
+6381|    /// Returns true if this dialect supports querying historical table data
+6382|    /// by specifying which version of the data to query.
+6383|    fn supports_table_versioning(&self) -> bool {
+6384|        false
+6385|    }
+6386|
+6387|    /// Returns true if this dialect supports the E'...' syntax for string literals
+6388|    ///
+6389|    /// Postgres: <https://www.postgresql.org/docs/current/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE>
+6390|    fn supports_string_escape_constant(&self) -> bool {
+6391|        false
+6392|    }
+6393|
+6394|    /// Returns true if the dialect supports the table hints in the `FROM` clause.
+6395|    fn supports_table_hints(&self) -> bool {
+6396|        false
+6397|    }
+6398|
+6399|    /// Returns true if this dialect requires a whitespace character after `--` to start a single line comment.
+6400|    ///
+6401|    /// MySQL: <https://dev.mysql.com/doc/refman/8.4/en/ansi-diff-comments.html>
+6402|    /// e.g. UPDATE account SET balance=balance--1
+6403|    //       WHERE account_id=5752             ^^^ will be interpreted as two minus signs instead of a comment
+6404|    fn requires_single_line_comment_whitespace(&self) -> bool {
+6405|        false
+6406|    }
+6407|
+6408|    /// Returns true if the dialect supports array type definition with brackets with
+6409|    /// an optional size. For example:
+6410|    /// ```CREATE TABLE my_table (arr1 INT[], arr2 INT[3])```
+6411|    /// ```SELECT x::INT[]```
+6412|    fn supports_array_typedef_with_brackets(&self) -> bool {
+6413|        false
+6414|    }
+6415|    /// Returns true if the dialect supports geometric types.
+6416|    ///
+6417|    /// Postgres: <https://www.postgresql.org/docs/9.5/functions-geometry.html>
+6418|    /// e.g. @@ circle '((0,0),10)'
+6419|    fn supports_geometric_types(&self) -> bool {
+6420|        false
+6421|    }
+6422|
+6423|    /// Returns true if the dialect supports `ORDER BY ALL`.
+6424|    /// `ALL` which means all columns of the SELECT clause.
+6425|    ///
+6426|    /// For example: ```SELECT * FROM addresses ORDER BY ALL;```.
+6427|    fn supports_order_by_all(&self) -> bool {
+6428|        false
+6429|    }
+6430|
+6431|    /// Returns true if the dialect supports `SET NAMES <charset_name> [COLLATE <collation_name>]`.
+6432|    ///
+6433|    /// - [MySQL](https://dev.mysql.com/doc/refman/8.4/en/set-names.html)
+6434|    /// - [PostgreSQL](https://www.postgresql.org/docs/17/sql-set.html)
+6435|    ///
+6436|    /// Note: Postgres doesn't support the `COLLATE` clause, but we permissively parse it anyway.
+6437|    fn supports_set_names(&self) -> bool {
+6438|        false
+6439|    }
+6440|
+6441|    /// Returns true if the dialect supports space-separated column options
+6442|    /// in a `CREATE TABLE` statement. For example:
+6443|    /// ```sql
+6444|    /// CREATE TABLE tbl (
+6445|    ///     col INT NOT NULL DEFAULT 0
+6446|    /// );
+6447|    /// ```
+6448|    fn supports_space_separated_column_options(&self) -> bool {
+6449|        false
+6450|    }
+6451|
+6452|    /// Returns true if the dialect supports the `USING` clause in an `ALTER COLUMN` statement.
+6453|    /// Example:
+6454|    ///  ```sql
+6455|    ///  ALTER TABLE tbl ALTER COLUMN col SET DATA TYPE <type> USING <exp>`
+6456|    /// ```
+6457|    fn supports_alter_column_type_using(&self) -> bool {
+6458|        false
+6459|    }
+6460|
+6461|    /// Returns true if the dialect supports `ALTER TABLE tbl DROP COLUMN c1, ..., cn`
+6462|    fn supports_comma_separated_drop_column_list(&self) -> bool {
+6463|        false
+6464|    }
+6465|
+6466|    /// Returns true if the dialect considers the specified ident as a function
+6467|    /// that returns an identifier. Typically used to generate identifiers
+6468|    /// programmatically.
+6469|    ///
+6470|    /// - [Snowflake](https://docs.snowflake.com/en/sql-reference/identifier-literal)
+6471|    fn is_identifier_generating_function_name(
+6472|        &self,
+6473|        _ident: &Ident,
+6474|        _name_parts: &[ObjectNamePart],
+6475|    ) -> bool {
+6476|        false
+6477|    }
+6478|
+6479|    /// Returns true if the dialect supports the `x NOTNULL`
+6480|    /// operator expression.
+6481|    fn supports_notnull_operator(&self) -> bool {
+6482|        false
+6483|    }
+6484|
+6485|    /// Returns true if this dialect allows an optional `SIGNED` suffix after integer data types.
+6486|    ///
+6487|    /// Example:
+6488|    /// ```sql
+6489|    /// CREATE TABLE t (i INT(20) SIGNED);
+6490|    /// ```
+6491|    ///
+6492|    /// Note that this is canonicalized to `INT(20)`.
+6493|    fn supports_data_type_signed_suffix(&self) -> bool {
+6494|        false
+6495|    }
+6496|
+6497|    /// Returns true if the dialect supports the `INTERVAL` data type with [Postgres]-style options.
+6498|    ///
+6499|    /// Examples:
+6500|    /// ```sql
+(more lines below)

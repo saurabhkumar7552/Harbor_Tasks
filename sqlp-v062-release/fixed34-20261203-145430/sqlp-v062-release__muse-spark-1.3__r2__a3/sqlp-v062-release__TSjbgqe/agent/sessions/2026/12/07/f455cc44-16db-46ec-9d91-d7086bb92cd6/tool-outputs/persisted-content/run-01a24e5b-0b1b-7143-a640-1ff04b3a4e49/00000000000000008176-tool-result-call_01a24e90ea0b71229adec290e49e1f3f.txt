@@ -1,0 +1,50 @@
+edited
+changed lines: lines 17136-17149
+--- original
++++ updated
+@@
+-    fn parse_aliased_function_call(&mut self) -> Result<ExprWithAlias, ParserError> {
+-        let function_name = match self.next_token().token {
+-            Token::Word(w) => Ok(w.value),
+-            _ => self.expected("a function identifier", self.peek_token()),
+-        }?;
+-        let expr = self.parse_function(ObjectName::from(vec![Ident::new(function_name)]))?;
+-        let alias = if self.parse_keyword(Keyword::AS) {
+-            Some(self.parse_identifier()?)
+-        } else {
+-            None
+-        };
+-
+-        Ok(ExprWithAlias { expr, alias })
+-    }
++    fn parse_aliased_function_call(&mut self) -> Result<ExprWithAlias, ParserError> {
++        let function_name = match self.next_token().token {
++            Token::Word(w) => Ok(w.value),
++            _ => self.expected("a function identifier", self.peek_token()),
++        }?;
++        let expr = self.parse_function(ObjectName::from(vec![Ident::new(function_name)]))?;
++        // The `AS` keyword is optional for the aggregate aliases,
++        // e.g. `PIVOT(SUM(1) x, COUNT(42) y FOR ... IN (...))`.
++        let alias = if self.parse_keyword(Keyword::AS) {
++            Some(self.parse_identifier()?)
++        } else {
++            self.maybe_parse(|p| {
++                let alias = p.parse_identifier()?;
++                match p.peek_token().token {
++                    Token::Word(w)
++                        if matches!(w.keyword, Keyword::FOR | Keyword::COMMA) =>
++                    {
++                        Ok(alias)
++                    }
++                    _ => {
++                        // Only accept the identifier as an alias when a `FOR`
++                        // clause follows; otherwise it may belong to the next
++                        // aggregate function.
++                        p.expected("FOR", p.peek_token())
++                    }
++                }
++            })?
++        };
++
++        Ok(ExprWithAlias { expr, alias })
++    }

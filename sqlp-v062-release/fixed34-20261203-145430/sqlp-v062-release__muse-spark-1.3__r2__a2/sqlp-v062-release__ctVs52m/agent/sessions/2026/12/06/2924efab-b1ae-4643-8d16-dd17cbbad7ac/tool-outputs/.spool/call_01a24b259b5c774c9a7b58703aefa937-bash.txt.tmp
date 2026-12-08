@@ -1,0 +1,100 @@
+    pub fn parse_file_format(&mut self) -> Result<FileFormat, ParserError> {
+        let next_token = self.next_token();
+        match &next_token.token {
+            Token::Word(w) => match w.keyword {
+                Keyword::AVRO => Ok(FileFormat::AVRO),
+                Keyword::JSONFILE => Ok(FileFormat::JSONFILE),
+                Keyword::ORC => Ok(FileFormat::ORC),
+                Keyword::PARQUET => Ok(FileFormat::PARQUET),
+                Keyword::RCFILE => Ok(FileFormat::RCFILE),
+                Keyword::SEQUENCEFILE => Ok(FileFormat::SEQUENCEFILE),
+                Keyword::TEXTFILE => Ok(FileFormat::TEXTFILE),
+                _ => self.expected("fileformat", next_token),
+            },
+            _ => self.expected("fileformat", next_token),
+        }
+    }
+
+    fn parse_analyze_format_kind(&mut self) -> Result<AnalyzeFormatKind, ParserError> {
+        if self.consume_token(&Token::Eq) {
+            Ok(AnalyzeFormatKind::Assignment(self.parse_analyze_format()?))
+        } else {
+            Ok(AnalyzeFormatKind::Keyword(self.parse_analyze_format()?))
+        }
+    }
+
+    /// Parse an `ANALYZE FORMAT`.
+    pub fn parse_analyze_format(&mut self) -> Result<AnalyzeFormat, ParserError> {
+        let next_token = self.next_token();
+        match &next_token.token {
+            Token::Word(w) => match w.keyword {
+                Keyword::TEXT => Ok(AnalyzeFormat::TEXT),
+                Keyword::GRAPHVIZ => Ok(AnalyzeFormat::GRAPHVIZ),
+                Keyword::JSON => Ok(AnalyzeFormat::JSON),
+                Keyword::TREE => Ok(AnalyzeFormat::TREE),
+                _ => self.expected("fileformat", next_token),
+            },
+            _ => self.expected("fileformat", next_token),
+        }
+    }
+===
+    pub fn parse_create_table(
+        &mut self,
+        or_replace: bool,
+        temporary: bool,
+        global: Option<bool>,
+        transient: bool,
+    ) -> Result<CreateTable, ParserError> {
+        let allow_unquoted_hyphen = dialect_of!(self is BigQueryDialect);
+        let if_not_exists = self.parse_keywords(&[Keyword::IF, Keyword::NOT, Keyword::EXISTS]);
+        let table_name = self.parse_object_name(allow_unquoted_hyphen)?;
+
+        // PostgreSQL PARTITION OF for child partition tables
+        // Note: This is a PostgreSQL-specific feature, but the dialect check was intentionally
+        // removed to allow GenericDialect and other dialects to parse this syntax. This enables
+        // multi-dialect SQL tools to work with PostgreSQL-specific DDL statements.
+        //
+        // PARTITION OF can be combined with other table definition clauses in the AST,
+        // though PostgreSQL itself prohibits PARTITION OF with AS SELECT or LIKE clauses.
+        // The parser accepts these combinations for flexibility; semantic validation
+        // is left to downstream tools.
+        // Child partitions can have their own constraints and indexes.
+        let partition_of = if self.parse_keywords(&[Keyword::PARTITION, Keyword::OF]) {
+            Some(self.parse_object_name(allow_unquoted_hyphen)?)
+        } else {
+            None
+        };
+
+        // Clickhouse has `ON CLUSTER 'cluster'` syntax for DDLs
+        let on_cluster = self.parse_optional_on_cluster()?;
+
+        let like = self.maybe_parse_create_table_like(allow_unquoted_hyphen)?;
+
+        let clone = if self.parse_keyword(Keyword::CLONE) {
+            self.parse_object_name(allow_unquoted_hyphen).ok()
+        } else {
+            None
+        };
+
+        // parse optional column list (schema)
+        let (columns, constraints) = self.parse_columns()?;
+        let comment_after_column_def =
+            if dialect_of!(self is HiveDialect) && self.parse_keyword(Keyword::COMMENT) {
+                let next_token = self.next_token();
+                match next_token.token {
+                    Token::SingleQuotedString(str) => Some(CommentDef::WithoutEq(str)),
+                    _ => self.expected("comment", next_token)?,
+                }
+            } else {
+                None
+            };
+
+        // PostgreSQL PARTITION OF: partition bound specification
+        let for_values = if partition_of.is_some() {
+            if self.peek_keyword(Keyword::FOR) || self.peek_keyword(Keyword::DEFAULT) {
+                Some(self.parse_partition_for_values()?)
+            } else {
+                return self.expected(
+                    "FOR VALUES or DEFAULT after PARTITION OF",
+                    self.peek_token(),
+                );

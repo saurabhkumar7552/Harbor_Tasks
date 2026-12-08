@@ -1,0 +1,502 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+1|// Type-level changes between sqlparser-rs 0.61.0 and 0.62.0: every public enum/struct/type/trait/const (with its doc comments and attributes) that was added or changed, per file.
+2|// Method bodies and Display implementations are not shown.
+3|
+4|// ===== src/ast/ddl.rs =====
+5|/// An `ALTER TABLE` (`Statement::AlterTable`) operation
+6|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+7|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+8|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+9|pub enum AlterTableOperation {
+10|    /// `ADD <table_constraint> [NOT VALID]`
+11|    AddConstraint {
+12|        /// The table constraint to add.
+13|        constraint: TableConstraint,
+14|        /// Whether the constraint should be marked `NOT VALID`.
+15|        not_valid: bool,
+16|    },
+17|    /// `ADD [COLUMN] [IF NOT EXISTS] <column_def>`
+18|    AddColumn {
+19|        /// `[COLUMN]`.
+20|        column_keyword: bool,
+21|        /// `[IF NOT EXISTS]`
+22|        if_not_exists: bool,
+23|        /// <column_def>.
+24|        column_def: ColumnDef,
+25|        /// MySQL `ALTER TABLE` only  [FIRST | AFTER column_name]
+26|        column_position: Option<MySQLColumnPosition>,
+27|    },
+28|    /// `ADD PROJECTION [IF NOT EXISTS] name ( SELECT <COLUMN LIST EXPR> [GROUP BY] [ORDER BY])`
+29|    ///
+30|    /// Note: this is a ClickHouse-specific operation.
+31|    /// Please refer to [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/projection#add-projection)
+32|    AddProjection {
+33|        /// Whether `IF NOT EXISTS` was specified.
+34|        if_not_exists: bool,
+35|        /// Name of the projection to add.
+36|        name: Ident,
+37|        /// The projection's select clause.
+38|        select: ProjectionSelect,
+39|    },
+40|    /// `DROP PROJECTION [IF EXISTS] name`
+41|    ///
+42|    /// Note: this is a ClickHouse-specific operation.
+43|    /// Please refer to [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/projection#drop-projection)
+44|    DropProjection {
+45|        /// Whether `IF EXISTS` was specified.
+46|        if_exists: bool,
+47|        /// Name of the projection to drop.
+48|        name: Ident,
+49|    },
+50|    /// `MATERIALIZE PROJECTION [IF EXISTS] name [IN PARTITION partition_name]`
+51|    ///
+52|    ///  Note: this is a ClickHouse-specific operation.
+53|    /// Please refer to [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/projection#materialize-projection)
+54|    MaterializeProjection {
+55|        /// Whether `IF EXISTS` was specified.
+56|        if_exists: bool,
+57|        /// Name of the projection to materialize.
+58|        name: Ident,
+59|        /// Optional partition name to operate on.
+60|        partition: Option<Ident>,
+61|    },
+62|    /// `CLEAR PROJECTION [IF EXISTS] name [IN PARTITION partition_name]`
+63|    ///
+64|    /// Note: this is a ClickHouse-specific operation.
+65|    /// Please refer to [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/projection#clear-projection)
+66|    ClearProjection {
+67|        /// Whether `IF EXISTS` was specified.
+68|        if_exists: bool,
+69|        /// Name of the projection to clear.
+70|        name: Ident,
+71|        /// Optional partition name to operate on.
+72|        partition: Option<Ident>,
+73|    },
+74|    /// `DISABLE ROW LEVEL SECURITY`
+75|    ///
+76|    /// Note: this is a PostgreSQL-specific operation.
+77|    /// Please refer to [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-altertable.html)
+78|    DisableRowLevelSecurity,
+79|    /// `DISABLE RULE rewrite_rule_name`
+80|    ///
+81|    /// Note: this is a PostgreSQL-specific operation.
+82|    DisableRule {
+83|        /// Name of the rule to disable.
+84|        name: Ident,
+85|    },
+86|    /// `DISABLE TRIGGER [ trigger_name | ALL | USER ]`
+87|    ///
+88|    /// Note: this is a PostgreSQL-specific operation.
+89|    DisableTrigger {
+90|        /// Name of the trigger to disable (or ALL/USER).
+91|        name: Ident,
+92|    },
+93|    /// `DROP CONSTRAINT [ IF EXISTS ] <name>`
+94|    DropConstraint {
+95|        /// `IF EXISTS` flag for dropping the constraint.
+96|        if_exists: bool,
+97|        /// Name of the constraint to drop.
+98|        name: Ident,
+99|        /// Optional drop behavior (`CASCADE`/`RESTRICT`).
+100|        drop_behavior: Option<DropBehavior>,
+101|    },
+102|    /// `DROP [ COLUMN ] [ IF EXISTS ] <column_name> [ , <column_name>, ... ] [ CASCADE ]`
+103|    DropColumn {
+104|        /// Whether the `COLUMN` keyword was present.
+105|        has_column_keyword: bool,
+106|        /// Names of columns to drop.
+107|        column_names: Vec<Ident>,
+108|        /// Whether `IF EXISTS` was specified for the columns.
+109|        if_exists: bool,
+110|        /// Optional drop behavior for the column removal.
+111|        drop_behavior: Option<DropBehavior>,
+112|    },
+113|    /// `ATTACH PART|PARTITION <partition_expr>`
+114|    /// Note: this is a ClickHouse-specific operation, please refer to
+115|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/partition#attach-partitionpart)
+116|    AttachPartition {
+117|        // PART is not a short form of PARTITION, it's a separate keyword
+118|        // which represents a physical file on disk and partition is a logical entity.
+119|        /// Partition expression to attach.
+120|        partition: Partition,
+121|    },
+122|    /// `DETACH PART|PARTITION <partition_expr>`
+123|    /// Note: this is a ClickHouse-specific operation, please refer to
+124|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/partition#detach-partitionpart)
+125|    DetachPartition {
+126|        // See `AttachPartition` for more details
+127|        /// Partition expression to detach.
+128|        partition: Partition,
+129|    },
+130|    /// `FREEZE PARTITION <partition_expr>`
+131|    /// Note: this is a ClickHouse-specific operation, please refer to
+132|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/partition#freeze-partition)
+133|    FreezePartition {
+134|        /// Partition to freeze.
+135|        partition: Partition,
+136|        /// Optional name for the freeze operation.
+137|        with_name: Option<Ident>,
+138|    },
+139|    /// `UNFREEZE PARTITION <partition_expr>`
+140|    /// Note: this is a ClickHouse-specific operation, please refer to
+141|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/alter/partition#unfreeze-partition)
+142|    UnfreezePartition {
+143|        /// Partition to unfreeze.
+144|        partition: Partition,
+145|        /// Optional name associated with the unfreeze operation.
+146|        with_name: Option<Ident>,
+147|    },
+148|    /// `DROP PRIMARY KEY`
+149|    ///
+150|    /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)
+151|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constraints-drop)
+152|    DropPrimaryKey {
+153|        /// Optional drop behavior for the primary key (`CASCADE`/`RESTRICT`).
+154|        drop_behavior: Option<DropBehavior>,
+155|    },
+156|    /// `DROP FOREIGN KEY <fk_symbol>`
+157|    ///
+158|    /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/alter-table.html)
+159|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constraints-drop)
+160|    DropForeignKey {
+161|        /// Foreign key symbol/name to drop.
+162|        name: Ident,
+163|        /// Optional drop behavior for the foreign key.
+164|        drop_behavior: Option<DropBehavior>,
+165|    },
+166|    /// `DROP INDEX <index_name>`
+167|    ///
+168|    /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/alter-table.html
+169|    DropIndex {
+170|        /// Name of the index to drop.
+171|        name: Ident,
+172|    },
+173|    /// `ENABLE ALWAYS RULE rewrite_rule_name`
+174|    ///
+175|    /// Note: this is a PostgreSQL-specific operation.
+176|    EnableAlwaysRule {
+177|        /// Name of the rule to enable.
+178|        name: Ident,
+179|    },
+180|    /// `ENABLE ALWAYS TRIGGER trigger_name`
+181|    ///
+182|    /// Note: this is a PostgreSQL-specific operation.
+183|    EnableAlwaysTrigger {
+184|        /// Name of the trigger to enable.
+185|        name: Ident,
+186|    },
+187|    /// `ENABLE REPLICA RULE rewrite_rule_name`
+188|    ///
+189|    /// Note: this is a PostgreSQL-specific operation.
+190|    EnableReplicaRule {
+191|        /// Name of the replica rule to enable.
+192|        name: Ident,
+193|    },
+194|    /// `ENABLE REPLICA TRIGGER trigger_name`
+195|    ///
+196|    /// Note: this is a PostgreSQL-specific operation.
+197|    EnableReplicaTrigger {
+198|        /// Name of the replica trigger to enable.
+199|        name: Ident,
+200|    },
+201|    /// `ENABLE ROW LEVEL SECURITY`
+202|    ///
+203|    /// Note: this is a PostgreSQL-specific operation.
+204|    /// Please refer to [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-altertable.html)
+205|    EnableRowLevelSecurity,
+206|    /// `FORCE ROW LEVEL SECURITY`
+207|    ///
+208|    /// Note: this is a PostgreSQL-specific operation.
+209|    /// Please refer to [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-altertable.html)
+210|    ForceRowLevelSecurity,
+211|    /// `NO FORCE ROW LEVEL SECURITY`
+212|    ///
+213|    /// Note: this is a PostgreSQL-specific operation.
+214|    /// Please refer to [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-altertable.html)
+215|    NoForceRowLevelSecurity,
+216|    /// `ENABLE RULE rewrite_rule_name`
+217|    ///
+218|    /// Note: this is a PostgreSQL-specific operation.
+219|    EnableRule {
+220|        /// Name of the rule to enable.
+221|        name: Ident,
+222|    },
+223|    /// `ENABLE TRIGGER [ trigger_name | ALL | USER ]`
+224|    ///
+225|    /// Note: this is a PostgreSQL-specific operation.
+226|    EnableTrigger {
+227|        /// Name of the trigger to enable (or ALL/USER).
+228|        name: Ident,
+229|    },
+230|    /// `RENAME TO PARTITION (partition=val)`
+231|    RenamePartitions {
+232|        /// Old partition expressions to be renamed.
+233|        old_partitions: Vec<Expr>,
+234|        /// New partition expressions corresponding to the old ones.
+235|        new_partitions: Vec<Expr>,
+236|    },
+237|    /// REPLICA IDENTITY { DEFAULT | USING INDEX index_name | FULL | NOTHING }
+238|    ///
+239|    /// Note: this is a PostgreSQL-specific operation.
+240|    /// Please refer to [PostgreSQL documentation](https://www.postgresql.org/docs/current/sql-altertable.html)
+241|    ReplicaIdentity {
+242|        /// Replica identity setting to apply.
+243|        identity: ReplicaIdentity,
+244|    },
+245|    /// Add Partitions
+246|    AddPartitions {
+247|        /// Whether `IF NOT EXISTS` was present when adding partitions.
+248|        if_not_exists: bool,
+249|        /// New partitions to add.
+250|        new_partitions: Vec<Partition>,
+251|    },
+252|    /// `DROP PARTITIONS ...` / drop partitions from the table.
+253|    DropPartitions {
+254|        /// Partitions to drop (expressions).
+255|        partitions: Vec<Expr>,
+256|        /// Whether `IF EXISTS` was specified for dropping partitions.
+257|        if_exists: bool,
+258|    },
+259|    /// `RENAME [ COLUMN ] <old_column_name> TO <new_column_name>`
+260|    RenameColumn {
+261|        /// Existing column name to rename.
+262|        old_column_name: Ident,
+263|        /// New column name.
+264|        new_column_name: Ident,
+265|    },
+266|    /// `RENAME TO <table_name>`
+267|    RenameTable {
+268|        /// The new table name or renaming kind.
+269|        table_name: RenameTableNameKind,
+270|    },
+271|    // CHANGE [ COLUMN ] <old_name> <new_name> <data_type> [ <options> ]
+272|    /// Change an existing column's name, type, and options.
+273|    ChangeColumn {
+274|        /// Old column name.
+275|        old_name: Ident,
+276|        /// New column name.
+277|        new_name: Ident,
+278|        /// New data type for the column.
+279|        data_type: DataType,
+280|        /// Column options to apply after the change.
+281|        options: Vec<ColumnOption>,
+282|        /// MySQL-specific column position (`FIRST`/`AFTER`).
+283|        column_position: Option<MySQLColumnPosition>,
+284|    },
+285|    // CHANGE [ COLUMN ] <col_name> <data_type> [ <options> ]
+286|    /// Modify an existing column's type and options.
+287|    ModifyColumn {
+288|        /// Column name to modify.
+289|        col_name: Ident,
+290|        /// New data type for the column.
+291|        data_type: DataType,
+292|        /// Column options to set.
+293|        options: Vec<ColumnOption>,
+294|        /// MySQL-specific column position (`FIRST`/`AFTER`).
+295|        column_position: Option<MySQLColumnPosition>,
+296|    },
+297|    /// `RENAME CONSTRAINT <old_constraint_name> TO <new_constraint_name>`
+298|    ///
+299|    /// Note: this is a PostgreSQL-specific operation.
+300|    /// Rename a constraint on the table.
+301|    RenameConstraint {
+302|        /// Existing constraint name.
+303|        old_name: Ident,
+304|        /// New constraint name.
+305|        new_name: Ident,
+306|    },
+307|    /// `ALTER [ COLUMN ]`
+308|    /// Alter a specific column with the provided operation.
+309|    AlterColumn {
+310|        /// The column to alter.
+311|        column_name: Ident,
+312|        /// Operation to apply to the column.
+313|        op: AlterColumnOperation,
+314|    },
+315|    /// 'SWAP WITH <table_name>'
+316|    ///
+317|    /// Note: this is Snowflake specific <https://docs.snowflake.com/en/sql-reference/sql/alter-table>
+318|    SwapWith {
+319|        /// Table name to swap with.
+320|        table_name: ObjectName,
+321|    },
+322|    /// 'SET TBLPROPERTIES ( { property_key [ = ] property_val } [, ...] )'
+323|    SetTblProperties {
+324|        /// Table properties specified as SQL options.
+325|        table_properties: Vec<SqlOption>,
+326|    },
+327|    /// `OWNER TO { <new_owner> | CURRENT_ROLE | CURRENT_USER | SESSION_USER }`
+328|    ///
+329|    /// Note: this is PostgreSQL-specific <https://www.postgresql.org/docs/current/sql-altertable.html>
+330|    OwnerTo {
+331|        /// The new owner to assign to the table.
+332|        new_owner: Owner,
+333|    },
+334|    /// Snowflake table clustering options
+335|    /// <https://docs.snowflake.com/en/sql-reference/sql/alter-table#clustering-actions-clusteringaction>
+336|    ClusterBy {
+337|        /// Expressions used for clustering the table.
+338|        exprs: Vec<Expr>,
+339|    },
+340|    /// Remove the clustering key from the table.
+341|    DropClusteringKey,
+342|    /// Redshift `ALTER SORTKEY (column_list)`
+343|    /// <https://docs.aws.amazon.com/redshift/latest/dg/r_ALTER_TABLE.html>
+344|    AlterSortKey {
+345|        /// Column references in the sort key.
+346|        columns: Vec<Expr>,
+347|    },
+348|    /// Suspend background reclustering operations.
+349|    SuspendRecluster,
+350|    /// Resume background reclustering operations.
+351|    ResumeRecluster,
+352|    /// `REFRESH [ '<subpath>' ]`
+353|    ///
+354|    /// Note: this is Snowflake specific for dynamic/external tables
+355|    /// <https://docs.snowflake.com/en/sql-reference/sql/alter-dynamic-table>
+356|    /// <https://docs.snowflake.com/en/sql-reference/sql/alter-external-table>
+357|    Refresh {
+358|        /// Optional subpath for external table refresh
+359|        subpath: Option<String>,
+360|    },
+361|    /// `SUSPEND`
+362|    ///
+363|    /// Note: this is Snowflake specific for dynamic tables <https://docs.snowflake.com/en/sql-reference/sql/alter-table>
+364|    Suspend,
+365|    /// `RESUME`
+366|    ///
+367|    /// Note: this is Snowflake specific for dynamic tables <https://docs.snowflake.com/en/sql-reference/sql/alter-table>
+368|    Resume,
+369|    /// `ALGORITHM [=] { DEFAULT | INSTANT | INPLACE | COPY }`
+370|    ///
+371|    /// [MySQL]-specific table alter algorithm.
+372|    ///
+373|    /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/alter-table.html
+374|    Algorithm {
+375|        /// Whether the `=` sign was used (`ALGORITHM = ...`).
+376|        equals: bool,
+377|        /// The algorithm to use for the alter operation (MySQL-specific).
+378|        algorithm: AlterTableAlgorithm,
+379|    },
+380|
+381|    /// `LOCK [=] { DEFAULT | NONE | SHARED | EXCLUSIVE }`
+382|    ///
+383|    /// [MySQL]-specific table alter lock.
+384|    ///
+385|    /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/alter-table.html
+386|    Lock {
+387|        /// Whether the `=` sign was used (`LOCK = ...`).
+388|        equals: bool,
+389|        /// The locking behavior to apply (MySQL-specific).
+390|        lock: AlterTableLock,
+391|    },
+392|    /// `AUTO_INCREMENT [=] <value>`
+393|    ///
+394|    /// [MySQL]-specific table option for raising current auto increment value.
+395|    ///
+396|    /// [MySQL]: https://dev.mysql.com/doc/refman/8.4/en/alter-table.html
+397|    AutoIncrement {
+398|        /// Whether the `=` sign was used (`AUTO_INCREMENT = ...`).
+399|        equals: bool,
+400|        /// Value to set for the auto-increment counter.
+401|        value: ValueWithSpan,
+402|    },
+403|    /// `VALIDATE CONSTRAINT <name>`
+404|    ValidateConstraint {
+405|        /// Name of the constraint to validate.
+406|        name: Ident,
+407|    },
+408|    /// Arbitrary parenthesized `SET` options.
+409|    ///
+410|    /// Example:
+411|    /// ```sql
+412|    /// SET (scale_factor = 0.01, threshold = 500)`
+413|    /// ```
+414|    /// [PostgreSQL](https://www.postgresql.org/docs/current/sql-altertable.html)
+415|    SetOptionsParens {
+416|        /// Parenthesized options supplied to `SET (...)`.
+417|        options: Vec<SqlOption>,
+418|    },
+419|}
+420|
+421|/// CREATE TABLE statement.
+422|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+423|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+424|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+425|pub struct CreateTable {
+426|    /// `OR REPLACE` clause
+427|    pub or_replace: bool,
+428|    /// `TEMP` or `TEMPORARY` clause
+429|    pub temporary: bool,
+430|    /// `EXTERNAL` clause
+431|    pub external: bool,
+432|    /// `DYNAMIC` clause
+433|    pub dynamic: bool,
+434|    /// `GLOBAL` clause
+435|    pub global: Option<bool>,
+436|    /// `IF NOT EXISTS` clause
+437|    pub if_not_exists: bool,
+438|    /// `TRANSIENT` clause
+439|    pub transient: bool,
+440|    /// `VOLATILE` clause
+441|    pub volatile: bool,
+442|    /// `ICEBERG` clause
+443|    pub iceberg: bool,
+444|    /// `SNAPSHOT` clause
+445|    /// <https://cloud.google.com/bigquery/docs/reference/standard-sql/data-definition-language#create_snapshot_table_statement>
+446|    pub snapshot: bool,
+447|    /// Table name
+448|    #[cfg_attr(feature = "visitor", visit(with = "visit_relation"))]
+449|    pub name: ObjectName,
+450|    /// Column definitions
+451|    pub columns: Vec<ColumnDef>,
+452|    /// Table constraints
+453|    pub constraints: Vec<TableConstraint>,
+454|    /// Hive-specific distribution style
+455|    pub hive_distribution: HiveDistributionStyle,
+456|    /// Hive-specific formats like `ROW FORMAT DELIMITED` or `ROW FORMAT SERDE 'serde_class' WITH SERDEPROPERTIES (...)`
+457|    pub hive_formats: Option<HiveFormat>,
+458|    /// Table options
+459|    pub table_options: CreateTableOptions,
+460|    /// General comment for the table
+461|    pub file_format: Option<FileFormat>,
+462|    /// Location of the table data
+463|    pub location: Option<String>,
+464|    /// Query used to populate the table
+465|    pub query: Option<Box<Query>>,
+466|    /// If the table should be created without a rowid (SQLite)
+467|    pub without_rowid: bool,
+468|    /// `LIKE` clause
+469|    pub like: Option<CreateTableLikeKind>,
+470|    /// `CLONE` clause
+471|    pub clone: Option<ObjectName>,
+472|    /// Table version (for systems that support versioned tables)
+473|    pub version: Option<TableVersion>,
+474|    /// For Hive dialect, the table comment is after the column definitions without `=`,
+475|    /// so the `comment` field is optional and different than the comment field in the general options list.
+476|    /// [Hive](https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-CreateTable)
+477|    pub comment: Option<CommentDef>,
+478|    /// ClickHouse "ON COMMIT" clause:
+479|    /// <https://clickhouse.com/docs/en/sql-reference/statements/create/table/>
+480|    pub on_commit: Option<OnCommit>,
+481|    /// ClickHouse "ON CLUSTER" clause:
+482|    /// <https://clickhouse.com/docs/en/sql-reference/distributed-ddl/>
+483|    pub on_cluster: Option<Ident>,
+484|    /// ClickHouse "PRIMARY KEY " clause.
+485|    /// <https://clickhouse.com/docs/en/sql-reference/statements/create/table/>
+486|    pub primary_key: Option<Box<Expr>>,
+487|    /// ClickHouse "ORDER BY " clause. Note that omitted ORDER BY is different
+488|    /// than empty (represented as ()), the latter meaning "no sorting".
+489|    /// <https://clickhouse.com/docs/en/sql-reference/statements/create/table/>
+490|    pub order_by: Option<OneOrManyWithParens<Expr>>,
+491|    /// BigQuery: A partition expression for the table.
+492|    /// <https://cloud.google.com/bigquery/docs/reference/standard-sql/data-definition-language#partition_expression>
+493|    pub partition_by: Option<Box<Expr>>,
+494|    /// BigQuery: Table clustering column list.
+495|    /// <https://cloud.google.com/bigquery/docs/reference/standard-sql/data-definition-language#table_option_list>
+496|    /// Snowflake: Table clustering list which contains base column, expressions on base columns.
+497|    /// <https://docs.snowflake.com/en/user-guide/tables-clustering-keys#defining-a-clustering-key-for-a-table>
+498|    pub cluster_by: Option<WrappedCollection<Vec<Expr>>>,
+499|    /// Hive: Table clustering column list.
+500|    /// <https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-CreateTable>
+(more lines below)

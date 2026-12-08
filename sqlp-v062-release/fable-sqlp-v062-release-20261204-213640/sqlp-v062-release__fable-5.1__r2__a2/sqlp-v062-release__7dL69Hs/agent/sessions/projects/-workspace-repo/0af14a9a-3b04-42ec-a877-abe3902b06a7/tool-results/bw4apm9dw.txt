@@ -1,0 +1,932 @@
+diff --git a/src/ast/mod.rs b/src/ast/mod.rs
+index 010a818..ba7fe16 100755
+--- a/src/ast/mod.rs
++++ b/src/ast/mod.rs
+@@ -621,9 +621,9 @@ impl fmt::Display for MapEntry {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub enum CastFormat {
+     /// A simple cast format specified by a `Value`.
+-    Value(Value),
++    Value(ValueWithSpan),
+     /// A cast format with an explicit time zone: `(format, timezone)`.
+-    ValueAtTimeZone(Value, Value),
++    ValueAtTimeZone(ValueWithSpan, ValueWithSpan),
+ }
+ 
+ /// An element of a JSON path.
+@@ -648,6 +648,14 @@ pub enum JsonPathElem {
+         /// The expression used as the bracket key (string or numeric expression).
+         key: Expr,
+     },
++    /// Access an object field using colon bracket notation
++    /// e.g. `obj:['foo']`
++    ///
++    /// See <https://docs.databricks.com/en/sql/language-manual/functions/colonsign.html>
++    ColonBracket {
++        /// The expression used as the bracket key (string or numeric expression).
++        key: Expr,
++    },
+ }
+ 
+ /// A JSON path.
+@@ -764,7 +772,7 @@ pub enum CeilFloorKind {
+     /// `CEIL( <expr> TO <DateTimeField>)`
+     DateTimeField(DateTimeField),
+     /// `CEIL( <expr> [, <scale>])`
+-    Scale(Value),
++    Scale(ValueWithSpan),
+ }
+ 
+ /// A WHEN clause in a CASE expression containing both
+@@ -942,7 +950,7 @@ pub enum Expr {
+         /// Pattern expression.
+         pattern: Box<Expr>,
+         /// Optional escape character.
+-        escape_char: Option<Value>,
++        escape_char: Option<ValueWithSpan>,
+     },
+     /// `ILIKE` (case-insensitive `LIKE`)
+     ILike {
+@@ -956,7 +964,7 @@ pub enum Expr {
+         /// Pattern expression.
+         pattern: Box<Expr>,
+         /// Optional escape character.
+-        escape_char: Option<Value>,
++        escape_char: Option<ValueWithSpan>,
+     },
+     /// `SIMILAR TO` regex
+     SimilarTo {
+@@ -967,7 +975,7 @@ pub enum Expr {
+         /// Pattern expression.
+         pattern: Box<Expr>,
+         /// Optional escape character.
+-        escape_char: Option<Value>,
++        escape_char: Option<ValueWithSpan>,
+     },
+     /// MySQL: `RLIKE` regex or `REGEXP` regex
+     RLike {
+@@ -1129,15 +1137,15 @@ pub enum Expr {
+     /// ```sql
+     /// TRIM([BOTH | LEADING | TRAILING] [<expr> FROM] <expr>)
+     /// TRIM(<expr>)
+-    /// TRIM(<expr>, [, characters]) -- only Snowflake or Bigquery
++    /// TRIM(<expr>, [, characters]) -- PostgreSQL, DuckDB, Snowflake, BigQuery, Generic
+     /// ```
+     Trim {
+-        /// The expression to trim from.
+-        expr: Box<Expr>,
+         /// Which side to trim: `BOTH`, `LEADING`, or `TRAILING`.
+         trim_where: Option<TrimWhereField>,
+-        /// Optional expression specifying what to trim from the value.
++        /// Optional expression specifying what to trim from the value `expr`.
+         trim_what: Option<Box<Expr>>,
++        /// The expression to trim from.
++        expr: Box<Expr>,
+         /// Optional list of characters to trim (dialect-specific).
+         trim_characters: Option<Vec<Expr>>,
+     },
+@@ -1278,7 +1286,7 @@ pub enum Expr {
+         /// `(<col>, <col>, ...)`.
+         columns: Vec<ObjectName>,
+         /// `<expr>`.
+-        match_value: Value,
++        match_value: ValueWithSpan,
+         /// `<search modifier>`
+         opt_search_modifier: Option<SearchModifier>,
+     },
+@@ -1421,7 +1429,7 @@ impl fmt::Display for AccessExpr {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub struct LambdaFunction {
+     /// The parameters to the lambda function.
+-    pub params: OneOrManyWithParens<Ident>,
++    pub params: OneOrManyWithParens<LambdaFunctionParameter>,
+     /// The body of the lambda function.
+     pub body: Box<Expr>,
+     /// The syntax style used to write the lambda function.
+@@ -2414,20 +2422,38 @@ impl fmt::Display for ShowCreateObject {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ /// Objects that can be targeted by a `COMMENT` statement.
+ pub enum CommentObject {
++    /// A collation.
++    Collation,
+     /// A table column.
+     Column,
+-    /// A table.
+-    Table,
++    /// A database.
++    Database,
++    /// A domain.
++    Domain,
+     /// An extension.
+     Extension,
++    /// A function.
++    Function,
++    /// An index.
++    Index,
++    /// A materialized view.
++    MaterializedView,
++    /// A procedure.
++    Procedure,
++    /// A role.
++    Role,
+     /// A schema.
+     Schema,
+-    /// A database.
+-    Database,
++    /// A sequence.
++    Sequence,
++    /// A table.
++    Table,
++    /// A type.
++    Type,
+     /// A user.
+     User,
+-    /// A role.
+-    Role,
++    /// A view.
++    View,
+ }
+ 
+ impl fmt::Display for CommentObject {
+@@ -3201,7 +3227,7 @@ pub enum Set {
+         /// Transaction modes (e.g., ISOLATION LEVEL, READ ONLY).
+         modes: Vec<TransactionMode>,
+         /// Optional snapshot value for transaction snapshot control.
+-        snapshot: Option<Value>,
++        snapshot: Option<ValueWithSpan>,
+         /// `true` when the `SESSION` keyword was used.
+         session: bool,
+     },
+@@ -3657,11 +3683,23 @@ pub enum Statement {
+         with_options: Vec<SqlOption>,
+     },
+     /// ```sql
++    /// ALTER FUNCTION
++    /// ALTER AGGREGATE
++    /// ```
++    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alterfunction.html)
++    /// and [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteraggregate.html)
++    AlterFunction(AlterFunction),
++    /// ```sql
+     /// ALTER TYPE
+     /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-altertype.html)
+     /// ```
+     AlterType(AlterType),
+     /// ```sql
++    /// ALTER COLLATION
++    /// ```
++    /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-altercollation.html)
++    AlterCollation(AlterCollation),
++    /// ```sql
+     /// ALTER OPERATOR
+     /// ```
+     /// See [PostgreSQL](https://www.postgresql.org/docs/current/sql-alteroperator.html)
+@@ -3858,6 +3896,12 @@ pub enum Statement {
+     /// Note: this is a PostgreSQL-specific statement,
+     CreateExtension(CreateExtension),
+     /// ```sql
++    /// CREATE COLLATION
++    /// ```
++    /// Note: this is a PostgreSQL-specific statement.
++    /// <https://www.postgresql.org/docs/current/sql-createcollation.html>
++    CreateCollation(CreateCollation),
++    /// ```sql
+     /// DROP EXTENSION [ IF EXISTS ] name [, ...] [ CASCADE | RESTRICT ]
+     /// ```
+     /// Note: this is a PostgreSQL-specific statement.
+@@ -3993,6 +4037,17 @@ pub enum Statement {
+         show_options: ShowStatementOptions,
+     },
+     /// ```sql
++    /// SHOW CATALOGS
++    /// ```
++    ShowCatalogs {
++        /// `true` when terse output format was requested.
++        terse: bool,
++        /// `true` when history information was requested.
++        history: bool,
++        /// Additional options for `SHOW CATALOGS`.
++        show_options: ShowStatementOptions,
++    },
++    /// ```sql
+     /// SHOW DATABASES
+     /// ```
+     ShowDatabases {
+@@ -4004,6 +4059,15 @@ pub enum Statement {
+         show_options: ShowStatementOptions,
+     },
+     /// ```sql
++    /// SHOW [FULL] PROCESSLIST
++    /// ```
++    ///
++    /// Note: this is a MySQL-specific statement.
++    ShowProcessList {
++        /// `true` when full process information was requested.
++        full: bool,
++    },
++    /// ```sql
+     /// SHOW SCHEMAS
+     /// ```
+     ShowSchemas {
+@@ -4362,7 +4426,7 @@ pub enum Statement {
+         name: Option<ObjectName>,
+         /// Parameter expressions passed to execute.
+         parameters: Vec<Expr>,
+-        /// Whether parentheses were present.
++        /// Whether parentheses were present around `parameters`.
+         has_parentheses: bool,
+         /// Is this an `EXECUTE IMMEDIATE`.
+         immediate: bool,
+@@ -4536,11 +4600,17 @@ pub enum Statement {
+         /// Pragma name (possibly qualified).
+         name: ObjectName,
+         /// Optional pragma value.
+-        value: Option<Value>,
++        value: Option<ValueWithSpan>,
+         /// Whether the pragma used `=`.
+         is_eq: bool,
+     },
+     /// ```sql
++    /// LOCK [ TABLE ] [ ONLY ] name [ * ] [, ...] [ IN lockmode MODE ] [ NOWAIT ]
++    /// ```
++    ///
++    /// See <https://www.postgresql.org/docs/current/sql-lock.html>
++    Lock(Lock),
++    /// ```sql
+     /// LOCK TABLES <table_name> [READ [LOCAL] | [LOW_PRIORITY] WRITE]
+     /// ```
+     /// Note: this is a MySQL-specific statement. See <https://dev.mysql.com/doc/refman/8.0/en/lock-tables.html>
+@@ -4578,22 +4648,40 @@ pub enum Statement {
+         /// Legacy copy-style options.
+         options: Vec<CopyLegacyOption>,
+     },
++    /// ClickHouse:
+     /// ```sql
+     /// OPTIMIZE TABLE [db.]name [ON CLUSTER cluster] [PARTITION partition | PARTITION ID 'partition_id'] [FINAL] [DEDUPLICATE [BY expression]]
+     /// ```
+-    ///
+     /// See ClickHouse <https://clickhouse.com/docs/en/sql-reference/statements/optimize>
++    ///
++    /// Databricks:
++    /// ```sql
++    /// OPTIMIZE table_name [WHERE predicate] [ZORDER BY (col_name1 [, ...])]
++    /// ```
++    /// See Databricks <https://docs.databricks.com/en/sql/language-manual/delta-optimize.html>
+     OptimizeTable {
+         /// Table name to optimize.
+         name: ObjectName,
++        /// Whether the `TABLE` keyword was present (ClickHouse uses `OPTIMIZE TABLE`, Databricks uses `OPTIMIZE`).
++        has_table_keyword: bool,
+         /// Optional cluster identifier.
++        /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/optimize)
+         on_cluster: Option<Ident>,
+         /// Optional partition spec.
++        /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/optimize)
+         partition: Option<Partition>,
+         /// Whether `FINAL` was specified.
++        /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/optimize)
+         include_final: bool,
+         /// Optional deduplication settings.
++        /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/optimize)
+         deduplicate: Option<Deduplicate>,
++        /// Optional WHERE predicate.
++        /// [Databricks](https://docs.databricks.com/en/sql/language-manual/delta-optimize.html)
++        predicate: Option<Expr>,
++        /// Optional ZORDER BY columns.
++        /// [Databricks](https://docs.databricks.com/en/sql/language-manual/delta-optimize.html)
++        zorder: Option<Vec<Expr>>,
+     },
+     /// ```sql
+     /// LISTEN
+@@ -4680,12 +4768,18 @@ pub enum Statement {
+         /// Additional `WITH` options for RAISERROR.
+         options: Vec<RaisErrorOption>,
+     },
++    /// A MSSQL `THROW` statement.
++    Throw(ThrowStatement),
+     /// ```sql
+     /// PRINT msg_str | @local_variable | string_expr
+     /// ```
+     ///
+     /// See: <https://learn.microsoft.com/en-us/sql/t-sql/statements/print-transact-sql>
+     Print(PrintStatement),
++    /// MSSQL `WAITFOR` statement.
++    ///
++    /// See: <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql>
++    WaitFor(WaitForStatement),
+     /// ```sql
+     /// RETURN [ expression ]
+     /// ```
+@@ -6298,7 +6392,7 @@ impl Display for CascadeOption {
+     }
+ }
+ 
+-/// Transaction started with [ TRANSACTION | WORK ]
++/// Transaction started with [ TRANSACTION | WORK | TRAN ]
+ #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+ #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+@@ -6307,6 +6401,9 @@ pub enum BeginTransactionKind {
+     Transaction,
+     /// Alternate `WORK` keyword.
+     Work,
++    /// MSSQL shorthand `TRAN` keyword.
++    /// See <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql>
++    Tran,
+ }
+ 
+ impl Display for BeginTransactionKind {
+@@ -6493,7 +6590,7 @@ pub enum FetchDirection {
+     /// Fetch a specific count of rows.
+     Count {
+         /// The limit value for the count.
+-        limit: Value,
++        limit: ValueWithSpan,
+     },
+     /// Fetch the next row.
+     Next,
+@@ -6506,12 +6603,12 @@ pub enum FetchDirection {
+     /// Fetch an absolute row by index.
+     Absolute {
+         /// The absolute index value.
+-        limit: Value,
++        limit: ValueWithSpan,
+     },
+     /// Fetch a row relative to the current position.
+     Relative {
+         /// The relative offset value.
+-        limit: Value,
++        limit: ValueWithSpan,
+     },
+     /// Fetch all rows.
+     All,
+@@ -6520,7 +6617,7 @@ pub enum FetchDirection {
+     /// Fetch forward by an optional limit.
+     Forward {
+         /// Optional forward limit.
+-        limit: Option<Value>,
++        limit: Option<ValueWithSpan>,
+     },
+     /// Fetch all forward rows.
+     ForwardAll,
+@@ -6529,7 +6626,7 @@ pub enum FetchDirection {
+     /// Fetch backward by an optional limit.
+     Backward {
+         /// Optional backward limit.
+-        limit: Option<Value>,
++        limit: Option<ValueWithSpan>,
+     },
+     /// Fetch all backward rows.
+     BackwardAll,
+@@ -7489,6 +7586,10 @@ pub enum FunctionArgExpr {
+     QualifiedWildcard(ObjectName),
+     /// An unqualified `*` wildcard.
+     Wildcard,
++    /// An unqualified `*` wildcard with additional options, e.g. `* EXCLUDE(col)`.
++    ///
++    /// Used in Snowflake to support expressions like `HASH(* EXCLUDE(col))`.
++    WildcardWithOptions(WildcardAdditionalOptions),
+ }
+ 
+ impl From<Expr> for FunctionArgExpr {
+@@ -7852,7 +7953,7 @@ pub enum FunctionArgumentClause {
+     /// The `SEPARATOR` clause to the [`GROUP_CONCAT`] function in MySQL.
+     ///
+     /// [`GROUP_CONCAT`]: https://dev.mysql.com/doc/refman/8.0/en/aggregate-functions.html#function_group-concat
+-    Separator(Value),
++    Separator(ValueWithSpan),
+     /// The `ON NULL` clause for some JSON functions.
+     ///
+     /// [MSSQL `JSON_ARRAY`](https://learn.microsoft.com/en-us/sql/t-sql/functions/json-array-transact-sql?view=sql-server-ver16)
+@@ -8089,6 +8190,8 @@ impl fmt::Display for HavingBoundKind {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ /// Types of database objects referenced by DDL statements.
+ pub enum ObjectType {
++    /// A collation.
++    Collation,
+     /// A table.
+     Table,
+     /// A view.
+@@ -8324,6 +8427,15 @@ pub enum HiveIOFormat {
+         /// The file format used for storage.
+         format: FileFormat,
+     },
++    /// `USING <format>` syntax used by Spark SQL.
++    ///
++    /// Example: `CREATE TABLE t (i INT) USING PARQUET`
++    ///
++    /// See <https://spark.apache.org/docs/latest/sql-ref-syntax-ddl-create-table-datasource.html>
++    Using {
++        /// The data source or format name, e.g. `parquet`, `delta`, `csv`.
++        format: Ident,
++    },
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default)]
+@@ -9075,6 +9187,9 @@ pub enum CopyLegacyOption {
+     TruncateColumns,
+     /// ZSTD
+     Zstd,
++    /// Redshift `CREDENTIALS 'auth-args'`
++    /// <https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-authorization.html>
++    Credentials(String),
+ }
+ 
+ impl fmt::Display for CopyLegacyOption {
+@@ -9197,7 +9312,7 @@ impl fmt::Display for CopyLegacyOption {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub struct FileSize {
+     /// Numeric size value.
+-    pub size: Value,
++    pub size: ValueWithSpan,
+     /// Optional unit for the size (MB or GB).
+     pub unit: Option<FileSizeUnit>,
+ }
+@@ -9546,6 +9661,8 @@ pub enum ArgMode {
+     Out,
+     /// `INOUT` mode.
+     InOut,
++    /// `VARIADIC` mode.
++    Variadic,
+ }
+ 
+ impl fmt::Display for ArgMode {
+@@ -9610,6 +9727,8 @@ impl fmt::Display for FunctionSecurity {
+ #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub enum FunctionSetValue {
++    /// SET param = DEFAULT / SET param TO DEFAULT
++    Default,
+     /// SET param = value1, value2, ...
+     Values(Vec<Expr>),
+     /// SET param FROM CURRENT
+@@ -9624,7 +9743,7 @@ pub enum FunctionSetValue {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub struct FunctionDefinitionSetParam {
+     /// The name of the configuration parameter.
+-    pub name: Ident,
++    pub name: ObjectName,
+     /// The value to set for the parameter.
+     pub value: FunctionSetValue,
+ }
+@@ -10362,11 +10481,11 @@ pub struct ShowStatementOptions {
+     /// Optional scope to show in (for example: TABLE, SCHEMA).
+     pub show_in: Option<ShowStatementIn>,
+     /// Optional `STARTS WITH` filter value.
+-    pub starts_with: Option<Value>,
++    pub starts_with: Option<ValueWithSpan>,
+     /// Optional `LIMIT` expression.
+     pub limit: Option<Expr>,
+     /// Optional `FROM` value used with `LIMIT`.
+-    pub limit_from: Option<Value>,
++    pub limit_from: Option<ValueWithSpan>,
+     /// Optional filter position (infix or suffix) for `LIKE`/`FILTER`.
+     pub filter_position: Option<ShowStatementFilterPosition>,
+ }
+@@ -10596,6 +10715,16 @@ pub enum TableObject {
+     /// ```
+     /// [Clickhouse](https://clickhouse.com/docs/en/sql-reference/table-functions)
+     TableFunction(Function),
++
++    /// Table specified through a sub-query
++    /// Example:
++    /// ```sql
++    /// INSERT INTO
++    /// (SELECT employee_id, last_name, email, hire_date, job_id,  salary, commission_pct FROM employees)
++    /// VALUES (207, 'Gregory', 'pgregory@example.com', sysdate, 'PU_CLERK', 1.2E3, NULL);
++    /// ```
++    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/INSERT.html#GUID-903F8043-0254-4EE9-ACC1-CB8AC0AF3423__I2126242)
++    TableQuery(Box<Query>),
+ }
+ 
+ impl fmt::Display for TableObject {
+@@ -11130,7 +11259,7 @@ pub struct AlterUserRemoveRoleDelegation {
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub struct AlterUserAddMfaMethodOtp {
+     /// Optional OTP count parameter.
+-    pub count: Option<Value>,
++    pub count: Option<ValueWithSpan>,
+ }
+ 
+ /// ```sql
+@@ -11451,7 +11580,7 @@ pub struct VacuumStatement {
+     /// Optional table to run `VACUUM` on.
+     pub table_name: Option<ObjectName>,
+     /// Optional threshold value (percent) for `TO threshold PERCENT`.
+-    pub threshold: Option<Value>,
++    pub threshold: Option<ValueWithSpan>,
+     /// Whether `BOOST` was specified.
+     pub boost: bool,
+ }
+@@ -11508,12 +11637,19 @@ pub struct ResetStatement {
+ /// `SELECT`, `INSERT`, `UPDATE`, `REPLACE`, `MERGE`, and `DELETE` keywords in
+ /// the corresponding statements.
+ ///
+-/// See [Select::optimizer_hint]
++/// See [Select::optimizer_hints]
+ #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+ #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+ pub struct OptimizerHint {
+-    /// the raw test of the optimizer hint without its markers
++    /// An optional prefix between the comment marker and `+`.
++    ///
++    /// Standard optimizer hints like `/*+ ... */` have an empty prefix,
++    /// while system-specific hints like `/*abc+ ... */` have `prefix = "abc"`.
++    /// The prefix is any sequence of ASCII alphanumeric characters
++    /// immediately before the `+` marker.
++    pub prefix: String,
++    /// the raw text of the optimizer hint without its markers
+     pub text: String,
+     /// the style of the comment which `text` was extracted from,
+     /// e.g. `/*+...*/` or `--+...`
+@@ -12188,3 +12324,153 @@ mod tests {
+         assert!(a < b);
+     }
+ }
++
++/// A item `T` enclosed in a pair of parentheses
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct Parens<T> {
++    /// the opening parenthesis token, i.e. `(`
++    pub opening_token: AttachedToken,
++    /// content enclosed in parentheses
++    pub content: T,
++    /// the closing parenthesis token, i.e. `)`
++    pub closing_token: AttachedToken,
++}
++
++/// A parameter to a lambda function, optionally with a data type.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct LambdaFunctionParameter {
++    /// The name of the parameter
++    pub name: Ident,
++    /// The optional data type of the parameter
++    /// [Snowflake Syntax](https://docs.snowflake.com/en/sql-reference/functions/filter#arguments)
++    pub data_type: Option<DataType>,
++}
++
++/// A MSSQL `THROW` statement.
++///
++/// ```sql
++/// THROW [ error_number, message, state ]
++/// ```
++///
++/// [MSSQL](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/throw-transact-sql)
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct ThrowStatement {
++    /// Error number expression.
++    pub error_number: Option<Box<Expr>>,
++    /// Error message expression.
++    pub message: Option<Box<Expr>>,
++    /// State expression.
++    pub state: Option<Box<Expr>>,
++}
++
++/// A `LOCK` statement.
++///
++/// See <https://www.postgresql.org/docs/current/sql-lock.html>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++pub struct Lock {
++    /// List of tables to lock.
++    pub tables: Vec<LockTableTarget>,
++    /// Lock mode.
++    pub lock_mode: Option<LockTableMode>,
++    /// Whether `NOWAIT` was specified.
++    pub nowait: bool,
++}
++
++/// Target of a `LOCK TABLE` command
++///
++/// See <https://www.postgresql.org/docs/current/sql-lock.html>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++pub struct LockTableTarget {
++    /// Name of the table being locked.
++    #[cfg_attr(feature = "visitor", visit(with = "visit_relation"))]
++    pub name: ObjectName,
++    /// Whether `ONLY` was specified to exclude descendant tables.
++    pub only: bool,
++    /// Whether `*` was specified to explicitly include descendant tables.
++    pub has_asterisk: bool,
++}
++
++/// PostgreSQL lock modes for `LOCK TABLE`.
++///
++/// See <https://www.postgresql.org/docs/current/sql-lock.html>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum LockTableMode {
++    /// `ACCESS SHARE`
++    AccessShare,
++    /// `ROW SHARE`
++    RowShare,
++    /// `ROW EXCLUSIVE`
++    RowExclusive,
++    /// `SHARE UPDATE EXCLUSIVE`
++    ShareUpdateExclusive,
++    /// `SHARE`
++    Share,
++    /// `SHARE ROW EXCLUSIVE`
++    ShareRowExclusive,
++    /// `EXCLUSIVE`
++    Exclusive,
++    /// `ACCESS EXCLUSIVE`
++    AccessExclusive,
++}
++
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++/// Optional alias for an `INSERT` table; i.e. the table to be inserted into
++pub struct TableAliasWithoutColumns {
++    /// `true` if the aliases was explicitly introduced with the "AS" keyword
++    pub explicit: bool,
++    /// the alias name itself
++    pub alias: Ident,
++}
++
++/// Snowflake `[ WITH ] STORAGE LIFECYCLE POLICY <policy_name> ON ( <col_name> [ , ... ] )`
++///
++/// <https://docs.snowflake.com/en/sql-reference/sql/create-table>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct StorageLifecyclePolicy {
++    /// The fully-qualified policy object name.
++    pub policy: ObjectName,
++    /// Column names the policy applies to.
++    pub on: Vec<Ident>,
++}
++
++/// The type of `WAITFOR` statement (MSSQL).
++///
++/// See: <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum WaitForType {
++    /// `WAITFOR DELAY 'time_to_pass'`
++    Delay,
++    /// `WAITFOR TIME 'time_to_execute'`
++    Time,
++}
++
++/// MSSQL `WAITFOR` statement.
++///
++/// See: <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct WaitForStatement {
++    /// `DELAY` or `TIME`.
++    pub wait_type: WaitForType,
++    /// The time expression.
++    pub expr: Expr,
++}
+diff --git a/src/ast/query.rs b/src/ast/query.rs
+index b8f605b..973044e 100755
+--- a/src/ast/query.rs
++++ b/src/ast/query.rs
+@@ -156,12 +156,12 @@ pub enum SetExpr {
+     /// UNION/EXCEPT/INTERSECT of two queries
+     /// A set operation combining two query expressions.
+     SetOperation {
++        /// Left operand of the set operation.
++        left: Box<SetExpr>,
+         /// The set operator used (e.g. `UNION`, `EXCEPT`).
+         op: SetOperator,
+         /// Optional quantifier (`ALL`, `DISTINCT`, etc.).
+         set_quantifier: SetQuantifier,
+-        /// Left operand of the set operation.
+-        left: Box<SetExpr>,
+         /// Right operand of the set operation.
+         right: Box<SetExpr>,
+     },
+@@ -442,14 +442,15 @@ impl SelectModifiers {
+ #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+ #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+ #[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++#[cfg_attr(feature = "visitor", visit(with = "visit_select"))]
+ pub struct Select {
+     /// Token for the `SELECT` keyword
+     pub select_token: AttachedToken,
+-    /// A query optimizer hint
++    /// Query optimizer hints
+     ///
+     /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html)
+     /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/Comments.html#GUID-D316D545-89E2-4D54-977F-FC97815CD62E)
+-    pub optimizer_hint: Option<OptimizerHint>,
++    pub optimizer_hints: Vec<OptimizerHint>,
+     /// `SELECT [DISTINCT] ...`
+     pub distinct: Option<Distinct>,
+     /// MySQL-specific SELECT modifiers.
+@@ -871,6 +872,15 @@ pub enum SelectItem {
+         /// The alias for the expression.
+         alias: Ident,
+     },
++    /// An expression, followed by `[ AS ] (alias1, alias2, ...)`
++    ///
++    /// [Spark SQL](https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select.html)
++    ExprWithAliases {
++        /// The expression being projected.
++        expr: Expr,
++        /// The list of aliases for the expression.
++        aliases: Vec<Ident>,
++    },
+     /// An expression, followed by a wildcard expansion.
+     /// e.g. `alias.*`, `STRUCT<STRING>('foo').*`
+     QualifiedWildcard(SelectItemQualifiedWildcardKind, WildcardAdditionalOptions),
+@@ -933,6 +943,9 @@ pub struct WildcardAdditionalOptions {
+     pub opt_replace: Option<ReplaceSelectItem>,
+     /// `[RENAME ...]`.
+     pub opt_rename: Option<RenameSelectItem>,
++    /// `[AS <alias>]`.
++    ///  Redshift syntax: <https://docs.aws.amazon.com/redshift/latest/dg/r_SELECT_list.html>
++    pub opt_alias: Option<Ident>,
+ }
+ 
+ impl Default for WildcardAdditionalOptions {
+@@ -1010,13 +1023,13 @@ pub enum ExcludeSelectItem {
+     /// ```plaintext
+     /// <col_name>
+     /// ```
+-    Single(Ident),
++    Single(ObjectName),
+     /// Multiple column names inside parenthesis.
+     /// # Syntax
+     /// ```plaintext
+     /// (<col_name>, <col_name>, ...)
+     /// ```
+-    Multiple(Vec<Ident>),
++    Multiple(Vec<ObjectName>),
+ }
+ 
+ impl fmt::Display for ExcludeSelectItem {
+@@ -1499,6 +1512,8 @@ pub enum TableFactor {
+         name: ObjectName,
+         /// Arguments passed to the function.
+         args: Vec<FunctionArg>,
++        /// Whether `WITH ORDINALITY` was specified to include ordinality.
++        with_ordinality: bool,
+         /// Optional alias for the result of the function.
+         alias: Option<TableAlias>,
+     },
+@@ -1544,7 +1559,7 @@ pub enum TableFactor {
+         json_expr: Expr,
+         /// The path to the array or object to be iterated over.
+         /// It must evaluate to a json array or object.
+-        json_path: Value,
++        json_path: ValueWithSpan,
+         /// The columns to be extracted from each element of the array or object.
+         /// Each column must have a name and a type.
+         columns: Vec<JsonTableColumn>,
+@@ -1565,7 +1580,7 @@ pub enum TableFactor {
+         json_expr: Expr,
+         /// The path to the array or object to be iterated over.
+         /// It must evaluate to a json array or object.
+-        json_path: Option<Value>,
++        json_path: Option<ValueWithSpan>,
+         /// The columns to be extracted from each element of the array or object.
+         /// Each column must have a name and a type.
+         columns: Vec<OpenJsonTableColumn>,
+@@ -1589,6 +1604,7 @@ pub enum TableFactor {
+     ///
+     /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#pivot_operator)
+     /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/pivot)
++    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/SELECT.html#GUID-CFA006CA-6FF1-4972-821E-6996142A51C6__GUID-68257B27-1C4C-4C47-8140-5C60E0E65D35)
+     Pivot {
+         /// The input table to pivot.
+         table: Box<TableFactor>,
+@@ -1610,8 +1626,10 @@ pub enum TableFactor {
+     /// table UNPIVOT [ { INCLUDE | EXCLUDE } NULLS ] (value FOR name IN (column1, [ column2, ... ])) [ alias ]
+     /// ```
+     ///
+-    /// See <https://docs.snowflake.com/en/sql-reference/constructs/unpivot>.
+-    /// See <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-unpivot>.
++    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/unpivot)
++    /// [Databricks](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-unpivot)
++    /// [BigQuery](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unpivot_operator)
++    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/SELECT.html#GUID-CFA006CA-6FF1-4972-821E-6996142A51C6__GUID-9B4E0389-413C-4014-94A1-0A0571BDF7E1)
+     Unpivot {
+         /// The input table to unpivot.
+         table: Box<TableFactor>,
+@@ -1822,7 +1840,7 @@ pub struct TableSampleSeed {
+     /// Seed modifier (e.g. `REPEATABLE` or `SEED`).
+     pub modifier: TableSampleSeedModifier,
+     /// The seed value expression.
+-    pub value: Value,
++    pub value: ValueWithSpan,
+ }
+ 
+ impl fmt::Display for TableSampleSeed {
+@@ -1878,9 +1896,9 @@ impl fmt::Display for TableSampleUnit {
+ /// Bucket-based sampling clause: `BUCKET <bucket> OUT OF <total> [ON <expr>]`.
+ pub struct TableSampleBucket {
+     /// The bucket index expression.
+-    pub bucket: Value,
++    pub bucket: ValueWithSpan,
+     /// The total number of buckets expression.
+-    pub total: Value,
++    pub total: ValueWithSpan,
+     /// Optional `ON <expr>` specification.
+     pub on: Option<Expr>,
+ }
+@@ -2501,6 +2519,12 @@ pub struct TableAlias {
+     pub name: Ident,
+     /// Optional column aliases declared in parentheses after the table alias.
+     pub columns: Vec<TableAliasColumnDef>,
++    /// Optional PartiQL index alias declared with `AT`. For example:
++    /// ```sql
++    /// SELECT element, index FROM bar AS b, b.data.scalar_array AS element AT index
++    /// ```
++    /// See: <https://docs.aws.amazon.com/redshift/latest/dg/query-super.html>
++    pub at: Option<Ident>,
+ }
+ 
+ impl fmt::Display for TableAlias {
+@@ -2567,6 +2591,23 @@ pub enum TableVersion {
+     /// When the table version is defined using a function.
+     /// For example: `SELECT * FROM tbl AT(TIMESTAMP => '2020-08-14 09:30:00')`
+     Function(Expr),
++    /// Snowflake `CHANGES` clause for change tracking queries.
++    /// For example:
++    /// ```sql
++    /// SELECT * FROM t
++    ///   CHANGES(INFORMATION => DEFAULT)
++    ///   AT(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
++    ///   END(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
++    /// ```
++    /// <https://docs.snowflake.com/en/sql-reference/constructs/changes>
++    Changes {
++        /// The `CHANGES(INFORMATION => ...)` function-call expression.
++        changes: Expr,
++        /// The `AT(TIMESTAMP => ...)` function-call expression.
++        at: Expr,
++        /// The optional `END(TIMESTAMP => ...)` function-call expression.
++        end: Option<Expr>,
++    },
+ }
+ 
+ impl Display for TableVersion {
+@@ -2775,6 +2816,14 @@ pub enum JoinOperator {
+     ///
+     /// See <https://dev.mysql.com/doc/refman/8.4/en/join.html>.
+     StraightJoin(JoinConstraint),
++    /// ClickHouse: `ARRAY JOIN` for unnesting arrays inline.
++    ///
++    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/array-join>.
++    ArrayJoin,
++    /// ClickHouse: `LEFT ARRAY JOIN` for unnesting arrays inline (preserves rows with empty arrays).
++    LeftArrayJoin,
++    /// ClickHouse: `INNER ARRAY JOIN` for unnesting arrays inline (filters rows with empty arrays).
++    InnerArrayJoin,
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+@@ -3579,7 +3628,7 @@ pub struct Values {
+     /// <https://dev.mysql.com/doc/refman/9.2/en/insert.html>
+     pub value_keyword: bool,
+     /// The list of rows, each row is a list of expressions.
+-    pub rows: Vec<Vec<Expr>>,
++    pub rows: Vec<Parens<Vec<Expr>>>,
+ }
+ 
+ impl fmt::Display for Values {
+@@ -3945,7 +3994,7 @@ impl fmt::Display for JsonTableColumn {
+ /// A nested column in a `JSON_TABLE` column list.
+ pub struct JsonTableNestedColumn {
+     /// JSON path expression (must be a literal `Value`).
+-    pub path: Value,
++    pub path: ValueWithSpan,
+     /// Columns extracted from the matched nested array.
+     pub columns: Vec<JsonTableColumn>,
+ }
+@@ -3977,7 +4026,7 @@ pub struct JsonTableNamedColumn {
+     /// The type of the column to be extracted.
+     pub r#type: DataType,
+     /// The path to the column to be extracted. Must be a literal string.
+-    pub path: Value,
++    pub path: ValueWithSpan,
+     /// true if the column is a boolean set to true if the given path exists
+     pub exists: bool,
+     /// The empty handling clause of the column
+@@ -4016,7 +4065,7 @@ pub enum JsonTableColumnErrorHandling {
+     /// `NULL` — return NULL when the path does not match.
+     Null,
+     /// `DEFAULT <value>` — use the provided `Value` as a default.
+-    Default(Value),
++    Default(ValueWithSpan),
+     /// `ERROR` — raise an error.
+     Error,
+ }

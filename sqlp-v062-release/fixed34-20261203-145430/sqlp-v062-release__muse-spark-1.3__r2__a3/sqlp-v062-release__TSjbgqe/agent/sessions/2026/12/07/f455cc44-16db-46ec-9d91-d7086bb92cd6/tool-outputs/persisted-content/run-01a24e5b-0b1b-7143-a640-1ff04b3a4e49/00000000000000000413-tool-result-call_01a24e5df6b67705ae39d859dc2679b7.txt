@@ -1,0 +1,223 @@
+edited
+changed lines: lines 129-222
+--- original
++++ updated
+@@
+-impl Display for Insert {
+-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        let table_name = if let Some(alias) = &self.table_alias {
+-            format!("{0} AS {alias}", self.table)
+-        } else {
+-            self.table.to_string()
+-        };
+-
+-        if let Some(on_conflict) = self.or {
+-            f.write_str("INSERT")?;
+-            if let Some(hint) = self.optimizer_hint.as_ref() {
+-                write!(f, " {hint}")?;
+-            }
+-            write!(f, " {on_conflict} INTO {table_name} ")?;
+-        } else {
+-            write!(
+-                f,
+-                "{start}",
+-                start = if self.replace_into {
+-                    "REPLACE"
+-                } else {
+-                    "INSERT"
+-                }
+-            )?;
+-            if let Some(hint) = self.optimizer_hint.as_ref() {
+-                write!(f, " {hint}")?;
+-            }
+-            if let Some(priority) = self.priority {
+-                write!(f, " {priority}",)?;
+-            }
+-
+-            write!(
+-                f,
+-                "{ignore}{over}{int}{tbl} {table_name} ",
+-                table_name = table_name,
+-                ignore = if self.ignore { " IGNORE" } else { "" },
+-                over = if self.overwrite { " OVERWRITE" } else { "" },
+-                int = if self.into { " INTO" } else { "" },
+-                tbl = if self.has_table_keyword { " TABLE" } else { "" },
+-            )?;
+-        }
+-        if !self.columns.is_empty() {
+-            write!(f, "({})", display_comma_separated(&self.columns))?;
+-            SpaceOrNewline.fmt(f)?;
+-        }
+-        if let Some(ref parts) = self.partitioned {
+-            if !parts.is_empty() {
+-                write!(f, "PARTITION ({})", display_comma_separated(parts))?;
+-                SpaceOrNewline.fmt(f)?;
+-            }
+-        }
+-        if !self.after_columns.is_empty() {
+-            write!(f, "({})", display_comma_separated(&self.after_columns))?;
+-            SpaceOrNewline.fmt(f)?;
+-        }
+-
+-        if let Some(settings) = &self.settings {
+-            write!(f, "SETTINGS {}", display_comma_separated(settings))?;
+-            SpaceOrNewline.fmt(f)?;
+-        }
+-
+-        if let Some(source) = &self.source {
+-            source.fmt(f)?;
+-        } else if !self.assignments.is_empty() {
+-            write!(f, "SET")?;
+-            indented_list(f, &self.assignments)?;
+-        } else if let Some(format_clause) = &self.format_clause {
+-            format_clause.fmt(f)?;
+-        } else if self.columns.is_empty() {
+-            write!(f, "DEFAULT VALUES")?;
+-        }
+-
+-        if let Some(insert_alias) = &self.insert_alias {
+-            write!(f, " AS {0}", insert_alias.row_alias)?;
+-
+-            if let Some(col_aliases) = &insert_alias.col_aliases {
+-                if !col_aliases.is_empty() {
+-                    write!(f, " ({})", display_comma_separated(col_aliases))?;
+-                }
+-            }
+-        }
+-
+-        if let Some(on) = &self.on {
+-            write!(f, "{on}")?;
+-        }
+-
+-        if let Some(returning) = &self.returning {
+-            SpaceOrNewline.fmt(f)?;
+-            f.write_str("RETURNING")?;
+-            indented_list(f, returning)?;
+-        }
+-        Ok(())
+-    }
+-}
++impl Display for Insert {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let table_name = if let Some(alias) = &self.table_alias {
++            format!("{0}{alias}", self.table)
++        } else {
++            self.table.to_string()
++        };
++
++        if let Some(on_conflict) = self.or {
++            f.write_str("INSERT")?;
++            for hint in &self.optimizer_hints {
++                write!(f, " {hint}")?;
++            }
++            write!(f, " {on_conflict} INTO {table_name} ")?;
++        } else {
++            write!(
++                f,
++                "{start}",
++                start = if self.replace_into {
++                    "REPLACE"
++                } else {
++                    "INSERT"
++                }
++            )?;
++            for hint in &self.optimizer_hints {
++                write!(f, " {hint}")?;
++            }
++            if let Some(priority) = self.priority {
++                write!(f, " {priority}",)?;
++            }
++
++            if let Some(multi_type) = &self.multi_table_insert_type {
++                if self.overwrite {
++                    f.write_str(" OVERWRITE")?;
++                }
++                match multi_type {
++                    MultiTableInsertType::All => f.write_str(" ALL")?,
++                    MultiTableInsertType::First => f.write_str(" FIRST")?,
++                }
++                for into_clause in &self.multi_table_into_clauses {
++                    write!(f, " {into_clause}")?;
++                }
++                for when_clause in &self.multi_table_when_clauses {
++                    write!(f, " {when_clause}")?;
++                }
++                if let Some(else_clauses) = &self.multi_table_else_clause {
++                    f.write_str(" ELSE")?;
++                    for into_clause in else_clauses {
++                        write!(f, " {into_clause}")?;
++                    }
++                }
++                if let Some(source) = &self.source {
++                    write!(f, " {source}")?;
++                }
++                return Ok(());
++            }
++
++            write!(
++                f,
++                "{ignore}{over}{int}{tbl} {table_name} ",
++                table_name = table_name,
++                ignore = if self.ignore { " IGNORE" } else { "" },
++                over = if self.overwrite { " OVERWRITE" } else { "" },
++                int = if self.into { " INTO" } else { "" },
++                tbl = if self.has_table_keyword { " TABLE" } else { "" },
++            )?;
++        }
++        if !self.columns.is_empty() {
++            write!(f, "({})", display_comma_separated(&self.columns))?;
++            SpaceOrNewline.fmt(f)?;
++        }
++        if let Some(ref parts) = self.partitioned {
++            if !parts.is_empty() {
++                write!(f, "PARTITION ({})", display_comma_separated(parts))?;
++                SpaceOrNewline.fmt(f)?;
++            }
++        }
++        if !self.after_columns.is_empty() {
++            write!(f, "({})", display_comma_separated(&self.after_columns))?;
++            SpaceOrNewline.fmt(f)?;
++        }
++
++        if let Some(output) = &self.output {
++            write!(f, "{output} ")?;
++        }
++
++        if let Some(settings) = &self.settings {
++            write!(f, "SETTINGS {}", display_comma_separated(settings))?;
++            SpaceOrNewline.fmt(f)?;
++        }
++
++        if let Some(source) = &self.source {
++            source.fmt(f)?;
++        } else if !self.assignments.is_empty() {
++            write!(f, "SET")?;
++            indented_list(f, &self.assignments)?;
++        } else if let Some(format_clause) = &self.format_clause {
++            format_clause.fmt(f)?;
++        } else if self.columns.is_empty() {
++            write!(f, "DEFAULT VALUES")?;
++        }
++
++        if let Some(insert_alias) = &self.insert_alias {
++            write!(f, " AS {0}", insert_alias.row_alias)?;
++
++            if let Some(col_aliases) = &insert_alias.col_aliases {
++                if !col_aliases.is_empty() {
++                    write!(f, " ({})", display_comma_separated(col_aliases))?;
++                }
++            }
++        }
++
++        if let Some(on) = &self.on {
++            write!(f, "{on}")?;
++        }
++
++        if let Some(returning) = &self.returning {
++            SpaceOrNewline.fmt(f)?;
++            f.write_str("RETURNING")?;
++            indented_list(f, returning)?;
++        }
++        Ok(())
++    }
++}

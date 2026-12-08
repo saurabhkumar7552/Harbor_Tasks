@@ -1,0 +1,67 @@
+edited
+changed lines: lines 19392-19397
+--- original
++++ updated
+@@
+-    /// Parse [Statement::Print]
+-    fn parse_print(&mut self) -> Result<Statement, ParserError> {
+-        Ok(Statement::Print(PrintStatement {
+-            message: Box::new(self.parse_expr()?),
+-        }))
+-    }
++    /// Parse [Statement::Print]
++    fn parse_print(&mut self) -> Result<Statement, ParserError> {
++        Ok(Statement::Print(PrintStatement {
++            message: Box::new(self.parse_expr()?),
++        }))
++    }
++
++    /// Parse a MSSQL `THROW` statement.
++    ///
++    /// ```sql
++    /// THROW [ error_number, message, state ]
++    /// ```
++    ///
++    /// See [Statement::Throw]
++    fn parse_throw(&mut self) -> Result<ThrowStatement, ParserError> {
++        // A bare `THROW` (without arguments) re-throws the caught error.
++        let (error_number, message, state) =
++            match self.maybe_parse(|p| p.parse_expr())? {
++                Some(error_number) => {
++                    self.expect_token(&Token::Comma)?;
++                    let message = self.parse_expr()?;
++                    self.expect_token(&Token::Comma)?;
++                    let state = self.parse_expr()?;
++                    (
++                        Some(Box::new(error_number)),
++                        Some(Box::new(message)),
++                        Some(Box::new(state)),
++                    )
++                }
++                None => (None, None, None),
++            };
++        Ok(ThrowStatement {
++            error_number,
++            message,
++            state,
++        })
++    }
++
++    /// Parse a MSSQL `WAITFOR` statement.
++    ///
++    /// ```sql
++    /// WAITFOR { DELAY 'time_to_pass' | TIME 'time_to_execute' }
++    /// ```
++    ///
++    /// See [Statement::WaitFor]
++    fn parse_waitfor(&mut self) -> Result<WaitForStatement, ParserError> {
++        let wait_type = if self.parse_keyword(Keyword::DELAY) {
++            WaitForType::Delay
++        } else if self.parse_keyword(Keyword::TIME) {
++            WaitForType::Time
++        } else {
++            return self.expected("DELAY or TIME", self.peek_token());
++        };
++        let expr = self.parse_expr()?;
++        Ok(WaitForStatement { wait_type, expr })
++    }

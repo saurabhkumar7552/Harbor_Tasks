@@ -1,0 +1,319 @@
+edited
+changed lines: lines 4292-4298
+--- original
++++ updated
+@@
+-impl Spanned for Msck {
+-    fn span(&self) -> Span {
+-        self.table_name.span()
+-    }
+-}
+-
+-/// CREATE VIEW statement.
++impl Spanned for Msck {
++    fn span(&self) -> Span {
++        self.table_name.span()
++    }
++}
++
++/// CREATE COLLATION statement.
++/// Note: this is a PostgreSQL-specific statement.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct CreateCollation {
++    /// Whether `IF NOT EXISTS` was specified.
++    pub if_not_exists: bool,
++    /// Name of the collation being created.
++    pub name: ObjectName,
++    /// Source definition for the collation.
++    pub definition: CreateCollationDefinition,
++}
++
++impl fmt::Display for CreateCollation {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "CREATE COLLATION ")?;
++        if self.if_not_exists {
++            write!(f, "IF NOT EXISTS ")?;
++        }
++        write!(f, "{} {}", self.name, self.definition)?;
++        Ok(())
++    }
++}
++
++/// Definition forms supported by `CREATE COLLATION`.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum CreateCollationDefinition {
++    /// Create from an existing collation.
++    ///
++    /// ```sql
++    /// CREATE COLLATION name FROM existing_collation
++    /// ```
++    From(ObjectName),
++    /// Create with an option list.
++    ///
++    /// ```sql
++    /// CREATE COLLATION name (key = value, ...)
++    /// ```
++    Options(Vec<SqlOption>),
++}
++
++impl fmt::Display for CreateCollationDefinition {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            CreateCollationDefinition::From(name) => write!(f, "FROM {name}"),
++            CreateCollationDefinition::Options(options) => {
++                write!(f, "({})", display_comma_separated(options))
++            }
++        }
++    }
++}
++
++/// ALTER COLLATION statement.
++/// Note: this is a PostgreSQL-specific statement.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct AlterCollation {
++    /// Name of the collation being altered.
++    pub name: ObjectName,
++    /// The operation to perform on the collation.
++    pub operation: AlterCollationOperation,
++}
++
++impl fmt::Display for AlterCollation {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "ALTER COLLATION {} {}", self.name, self.operation)
++    }
++}
++
++/// Operations supported by `ALTER COLLATION`.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum AlterCollationOperation {
++    /// Rename the collation.
++    ///
++    /// ```sql
++    /// ALTER COLLATION name RENAME TO new_name
++    /// ```
++    RenameTo {
++        /// New collation name.
++        new_name: Ident,
++    },
++    /// Change the collation owner.
++    ///
++    /// ```sql
++    /// ALTER COLLATION name OWNER TO role_name
++    /// ```
++    OwnerTo(Owner),
++    /// Move the collation to another schema.
++    ///
++    /// ```sql
++    /// ALTER COLLATION name SET SCHEMA new_schema
++    /// ```
++    SetSchema {
++        /// Target schema name.
++        schema_name: ObjectName,
++    },
++    /// Refresh collation version metadata.
++    ///
++    /// ```sql
++    /// ALTER COLLATION name REFRESH VERSION
++    /// ```
++    RefreshVersion,
++}
++
++impl fmt::Display for AlterCollationOperation {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            AlterCollationOperation::RenameTo { new_name } => {
++                write!(f, "RENAME TO {new_name}")
++            }
++            AlterCollationOperation::OwnerTo(owner) => write!(f, "OWNER TO {owner}"),
++            AlterCollationOperation::SetSchema { schema_name } => {
++                write!(f, "SET SCHEMA {schema_name}")
++            }
++            AlterCollationOperation::RefreshVersion => write!(f, "REFRESH VERSION"),
++        }
++    }
++}
++
++/// `ALTER FUNCTION` / `ALTER AGGREGATE` statement.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct AlterFunction {
++    /// Object type being altered.
++    pub kind: AlterFunctionKind,
++    /// Function or aggregate signature.
++    pub function: FunctionDesc,
++    /// `ORDER BY` argument list for aggregate signatures.
++    ///
++    /// This is only used for `ALTER AGGREGATE`.
++    pub aggregate_order_by: Option<Vec<OperateFunctionArg>>,
++    /// Whether the aggregate signature uses `*`.
++    ///
++    /// This is only used for `ALTER AGGREGATE`.
++    pub aggregate_star: bool,
++    /// Operation applied to the object.
++    pub operation: AlterFunctionOperation,
++}
++
++impl fmt::Display for AlterFunction {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self.kind {
++            AlterFunctionKind::Function => write!(f, "ALTER FUNCTION ")?,
++            AlterFunctionKind::Aggregate => write!(f, "ALTER AGGREGATE ")?,
++        }
++        write!(f, "{}", self.function)?;
++        if self.aggregate_star {
++            write!(f, "(*)")?;
++        } else if let Some(order_by) = &self.aggregate_order_by {
++            write!(f, "({})", display_comma_separated(order_by))?;
++        }
++        write!(f, " {}", self.operation)?;
++        Ok(())
++    }
++}
++
++/// Function-like object type used by [`AlterFunction`].
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum AlterFunctionKind {
++    /// `FUNCTION`
++    Function,
++    /// `AGGREGATE`
++    Aggregate,
++}
++
++/// Operation for `ALTER FUNCTION` / `ALTER AGGREGATE`.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum AlterFunctionOperation {
++    /// `RENAME TO new_name`
++    RenameTo {
++        /// New unqualified function or aggregate name.
++        new_name: Ident,
++    },
++    /// `OWNER TO { new_owner | CURRENT_ROLE | CURRENT_USER | SESSION_USER }`
++    OwnerTo(Owner),
++    /// `SET SCHEMA schema_name`
++    SetSchema {
++        /// The target schema name.
++        schema_name: ObjectName,
++    },
++    /// `[ NO ] DEPENDS ON EXTENSION extension_name`
++    DependsOnExtension {
++        /// `true` when `NO DEPENDS ON EXTENSION`.
++        no: bool,
++        /// Extension name.
++        extension_name: ObjectName,
++    },
++    /// `action [ ... ] [ RESTRICT ]` (function only).
++    Actions {
++        /// One or more function actions.
++        actions: Vec<AlterFunctionAction>,
++        /// Whether `RESTRICT` is present.
++        restrict: bool,
++    },
++}
++
++impl fmt::Display for AlterFunctionOperation {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            AlterFunctionOperation::RenameTo { new_name } => {
++                write!(f, "RENAME TO {new_name}")
++            }
++            AlterFunctionOperation::OwnerTo(owner) => write!(f, "OWNER TO {owner}"),
++            AlterFunctionOperation::SetSchema { schema_name } => {
++                write!(f, "SET SCHEMA {schema_name}")
++            }
++            AlterFunctionOperation::DependsOnExtension {
++                no,
++                extension_name,
++            } => {
++                if *no {
++                    write!(f, "NO ")?;
++                }
++                write!(f, "DEPENDS ON EXTENSION {extension_name}")
++            }
++            AlterFunctionOperation::Actions { actions, restrict } => {
++                write!(f, "{}", display_separated(actions, " "))?;
++                if *restrict {
++                    write!(f, " RESTRICT")?;
++                }
++                Ok(())
++            }
++        }
++    }
++}
++
++/// Function action in `ALTER FUNCTION ... action [ ... ] [ RESTRICT ]`.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum AlterFunctionAction {
++    /// `CALLED ON NULL INPUT` / `RETURNS NULL ON NULL INPUT` / `STRICT`
++    CalledOnNull(FunctionCalledOnNull),
++    /// `IMMUTABLE` / `STABLE` / `VOLATILE`
++    Behavior(FunctionBehavior),
++    /// `[ NOT ] LEAKPROOF`
++    Leakproof(bool),
++    /// `[ EXTERNAL ] SECURITY { DEFINER | INVOKER }`
++    Security {
++        /// Whether the optional `EXTERNAL` keyword was present.
++        external: bool,
++        /// Security mode.
++        security: FunctionSecurity,
++    },
++    /// `PARALLEL { UNSAFE | RESTRICTED | SAFE }`
++    Parallel(FunctionParallel),
++    /// `COST execution_cost`
++    Cost(Expr),
++    /// `ROWS result_rows`
++    Rows(Expr),
++    /// `SUPPORT support_function`
++    Support(ObjectName),
++    /// `SET configuration_parameter { TO | = } { value | DEFAULT }`
++    /// or `SET configuration_parameter FROM CURRENT`
++    Set(FunctionDefinitionSetParam),
++    /// `RESET configuration_parameter` or `RESET ALL`
++    Reset(ResetConfig),
++}
++
++impl fmt::Display for AlterFunctionAction {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            AlterFunctionAction::CalledOnNull(called_on_null) => {
++                write!(f, "{called_on_null}")
++            }
++            AlterFunctionAction::Behavior(behavior) => write!(f, "{behavior}"),
++            AlterFunctionAction::Leakproof(leakproof) => {
++                if *leakproof {
++                    write!(f, "LEAKPROOF")
++                } else {
++                    write!(f, "NOT LEAKPROOF")
++                }
++            }
++            AlterFunctionAction::Security { external, security } => {
++                if *external {
++                    write!(f, "EXTERNAL ")?;
++                }
++                write!(f, "SECURITY {security}")
++            }
++            AlterFunctionAction::Parallel(parallel) => write!(f, "PARALLEL {parallel}"),
++            AlterFunctionAction::Cost(cost) => write!(f, "COST {cost}"),
++            AlterFunctionAction::Rows(rows) => write!(f, "ROWS {rows}"),
++            AlterFunctionAction::Support(support) => write!(f, "SUPPORT {support}"),
++            AlterFunctionAction::Set(set) => write!(f, "{set}"),
++            AlterFunctionAction::Reset(reset) => write!(f, "RESET {reset}"),
++        }
++    }
++}
++
++/// CREATE VIEW statement.

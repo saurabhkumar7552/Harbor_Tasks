@@ -1,0 +1,51 @@
+        } else if self.parse_keyword(Keyword::ROLE) {
+            self.parse_create_role().map(Into::into)
+        } else if self.parse_keyword(Keyword::SEQUENCE) {
+            self.parse_create_sequence(temporary)
+        } else if self.parse_keyword(Keyword::TYPE) {
+            self.parse_create_type()
+        } else if self.parse_keyword(Keyword::PROCEDURE) {
+            self.parse_create_procedure(or_alter)
+        } else if self.parse_keyword(Keyword::CONNECTOR) {
+            self.parse_create_connector().map(Into::into)
+        } else if self.parse_keyword(Keyword::OPERATOR) {
+            // Check if this is CREATE OPERATOR FAMILY or CREATE OPERATOR CLASS
+            if self.parse_keyword(Keyword::FAMILY) {
+                self.parse_create_operator_family().map(Into::into)
+            } else if self.parse_keyword(Keyword::CLASS) {
+                self.parse_create_operator_class().map(Into::into)
+            } else {
+                self.parse_create_operator().map(Into::into)
+            }
+        } else if self.parse_keyword(Keyword::SERVER) {
+            self.parse_pg_create_server()
+        } else {
+            self.expected("an object type after CREATE", self.peek_token())
+        }
+    }
+
+    fn parse_create_user(&mut self, or_replace: bool) -> Result<CreateUser, ParserError> {
+        let if_not_exists = self.parse_keywords(&[Keyword::IF, Keyword::NOT, Keyword::EXISTS]);
+        let name = self.parse_identifier()?;
+        let options = self
+            .parse_key_value_options(false, &[Keyword::WITH, Keyword::TAG])?
+            .options;
+        let with_tags = self.parse_keyword(Keyword::WITH);
+        let tags = if self.parse_keyword(Keyword::TAG) {
+            self.parse_key_value_options(true, &[])?.options
+        } else {
+            vec![]
+        };
+        Ok(CreateUser {
+            or_replace,
+            if_not_exists,
+            name,
+            options: KeyValueOptions {
+                options,
+                delimiter: KeyValueOptionsDelimiter::Space,
+            },
+            with_tags,
+            tags: KeyValueOptions {
+                options: tags,
+                delimiter: KeyValueOptionsDelimiter::Comma,
+            },

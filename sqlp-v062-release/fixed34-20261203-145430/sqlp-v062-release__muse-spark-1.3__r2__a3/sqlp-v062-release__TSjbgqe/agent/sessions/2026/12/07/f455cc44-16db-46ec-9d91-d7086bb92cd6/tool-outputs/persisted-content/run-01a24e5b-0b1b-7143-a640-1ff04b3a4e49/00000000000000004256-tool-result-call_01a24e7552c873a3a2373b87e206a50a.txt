@@ -1,0 +1,98 @@
+edited
+changed lines: lines 17479-17514
+--- original
++++ updated
+@@
+-        self.expect_keyword(Keyword::SET)?;
+-        let assignments = self.parse_comma_separated(Parser::parse_assignment)?;
+-        let from = if from_before_set.is_none() && self.parse_keyword(Keyword::FROM) {
+-            Some(UpdateTableFromKind::AfterSet(
+-                self.parse_table_with_joins()?,
+-            ))
+-        } else {
+-            from_before_set
+-        };
+-        let selection = if self.parse_keyword(Keyword::WHERE) {
+-            Some(self.parse_expr()?)
+-        } else {
+-            None
+-        };
+-        let returning = if self.parse_keyword(Keyword::RETURNING) {
+-            Some(self.parse_comma_separated(Parser::parse_select_item)?)
+-        } else {
+-            None
+-        };
+-        let limit = if self.parse_keyword(Keyword::LIMIT) {
+-            Some(self.parse_expr()?)
+-        } else {
+-            None
+-        };
+-        Ok(Update {
+-            update_token: update_token.into(),
+-            optimizer_hints,
+-            table,
+-            assignments,
+-            from,
+-            selection,
+-            returning,
+-            or,
+-            limit,
+-        }
+-        .into())
++        self.expect_keyword(Keyword::SET)?;
++        let assignments = self.parse_comma_separated(Parser::parse_assignment)?;
++        // MSSQL `OUTPUT` clause, e.g. `UPDATE t SET ... OUTPUT ... WHERE ...`
++        // See <https://learn.microsoft.com/en-us/sql/t-sql/queries/output-clause-transact-sql>
++        let output = if dialect_of!(self is MsSqlDialect | GenericDialect)
++            && self.peek_keyword(Keyword::OUTPUT)
++        {
++            let output_token = self.next_token();
++            Some(self.parse_output(Keyword::OUTPUT, output_token)?)
++        } else {
++            None
++        };
++        let from = if from_before_set.is_none() && self.parse_keyword(Keyword::FROM) {
++            Some(UpdateTableFromKind::AfterSet(
++                self.parse_table_with_joins()?,
++            ))
++        } else {
++            from_before_set
++        };
++        let selection = if self.parse_keyword(Keyword::WHERE) {
++            Some(self.parse_expr()?)
++        } else {
++            None
++        };
++        let returning = if self.parse_keyword(Keyword::RETURNING) {
++            Some(self.parse_comma_separated(Parser::parse_select_item)?)
++        } else {
++            None
++        };
++        // MySQL extension: `ORDER BY` on single-table `UPDATE`.
++        // See <https://dev.mysql.com/doc/refman/8.4/en/update.html>
++        let order_by = if self.dialect.supports_update_order_by()
++            && self.parse_keywords(&[Keyword::ORDER, Keyword::BY])
++        {
++            self.parse_comma_separated(Parser::parse_order_by_expr)?
++        } else {
++            vec![]
++        };
++        let limit = if self.parse_keyword(Keyword::LIMIT) {
++            Some(self.parse_expr()?)
++        } else {
++            None
++        };
++        Ok(Update {
++            update_token: update_token.into(),
++            optimizer_hints,
++            table,
++            assignments,
++            from,
++            selection,
++            returning,
++            output,
++            or,
++            order_by,
++            limit,
++        }
++        .into())

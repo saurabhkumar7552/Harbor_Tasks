@@ -1,0 +1,86 @@
+                    }
+                    Keyword::SEMI => {
+                        let _ = self.next_token(); // consume SEMI
+                        self.expect_keyword_is(Keyword::JOIN)?;
+                        JoinOperator::Semi
+                    }
+                    Keyword::FULL => {
+                        let _ = self.next_token(); // consume FULL
+                        let _ = self.parse_keyword(Keyword::OUTER); // [ OUTER ]
+                        self.expect_keyword_is(Keyword::JOIN)?;
+                        JoinOperator::FullOuter
+                    }
+                    Keyword::OUTER => {
+                        return self.expected("LEFT, RIGHT, or FULL", self.peek_token());
+                    }
+                    Keyword::STRAIGHT_JOIN => {
+                        let _ = self.next_token(); // consume STRAIGHT_JOIN
+                        JoinOperator::StraightJoin
+                    }
+                    _ if natural => {
+                        return self.expected("a join type after NATURAL", self.peek_token());
+                    }
+                    _ => break,
+                };
+                let mut relation = self.parse_table_factor()?;
+
+                if !self
+                    .dialect
+                    .supports_left_associative_joins_without_parens()
+                    && self.peek_parens_less_nested_join()
+                {
+                    let joins = self.parse_joins()?;
+                    relation = TableFactor::NestedJoin {
+                        table_with_joins: Box::new(TableWithJoins { relation, joins }),
+                        alias: None,
+                    };
+                }
+
+                let join_constraint = self.parse_join_constraint(natural)?;
+                Join {
+                    relation,
+                    global,
+                    join_operator: join_operator_type(join_constraint),
+                }
+            };
+            joins.push(join);
+        }
+        Ok(joins)
+    }
+
+    fn peek_parens_less_nested_join(&self) -> bool {
+        matches!(
+            self.peek_token_ref().token,
+            Token::Word(Word {
+                keyword: Keyword::JOIN
+                    | Keyword::INNER
+                    | Keyword::LEFT
+                    | Keyword::RIGHT
+                    | Keyword::FULL,
+                ..
+            })
+        )
+    }
+
+    /// Parse a Snowflake stage reference used as a table factor, e.g.
+    /// `@mystage1`, `@mystage1 (file_format => ...)`, or
+    /// `@stage/day=18/23.parquet`.
+    ///
+    /// See <https://docs.snowflake.com/en/sql-reference/sql/select>
+    fn parse_stage_table_name(&mut self) -> Result<ObjectName, ParserError> {
+        self.expect_token(&Token::AtSign)?;
+        let mut name = String::from("@");
+        loop {
+            let accumulable = matches!(
+                self.peek_token_no_skip().token,
+                Token::Word(_)
+                    | Token::Number(_, _)
+                    | Token::Period
+                    | Token::Div
+                    | Token::Colon
+                    | Token::Eq
+                    | Token::Tilde
+                    | Token::Mod
+                    | Token::Plus
+                    | Token::Minus
+                    | Token::AtSign

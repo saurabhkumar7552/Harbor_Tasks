@@ -1,0 +1,67 @@
+264:    pub fn external(mut self, external: bool) -> Self {
+265-        self.external = external;
+266-        self
+267-    }
+268-    /// Set optional `GLOBAL` flag (dialect-specific).
+--
+319:    pub fn file_format(mut self, file_format: Option<FileFormat>) -> Self {
+320-        self.file_format = file_format;
+321-        self
+322-    }
+323-    /// Set storage `location` for the table.
+324:    pub fn location(mut self, location: Option<String>) -> Self {
+325-        self.location = location;
+326-        self
+327-    }
+328-    /// Set an underlying `AS SELECT` query for the table.
+            if self.peek_keyword(Keyword::FOR) || self.peek_keyword(Keyword::DEFAULT) {
+                Some(self.parse_partition_for_values()?)
+            } else {
+                return self.expected(
+                    "FOR VALUES or DEFAULT after PARTITION OF",
+                    self.peek_token(),
+                );
+            }
+        } else {
+            None
+        };
+
+        // SQLite supports `WITHOUT ROWID` at the end of `CREATE TABLE`
+        let without_rowid = self.parse_keywords(&[Keyword::WITHOUT, Keyword::ROWID]);
+
+        let hive_distribution = self.parse_hive_distribution()?;
+        let clustered_by = self.parse_optional_clustered_by()?;
+        let hive_formats = self.parse_hive_formats()?;
+
+        let create_table_config = self.parse_optional_create_table_config()?;
+
+        // ClickHouse supports `PRIMARY KEY`, before `ORDER BY`
+        // https://clickhouse.com/docs/en/sql-reference/statements/create/table#primary-key
+        let primary_key = if dialect_of!(self is ClickHouseDialect | GenericDialect)
+            && self.parse_keywords(&[Keyword::PRIMARY, Keyword::KEY])
+        {
+            Some(Box::new(self.parse_expr()?))
+        } else {
+            None
+        };
+
+        let order_by = if self.parse_keywords(&[Keyword::ORDER, Keyword::BY]) {
+            if self.consume_token(&Token::LParen) {
+                let columns = if self.peek_token() != Token::RParen {
+                    self.parse_comma_separated(|p| p.parse_expr())?
+                } else {
+                    vec![]
+                };
+                self.expect_token(&Token::RParen)?;
+                Some(OneOrManyWithParens::Many(columns))
+            } else {
+                Some(OneOrManyWithParens::One(self.parse_expr()?))
+            }
+        } else {
+            None
+        };
+
+        let on_commit = if self.parse_keywords(&[Keyword::ON, Keyword::COMMIT]) {
+            Some(self.parse_create_table_on_commit()?)
+        } else {
+            None

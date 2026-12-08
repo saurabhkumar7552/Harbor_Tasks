@@ -1,0 +1,136 @@
+edited
+changed lines: lines 12416-12424
+--- original
++++ updated
+@@
+-    pub fn parse_table_object(&mut self) -> Result<TableObject, ParserError> {
+-        if self.dialect.supports_insert_table_function() && self.parse_keyword(Keyword::FUNCTION) {
+-            let fn_name = self.parse_object_name(false)?;
+-            self.parse_function_call(fn_name)
+-                .map(TableObject::TableFunction)
+-        } else {
+-            self.parse_object_name(false).map(TableObject::TableName)
+-        }
+-    }
++    pub fn parse_table_object(&mut self) -> Result<TableObject, ParserError> {
++        if self.dialect.supports_insert_table_function() && self.parse_keyword(Keyword::FUNCTION) {
++            let fn_name = self.parse_object_name(false)?;
++            self.parse_function_call(fn_name)
++                .map(TableObject::TableFunction)
++        } else if self.dialect.supports_insert_table_query()
++            && self.peek_token() == Token::LParen
++        {
++            self.expect_token(&Token::LParen)?;
++            let query = self.parse_query()?;
++            self.expect_token(&Token::RParen)?;
++            Ok(TableObject::TableQuery(Box::new(query)))
++        } else {
++            self.parse_object_name(false).map(TableObject::TableName)
++        }
++    }
++
++    /// Parse a Snowflake multi-table `INSERT ALL|FIRST ...` statement.
++    ///
++    /// See <https://docs.snowflake.com/en/sql-reference/sql/insert-multi-table>
++    fn parse_multi_table_insert(
++        &mut self,
++        insert_token: TokenWithSpan,
++        optimizer_hints: Vec<OptimizerHint>,
++        overwrite: bool,
++        multi_table_insert_type: MultiTableInsertType,
++    ) -> Result<Insert, ParserError> {
++        let mut multi_table_into_clauses = vec![];
++        let mut multi_table_when_clauses = vec![];
++        let mut multi_table_else_clause = None;
++        loop {
++            if self.parse_keyword(Keyword::WHEN) {
++                let condition = self.parse_expr()?;
++                self.expect_keyword_is(Keyword::THEN)?;
++                let mut into_clauses = vec![];
++                while self.peek_keyword(Keyword::INTO) {
++                    into_clauses.push(self.parse_multi_table_into_clause()?);
++                }
++                if into_clauses.is_empty() {
++                    return self.expected(
++                        "an INTO clause after WHEN ... THEN",
++                        self.peek_token(),
++                    );
++                }
++                multi_table_when_clauses.push(MultiTableInsertWhenClause {
++                    condition,
++                    into_clauses,
++                });
++            } else if self.peek_keyword(Keyword::INTO) {
++                multi_table_into_clauses.push(self.parse_multi_table_into_clause()?);
++            } else if self.parse_keyword(Keyword::ELSE) {
++                let mut else_clauses = vec![];
++                while self.peek_keyword(Keyword::INTO) {
++                    else_clauses.push(self.parse_multi_table_into_clause()?);
++                }
++                if else_clauses.is_empty() {
++                    return self.expected("an INTO clause after ELSE", self.peek_token());
++                }
++                multi_table_else_clause = Some(else_clauses);
++                break;
++            } else {
++                break;
++            }
++        }
++        let source = Some(self.parse_query()?);
++        Ok(Insert {
++            insert_token: insert_token.into(),
++            optimizer_hints,
++            or: None,
++            ignore: false,
++            into: false,
++            table: TableObject::TableName(ObjectName::from(vec![])),
++            table_alias: None,
++            columns: vec![],
++            overwrite,
++            source,
++            assignments: vec![],
++            partitioned: None,
++            after_columns: vec![],
++            has_table_keyword: false,
++            on: None,
++            returning: None,
++            output: None,
++            replace_into: false,
++            priority: None,
++            insert_alias: None,
++            settings: None,
++            format_clause: None,
++            multi_table_insert_type: Some(multi_table_insert_type),
++            multi_table_into_clauses,
++            multi_table_when_clauses,
++            multi_table_else_clause,
++        })
++    }
++
++    /// Parse a single `INTO ...` clause of a multi-table insert.
++    fn parse_multi_table_into_clause(
++        &mut self,
++    ) -> Result<MultiTableInsertIntoClause, ParserError> {
++        self.expect_keyword_is(Keyword::INTO)?;
++        let table_name = self.parse_object_name(false)?;
++        let columns = self.parse_parenthesized_column_list(Optional, false)?;
++        let values = if self.parse_keyword(Keyword::VALUES) {
++            self.expect_token(&Token::LParen)?;
++            let values = self.parse_comma_separated(|p| {
++                if p.parse_keyword(Keyword::DEFAULT) {
++                    Ok(MultiTableInsertValue::Default)
++                } else {
++                    p.parse_expr().map(MultiTableInsertValue::Expr)
++                }
++            })?;
++            self.expect_token(&Token::RParen)?;
++            Some(MultiTableInsertValues { values })
++        } else {
++            None
++        };
++        Ok(MultiTableInsertIntoClause {
++            table_name,
++            columns,
++            values,
++        })
++    }

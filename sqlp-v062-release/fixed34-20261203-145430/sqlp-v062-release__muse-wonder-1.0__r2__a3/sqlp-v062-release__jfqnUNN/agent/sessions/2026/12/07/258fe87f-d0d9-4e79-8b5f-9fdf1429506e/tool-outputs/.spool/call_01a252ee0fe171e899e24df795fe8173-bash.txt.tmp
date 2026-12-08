@@ -1,0 +1,44 @@
+12788:    pub fn parse_snowflake_stage_ident(&mut self) -> Result<Ident, ParserError> {
+12834:            // Snowflake stage path, e.g. @stage/day=18/23.parquet or @mystage1
+12835:            let stage_ident = self.parse_snowflake_stage_ident()?;
+        allow_wildcards: bool,
+    ) -> Result<ObjectName, ParserError> {
+        let mut parts = vec![];
+        if dialect_of!(self is SnowflakeDialect) && matches!(self.peek_token_ref().token, Token::AtSign) {
+            // Snowflake stage path, e.g. @stage/day=18/23.parquet or @mystage1
+            let stage_ident = self.parse_snowflake_stage_ident()?;
+            parts.push(ObjectNamePart::Identifier(stage_ident));
+            while self.consume_token(&Token::Period) {
+                let ident = self.parse_identifier()?;
+                parts.push(ObjectNamePart::Identifier(ident));
+            }
+            return Ok(ObjectName(parts));
+        }
+        if dialect_of!(self is BigQueryDialect) && in_table_clause {
+            loop {
+                let (ident, end_with_period) = self.parse_unquoted_hyphenated_identifier()?;
+                parts.push(ObjectNamePart::Identifier(ident));
+                if !self.consume_token(&Token::Period) && !end_with_period {
+                    break;
+                }
+            }
+        } else {
+            loop {
+                if allow_wildcards && self.peek_token().token == Token::Mul {
+                    let span = self.next_token().span;
+                    parts.push(ObjectNamePart::Identifier(Ident {
+                        value: Token::Mul.to_string(),
+                        quote_style: None,
+                        span,
+                    }));
+                } else if dialect_of!(self is BigQueryDialect) && in_table_clause {
+                    let (ident, end_with_period) = self.parse_unquoted_hyphenated_identifier()?;
+                    parts.push(ObjectNamePart::Identifier(ident));
+                    if !self.consume_token(&Token::Period) && !end_with_period {
+                        break;
+                    }
+                } else if self.dialect.supports_object_name_double_dot_notation()
+                    && parts.len() == 1
+                    && matches!(self.peek_token().token, Token::Period)
+                {
+                    // Empty string here means default schema

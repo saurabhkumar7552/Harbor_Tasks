@@ -1,0 +1,46 @@
+                // ClickHouse `ARRAY JOIN`, `LEFT ARRAY JOIN`, `INNER ARRAY JOIN`.
+                // <https://clickhouse.com/docs/en/sql-reference/statements/select/array-join>
+                let array_join = self.dialect.supports_array_join_syntax()
+                    && matches!(
+                        (&self.peek_token().token, &self.peek_nth_token(1).token),
+                        (
+                            Token::Word(Word {
+                                keyword: Keyword::ARRAY,
+                                ..
+                            }),
+                            _,
+                        ) | (
+                            Token::Word(Word {
+                                keyword: Keyword::LEFT | Keyword::INNER,
+                                ..
+                            }),
+                            Token::Word(Word {
+                                keyword: Keyword::ARRAY,
+                                ..
+                            }),
+                        )
+                    );
+                if array_join {
+                    let join_operator = if self.parse_keyword(Keyword::ARRAY) {
+                        JoinOperator::ArrayJoin
+                    } else if self.parse_keyword(Keyword::LEFT) {
+                        JoinOperator::LeftArrayJoin
+                    } else {
+                        self.expect_keyword(Keyword::INNER)?;
+                        JoinOperator::InnerArrayJoin
+                    };
+                    self.expect_keyword_is(Keyword::JOIN)?;
+                    let relation = self.parse_table_factor()?;
+                    // `ARRAY JOIN` does not support a join constraint in the AST;
+                    // consume (and discard) any trailing `ON` / `USING` clause so
+                    // that statements like
+                    // `SELECT ... FROM t ARRAY JOIN arr AS x ON (...) JOIN ...`
+                    // keep parsing.
+                    let _ = self.parse_join_constraint(natural)?;
+                    joins.push(Join {
+                        relation,
+                        global,
+                        join_operator,
+                    });
+                    continue;
+                }

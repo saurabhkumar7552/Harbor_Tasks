@@ -1,0 +1,262 @@
+diff --git a/src/parser/mod.rs b/src/parser/mod.rs
+index 0b152f2..6d8e32e 100755
+--- a/src/parser/mod.rs
++++ b/src/parser/mod.rs
+@@ -1606,7 +1606,10 @@ impl<'a> Parser<'a> {
+             Token::Arrow if self.dialect.supports_lambda_functions() => {
+                 self.expect_token(&Token::Arrow)?;
+                 Ok(Expr::Lambda(LambdaFunction {
+-                    params: OneOrManyWithParens::One(w.to_ident(w_span)),
++                    params: OneOrManyWithParens::One(LambdaFunctionParameter {
++                        name: w.to_ident(w_span),
++                        data_type: None,
++                    }),
+                     body: Box::new(self.parse_expr()?),
+                     syntax: LambdaSyntax::Arrow,
+                 }))
+@@ -2197,7 +2200,15 @@ impl<'a> Parser<'a> {
+             p.expect_token(&Token::Arrow)?;
+             let expr = p.parse_expr()?;
+             Ok(Expr::Lambda(LambdaFunction {
+-                params: OneOrManyWithParens::Many(params),
++                params: OneOrManyWithParens::Many(
++                    params
++                        .into_iter()
++                        .map(|name| LambdaFunctionParameter {
++                            name,
++                            data_type: None,
++                        })
++                        .collect(),
++                ),
+                 body: Box::new(expr),
+                 syntax: LambdaSyntax::Arrow,
+             }))
+@@ -2219,10 +2230,25 @@ impl<'a> Parser<'a> {
+             // Parenthesized parameters: (x, y)
+             let params = self.parse_comma_separated(|p| p.parse_identifier())?;
+             self.expect_token(&Token::RParen)?;
+-            OneOrManyWithParens::Many(params)
++            OneOrManyWithParens::Many(
++                params
++                    .into_iter()
++                    .map(|name| LambdaFunctionParameter {
++                        name,
++                        data_type: None,
++                    })
++                    .collect(),
++            )
+         } else {
+             // Unparenthesized parameters: x or x, y
+             let params = self.parse_comma_separated(|p| p.parse_identifier())?;
++            let params: Vec<LambdaFunctionParameter> = params
++                .into_iter()
++                .map(|name| LambdaFunctionParameter {
++                    name,
++                    data_type: None,
++                })
++                .collect();
+             if params.len() == 1 {
+                 OneOrManyWithParens::One(params.into_iter().next().unwrap())
+             } else {
+@@ -2587,9 +2613,12 @@ impl<'a> Parser<'a> {
+     /// Parse an optional `FORMAT` clause for `CAST` expressions.
+     pub fn parse_optional_cast_format(&mut self) -> Result<Option<CastFormat>, ParserError> {
+         if self.parse_keyword(Keyword::FORMAT) {
+-            let value = self.parse_value()?.value;
++            let value = self.parse_value()?;
+             match self.parse_optional_time_zone()? {
+-                Some(tz) => Ok(Some(CastFormat::ValueAtTimeZone(value, tz))),
++                Some(tz) => Ok(Some(CastFormat::ValueAtTimeZone(
++                    value,
++                    tz.with_empty_span(),
++                ))),
+                 None => Ok(Some(CastFormat::Value(value))),
+             }
+         } else {
+@@ -5481,7 +5510,7 @@ impl<'a> Parser<'a> {
+         self.expect_token(&Token::RParen)?;
+ 
+         let return_type = if self.parse_keyword(Keyword::RETURNS) {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         } else {
+             None
+         };
+@@ -5581,7 +5610,10 @@ impl<'a> Parser<'a> {
+                     let values = self.parse_comma_separated(Parser::parse_expr)?;
+                     FunctionSetValue::Values(values)
+                 };
+-                set_params.push(FunctionDefinitionSetParam { name, value });
++                set_params.push(FunctionDefinitionSetParam {
++                    name: ObjectName::from(vec![name]),
++                    value,
++                });
+             } else if self.parse_keyword(Keyword::RETURN) {
+                 ensure_not_set(&body.function_body, "RETURN")?;
+                 body.function_body = Some(CreateFunctionBody::Return(self.parse_expr()?));
+@@ -5660,7 +5692,7 @@ impl<'a> Parser<'a> {
+         let (name, args) = self.parse_create_function_name_and_params()?;
+ 
+         let return_type = if self.parse_keyword(Keyword::RETURNS) {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         } else {
+             None
+         };
+@@ -5764,9 +5796,9 @@ impl<'a> Parser<'a> {
+         })?;
+ 
+         let return_type = if return_table.is_some() {
+-            return_table
++            return_table.map(FunctionReturnType::DataType)
+         } else {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         };
+ 
+         let _ = self.parse_keyword(Keyword::AS);
+@@ -6339,6 +6371,7 @@ impl<'a> Parser<'a> {
+             cluster_by,
+             comment,
+             with_no_schema_binding,
++            copy_grants: false,
+             if_not_exists,
+             temporary,
+             to,
+@@ -13159,7 +13192,7 @@ impl<'a> Parser<'a> {
+ 
+         Ok(Statement::Delete(Delete {
+             delete_token: delete_token.into(),
+-            optimizer_hint,
++            optimizer_hints: optimizer_hint.into_iter().collect(),
+             tables,
+             from: if with_from_keyword {
+                 FromTable::WithFromKeyword(from)
+@@ -13169,6 +13202,7 @@ impl<'a> Parser<'a> {
+             using,
+             selection,
+             returning,
++            output: None,
+             order_by,
+             limit,
+         }))
+@@ -13931,7 +13965,7 @@ impl<'a> Parser<'a> {
+             if !self.peek_keyword(Keyword::SELECT) {
+                 return Ok(Select {
+                     select_token: AttachedToken(from_token),
+-                    optimizer_hint: None,
++                    optimizer_hints: vec![],
+                     distinct: None,
+                     select_modifiers: None,
+                     top: None,
+@@ -14119,7 +14153,7 @@ impl<'a> Parser<'a> {
+ 
+         Ok(Select {
+             select_token: AttachedToken(select_token),
+-            optimizer_hint,
++            optimizer_hints: optimizer_hint.into_iter().collect(),
+             distinct,
+             select_modifiers,
+             top,
+@@ -14169,6 +14203,7 @@ impl<'a> Parser<'a> {
+                                 None => None,
+                                 Some(text) => {
+                                     let hint = OptimizerHint {
++                                        prefix: String::new(),
+                                         text: text.into(),
+                                         style: if let Whitespace::SingleLineComment {
+                                             prefix, ..
+@@ -17003,7 +17038,10 @@ impl<'a> Parser<'a> {
+ 
+             let table_alias =
+                 if dialect_of!(self is PostgreSqlDialect) && self.parse_keyword(Keyword::AS) {
+-                    Some(self.parse_identifier()?)
++                    Some(TableAliasWithoutColumns {
++                        explicit: true,
++                        alias: self.parse_identifier()?,
++                    })
+                 } else {
+                     None
+                 };
+@@ -17127,7 +17165,7 @@ impl<'a> Parser<'a> {
+ 
+             Ok(Insert {
+                 insert_token: insert_token.into(),
+-                optimizer_hint,
++                optimizer_hints: optimizer_hint.into_iter().collect(),
+                 or,
+                 table: table_object,
+                 table_alias,
+@@ -17135,18 +17173,26 @@ impl<'a> Parser<'a> {
+                 into,
+                 overwrite,
+                 partitioned,
+-                columns,
++                columns: columns
++                    .into_iter()
++                    .map(|c| ObjectName::from(vec![c]))
++                    .collect(),
+                 after_columns,
+                 source,
+                 assignments,
+                 has_table_keyword: table,
+                 on,
+                 returning,
++                output: None,
+                 replace_into,
+                 priority,
+                 insert_alias,
+                 settings,
+                 format_clause,
++                multi_table_insert_type: None,
++                multi_table_into_clauses: vec![],
++                multi_table_when_clauses: vec![],
++                multi_table_else_clause: None,
+             }
+             .into())
+         }
+@@ -17267,13 +17313,15 @@ impl<'a> Parser<'a> {
+         };
+         Ok(Update {
+             update_token: update_token.into(),
+-            optimizer_hint,
++            optimizer_hints: optimizer_hint.into_iter().collect(),
+             table,
+             assignments,
+             from,
+             selection,
+             returning,
++            output: None,
+             or,
++            order_by: vec![],
+             limit,
+         }
+         .into())
+@@ -18014,14 +18062,22 @@ impl<'a> Parser<'a> {
+                 explicit_row = true;
+             }
+ 
+-            parser.expect_token(&Token::LParen)?;
++            let opening_token = AttachedToken(parser.expect_token(&Token::LParen)?);
+             if allow_empty && parser.peek_token().token == Token::RParen {
+-                parser.next_token();
+-                Ok(vec![])
++                let closing_token = AttachedToken(parser.expect_token(&Token::RParen)?);
++                Ok(Parens {
++                    opening_token,
++                    content: vec![],
++                    closing_token,
++                })
+             } else {
+                 let exprs = parser.parse_comma_separated(Parser::parse_expr)?;
+-                parser.expect_token(&Token::RParen)?;
+-                Ok(exprs)
++                let closing_token = AttachedToken(parser.expect_token(&Token::RParen)?);
++                Ok(Parens {
++                    opening_token,
++                    content: exprs,
++                    closing_token,
++                })
+             }
+         })?;
+         Ok(Values {

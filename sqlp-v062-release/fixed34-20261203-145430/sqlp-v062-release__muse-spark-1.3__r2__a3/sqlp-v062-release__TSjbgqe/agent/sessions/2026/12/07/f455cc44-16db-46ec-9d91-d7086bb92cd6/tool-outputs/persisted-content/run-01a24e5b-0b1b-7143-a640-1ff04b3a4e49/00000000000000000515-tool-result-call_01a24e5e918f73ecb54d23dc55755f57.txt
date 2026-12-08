@@ -1,0 +1,133 @@
+edited
+changed lines: lines 769-778
+--- original
++++ updated
+@@
+-            OutputClause::Returning {
+-                returning_token: _,
+-                select_items,
+-            } => {
+-                f.write_str("RETURNING ")?;
+-                display_comma_separated(select_items).fmt(f)
+-            }
+-        }
+-    }
+-}
++            OutputClause::Returning {
++                returning_token: _,
++                select_items,
++            } => {
++                f.write_str("RETURNING ")?;
++                display_comma_separated(select_items).fmt(f)
++            }
++        }
++    }
++}
++
++/// A WHEN clause in a conditional multi-table INSERT.
++///
++/// Syntax:
++/// ```sql
++/// WHEN n1 > 100 THEN
++///   INTO t1
++///   INTO t2 (c1, c2) VALUES (n1, n2)
++/// ```
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct MultiTableInsertWhenClause {
++    /// The condition for this WHEN clause
++    pub condition: Expr,
++    /// The INTO clauses to execute when the condition is true
++    pub into_clauses: Vec<MultiTableInsertIntoClause>,
++}
++
++impl fmt::Display for MultiTableInsertWhenClause {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "WHEN {} THEN", self.condition)?;
++        for into_clause in &self.into_clauses {
++            write!(f, " {into_clause}")?;
++        }
++        Ok(())
++    }
++}
++
++/// An INTO clause in a multi-table INSERT.
++///
++/// Syntax:
++/// ```sql
++/// INTO <target_table> [ ( <target_col_name> [ , ... ] ) ] [ VALUES ( { <source_col_name> | DEFAULT | NULL } [ , ... ] ) ]
++/// ```
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct MultiTableInsertIntoClause {
++    /// The target table
++    pub table_name: ObjectName,
++    /// The target columns (optional)
++    pub columns: Vec<Ident>,
++    /// The VALUES clause (optional)
++    pub values: Option<MultiTableInsertValues>,
++}
++
++impl fmt::Display for MultiTableInsertIntoClause {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "INTO {}", self.table_name)?;
++        if !self.columns.is_empty() {
++            write!(f, " ({})", display_comma_separated(&self.columns))?;
++        }
++        if let Some(values) = &self.values {
++            write!(f, " {values}")?;
++        }
++        Ok(())
++    }
++}
++
++/// The VALUES clause in a multi-table INSERT INTO clause.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub struct MultiTableInsertValues {
++    /// The values to insert (can be column references, DEFAULT, or NULL)
++    pub values: Vec<MultiTableInsertValue>,
++}
++
++impl fmt::Display for MultiTableInsertValues {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(f, "VALUES ({})", display_comma_separated(&self.values))?;
++        Ok(())
++    }
++}
++
++/// A value in a multi-table INSERT VALUES clause.
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum MultiTableInsertValue {
++    /// A column reference or expression from the source
++    Expr(Expr),
++    /// The DEFAULT keyword
++    Default,
++}
++
++impl fmt::Display for MultiTableInsertValue {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        match self {
++            MultiTableInsertValue::Expr(expr) => write!(f, "{expr}"),
++            MultiTableInsertValue::Default => write!(f, "DEFAULT"),
++        }
++    }
++}
++
++/// The type of multi-table INSERT statement(Snowflake).
++///
++/// See: <https://docs.snowflake.com/en/sql-reference/sql/insert-multi-table>
++#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
++#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
++pub enum MultiTableInsertType {
++    /// `INSERT ALL` - all matching WHEN clauses are executed
++    All,
++    /// `INSERT FIRST` - only the first matching WHEN clause is executed
++    First,
++}

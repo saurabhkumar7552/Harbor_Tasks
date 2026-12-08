@@ -1,0 +1,455 @@
+Read text file `/workspace/spec/new-syntax-examples.md`.
+1|# SQL statements that appear in the new and changed tests of 0.62.0 (inputs of verified_stmt / one_statement_parses_to / parse_sql_statements style checks), per test file
+2|# Most of them show syntax that has to parse; the expected ASTs are described by ast-and-api-changes.rs and the changelog. Some are negative inputs that the tests expect to fail to parse: those lines end with a note in square brackets (`[must be rejected ...]`, or which dialects must reject it). The note is not part of the SQL.
+3|
+4|## sqlparser_bigquery.rs
+5|    CREATE EXTERNAL TABLE dataset_id.table1 (hvr_tx_seq STRING) OPTIONS(format = 'CSV')
+6|    CREATE EXTERNAL TABLE dataset_id.table1 (hvr_tx_seq STRING) OPTIONS(format = 'CSV', allow_quoted_newlines = true, encoding = 'UTF8')
+7|    CREATE SNAPSHOT TABLE dataset_id.table1 CLONE dataset_id.table2
+8|    CREATE SNAPSHOT TABLE IF NOT EXISTS dataset_id.table1 CLONE dataset_id.table2
+9|    CREATE SNAPSHOT TABLE dataset_id.table1 CLONE dataset_id.table2 FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)
+10|    CREATE SNAPSHOT TABLE dataset_id.table1 CLONE dataset_id.table2 OPTIONS(expiration_timestamp = TIMESTAMP '2025-01-01 00:00:00 UTC', friendly_name = 'my_table')
+11|    CREATE SNAPSHOT TABLE IF NOT EXISTS dataset_id.table1 CLONE dataset_id.table2 FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR) OPTIONS(expiration_timestamp = TIMESTAMP '2025-01-01 00:00:00 UTC')
+12|
+13|## sqlparser_clickhouse.rs
+14|    CREATE TABLE IF NOT EXISTS "MyTable" (`col1` Int64, `col2` Int32)
+15|    CREATE TABLE IF NOT EXISTS "MyTable" (`col1` INT64, `col2` Int32)
+16|    CREATE TABLE t (a INT) ENGINE = MergeTree ORDER BY a PARTITION BY a
+17|    CREATE TABLE t (a INT) ENGINE = MergeTree ORDER BY a PARTITION BY a % 64
+18|    CREATE TABLE t (d DATE) ENGINE = MergeTree ORDER BY d PARTITION BY toYYYYMM(d)
+19|    CREATE TABLE t (a INT) ENGINE = MergeTree ORDER BY a PARTITION BY   [must be rejected: parse error]
+20|    SELECT x FROM t ARRAY JOIN arr AS x
+21|    SELECT x FROM t JOIN u ON t.id = u.id ARRAY JOIN arr AS x
+22|    SELECT x FROM t ARRAY JOIN   [must be rejected: parse error]
+23|    SELECT x FROM t LEFT ARRAY JOIN arr AS x
+24|    SELECT x FROM t INNER ARRAY JOIN arr AS x
+25|
+26|## sqlparser_common.rs
+27|    SELECT t.* AS all_cols FROM t
+28|    SELECT t.* all_cols FROM t
+29|    SELECT t.* all_cols, other_col FROM t
+30|    SELECT t.* AS all_cols, other_col FROM t
+31|    SELECT * AS all_cols FROM t
+32|    SELECT * all_cols FROM t
+33|    SELECT a.id, b.* AS b_cols FROM a JOIN b ON (a.id = b.a_id)
+34|    SELECT a.id, b.* b_cols FROM a JOIN b ON (a.id = b.a_id)
+35|    SELECT TRIM('  xyz  ', ' ')
+36|    SELECT TRIM('xyz', 'a')   [parses where `supports_comma_separated_trim()` is true; every other dialect must reject it with `Expected: ), found: ,`]
+37|    SELECT * FROM t PIVOT(SUM(1) FOR a.abc IN (1 x, 'two' y, three z))
+38|    SELECT * FROM t PIVOT(SUM(1) FOR a.abc IN (1 AS x, 'two' AS y, three AS z))
+39|    SELECT * FROM t PIVOT(SUM(1) x, COUNT(42) y FOR a.abc IN (1))
+40|    SELECT * FROM t PIVOT(SUM(1) AS x, COUNT(42) AS y FOR a.abc IN (1))
+41|    EXEC ('name')
+42|    EXECUTE ('name')
+43|    SELECT a, b FROM t GROUP BY GROUPING SETS (a, b, c)
+44|    SELECT a, b FROM t GROUP BY GROUPING SETS ((a), (b), (c))
+45|    SELECT a, b FROM t GROUP BY GROUPING SETS ((a, b), c)
+46|    SELECT a, b FROM t GROUP BY GROUPING SETS ((a, b), (c))
+47|    INSERT INTO (SELECT employee_id, last_name FROM employees) VALUES (207, 'Gregory')
+48|    INSERT INTO (SELECT foo_t.id, foo_t.val FROM foo_t) SELECT 10, 20 FROM dual
+49|    INSERT INTO (SELECT foo_t.id, foo_t.val FROM foo_t) (id, val) SELECT 10, 20 FROM dual
+50|    SHOW CATALOGS
+51|    SHOW CATALOGS LIKE '%abc'
+52|    SHOW DATABASES LIKE '%abc'
+53|    SHOW SCHEMAS LIKE '%abc'
+54|    SELECT pk FROM tab0 WHERE {where_clause}
+55|    WITH test AS (FROM t SELECT a) FROM test SELECT 1
+56|    SELECT f.* EXCLUDE (f.account_canonical_id, f.amount) FROM t AS f
+57|    SELECT f.* EXCLUDE (account_canonical_id) FROM t AS f
+58|    SELECT f.* EXCLUDE (col1, col2) FROM t AS f
+59|    SELECT 'M' 'y' 'S' 'q' 'l'
+60|    SET AUTHORIZATION TIME TIME   [must be rejected: parse error]
+61|    SET AUTHORIZATION without a scope modifier (e.g. SESSION) should error
+62|    SELECT HASH(* EXCLUDE(col1)) FROM t
+63|    SELECT HASH(* EXCLUDE (col1)) FROM t
+64|    SELECT stack(2, 'a', 'b', 'c', 'd') AS (col1, col2)
+65|    SELECT stack(2, 'a', 'b', 'c', 'd') AS (col1, col2) FROM t
+66|    SELECT stack(2, 'a', 'b') AS (col1, col2)   [also used as a negative case: dialects whose `supports_select_item_multi_column_alias()` is false must reject it]
+67|    SELECT xml FROM t
+68|
+69|## sqlparser_databricks.rs
+70|    SHOW CATALOGS
+71|    SHOW TERSE CATALOGS
+72|    SHOW CATALOGS HISTORY
+73|    SHOW CATALOGS LIKE 'pay*'
+74|    SHOW CATALOGS 'pay*'
+75|    SHOW CATALOGS STARTS WITH 'pay'
+76|    SHOW CATALOGS LIMIT 10
+77|    SHOW CATALOGS HISTORY STARTS WITH 'pay'
+78|    SHOW TERSE CATALOGS HISTORY IN ACCOUNT
+79|    OPTIMIZE my_table
+80|    OPTIMIZE db.my_table
+81|    OPTIMIZE catalog.db.my_table
+82|    OPTIMIZE my_table WHERE date = '2023-01-01'
+83|    OPTIMIZE my_table WHERE date >= '2023-01-01' AND date < '2023-02-01'
+84|    OPTIMIZE my_table ZORDER BY (col1)
+85|    OPTIMIZE my_table ZORDER BY (col1, col2)
+86|    OPTIMIZE my_table ZORDER BY (col1, col2, col3)
+87|    OPTIMIZE my_table WHERE date = '2023-01-01' ZORDER BY (col1)
+88|    OPTIMIZE my_table WHERE date >= '2023-01-01' ZORDER BY (col1, col2)
+89|    OPTIMIZE my_table WHERE date = '2023-01-01' ZORDER BY (col1, col2)
+90|    OPTIMIZE my_table ZORDER BY   [must be rejected with the error `Expected: (, found: EOF`]
+91|    OPTIMIZE my_table ZORDER BY ()   [must be rejected with the error `Expected: an expression, found: )`]
+92|    CREATE TABLE t (col1 STRING, col2 INT) PARTITIONED BY (col1)
+93|    CREATE TABLE t (col1 STRING, col2 INT, col3 DATE) PARTITIONED BY (col1, col2)
+94|    CREATE TABLE t (name STRING) PARTITIONED BY (year INT, month INT)
+95|    CREATE TABLE t (id INT, name STRING) PARTITIONED BY (region, year INT)
+96|    CREATE TABLE t (col1 STRING) PARTITIONED BY (col1)
+97|    CREATE TABLE t (name STRING) PARTITIONED BY (year INT)
+98|    CREATE TABLE t (col1 STRUCT<field1: STRING, field2: INT>)
+99|    CREATE TABLE t (col1 STRUCT<field1 STRING, field2 INT>)
+100|    CREATE TABLE t (col1 ARRAY<STRUCT<finish_flag: STRING, survive_flag: STRING, score: INT>>)
+101|    CREATE TABLE t (col1 ARRAY<STRUCT<finish_flag STRING, survive_flag STRING, score INT>>)
+102|    CREATE TABLE t (col1 STRUCT<a: INT, b: STRING>, col2 STRUCT<x: DOUBLE>)
+103|    CREATE TABLE t (col1 STRUCT<a INT, b STRING>, col2 STRUCT<x DOUBLE>)
+104|    CREATE TABLE t (col1 STRUCT<outer: STRUCT<inner: STRING>>)
+105|    CREATE TABLE t (col1 STRUCT<outer STRUCT<inner STRING>>)
+106|    CREATE TABLE t (col1 STRUCT<items: ARRAY<INT>, name: STRING>)
+107|    CREATE TABLE t (col1 STRUCT<items ARRAY<INT>, name STRING>)
+108|    SELECT raw:owner, RAW:owner FROM store_data
+109|    SELECT raw:OWNER AS case_insensitive, raw:['OWNER'] AS case_sensitive FROM store_data
+110|    SELECT raw:`zip code`, raw:`Zip Code`, raw:['fb:testid'] FROM store_data
+111|    SELECT raw:store.bicycle FROM store_data
+112|    SELECT raw:store['bicycle'], raw:store['BICYCLE'] FROM store_data
+113|    SELECT raw:store.fruit[0], raw:store.fruit[1] FROM store_data
+114|    SELECT raw:store.book[*].isbn FROM store_data
+115|    SELECT raw:store.bicycle.price::double FROM store_data
+116|    SELECT raw:store.bicycle.price::DOUBLE FROM store_data
+117|    SELECT * FROM catalog.schema.1st_table
+118|    SELECT * FROM a.b.1c
+119|    WITH cte (SELECT 1) SELECT * FROM cte   [parses where `supports_cte_without_as()` is true (Databricks and Generic); every other dialect must reject it]
+120|    WITH cte AS (SELECT 1) SELECT * FROM cte
+121|    WITH a AS (SELECT 1), b (SELECT 2) SELECT * FROM a, b
+122|    WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a, b
+123|    WITH cte (col1, col2) (SELECT 1, 2) SELECT * FROM cte
+124|    WITH cte (col1, col2) AS (SELECT 1, 2) SELECT * FROM cte
+125|
+126|## sqlparser_mssql.rs
+127|    THROW 51000, 'Record does not exist.', 1
+128|    THROW @ErrorNumber, @ErrorMessage, @ErrorState
+129|    WAITFOR DELAY '00:00:05'
+130|    WAITFOR TIME '14:30:00'
+131|    WAITFOR DELAY @WaitTime
+132|    WAITFOR '00:00:05'   [must be rejected: parse error]
+133|    ROLLBACK TRAN
+134|    select 1 declare @x as int
+135|    select 1 exec sp_who
+136|    select 1 insert into t values (1)
+137|    select 1 update t set col=1
+138|    select 1 delete from t
+139|    select 1 drop table t
+140|    select 1 create table t (id int)
+141|    select 1 alter table t add col int
+142|    select 1 return
+143|    select * from t declare @x as int
+144|    select * from t drop table t
+145|    select * from t create table u (id int)
+146|    select * from t exec sp_who
+147|    EXEC (@sql) should parse
+148|    EXEC (@sql) DROP TABLE #tmp
+149|    EXEC (@sql) followed by DROP TABLE should parse
+150|    EXEC ('SELECT * FROM ' + @TableName + ' WHERE 1=1')
+151|    EXEC with string concatenation should parse
+152|    INSERT INTO customers (name, email) OUTPUT INSERTED.id, INSERTED.name VALUES ('John', 'john@example.com')
+153|    INSERT INTO customers (name, email) OUTPUT INSERTED.id, INSERTED.name INTO @new_ids VALUES ('John', 'john@example.com')
+154|    DELETE FROM customers OUTPUT DELETED.* WHERE id = 1
+155|    DELETE FROM customers OUTPUT DELETED.id, DELETED.name INTO @deleted_rows WHERE active = 0
+156|    UPDATE employees SET salary = salary * 1.1 OUTPUT INSERTED.id, DELETED.salary, INSERTED.salary WHERE department = 'Engineering'
+157|    UPDATE employees SET salary = salary * 1.1 OUTPUT INSERTED.id, DELETED.salary, INSERTED.salary INTO @changes WHERE department = 'Engineering'
+158|    SELECT t1.a COLLATE Latin1_General_CI_AS FROM t1
+159|    SELECT CEILING($123.45)
+160|    SELECT $123.45
+161|
+162|## sqlparser_mysql.rs
+163|    SHOW PROCESSLIST
+164|    SHOW FULL PROCESSLIST
+165|    CREATE TABLE foo (x INT UNIQUE KEY)
+166|    CREATE TABLE foo (x INT KEY)
+167|    CREATE TABLE foo (x INT PRIMARY KEY)
+168|    UPDATE foo SET bar = false WHERE foo = true ORDER BY foo ASC
+169|    UPDATE foo SET bar = false WHERE foo = true ORDER BY foo ASC LIMIT 10
+170|    SELECT /*abc+ text */ 1
+171|    SELECT /*+ A */ /*x2+ B */ 1
+172|    SELECT /*+ A */ /* Regular comment */ /*x2+ B */ 1
+173|    INSERT /*abc+ append */ INTO t2 VALUES (2)
+174|    UPDATE /*abc+ PARALLEL */ table_name SET column1 = 1
+175|    DELETE /*abc+ ENABLE_DML */ FROM table_name
+176|    SELECT 'MySql'
+177|
+178|## sqlparser_oracle.rs
+179|    SELECT /*+one two three*/ /*+four five six*/ 1 FROM dual
+180|    SELECT /*one two three*/ /*+four five six*/ 1 FROM dual
+181|    SELECT /*+four five six*/ 1 FROM dual
+182|    SELECT --abc+ text  1 FROM dual
+183|    INSERT INTO foo_t t (t.id, t.val) SELECT 1, 2 FROM dual
+184|    INSERT INTO t default SELECT 'a' FROM dual   [must be rejected: `default` is not an INSERT table alias; error `Expected: SELECT, VALUES, or a subquery in the query body, found: default`]
+185|    INSERT INTO t SELECT 'a' FROM dual
+186|    INSERT INTO dual WITH w AS (SELECT 1 AS y FROM dual) SELECT y FROM w
+187|    INSERT INTO t VALUES (1)
+188|
+189|## sqlparser_postgres.rs
+190|    CREATE TABLE new (LIKE old INCLUDING DEFAULTS)
+191|    CREATE TABLE new (LIKE old EXCLUDING DEFAULTS)
+192|    ALTER TABLE tab ADD CONSTRAINT c PRIMARY KEY USING INDEX my_index
+193|    ALTER TABLE tab ADD CONSTRAINT c UNIQUE USING INDEX my_index
+194|    ALTER TABLE tab ADD PRIMARY KEY USING INDEX my_index
+195|    ALTER TABLE tab ADD UNIQUE USING INDEX my_index
+196|    ALTER TABLE tab ADD CONSTRAINT c PRIMARY KEY USING INDEX my_index DEFERRABLE
+197|    ALTER TABLE tab ADD CONSTRAINT c UNIQUE USING INDEX my_index NOT DEFERRABLE INITIALLY IMMEDIATE
+198|    ALTER TABLE tab ADD CONSTRAINT c PRIMARY KEY USING INDEX my_index DEFERRABLE INITIALLY DEFERRED
+199|    CREATE COLLATION test3 (provider = icu, lc_collate = 'en_US.utf8')
+200|    CREATE COLLATION test4 FROM nonsense
+201|    CREATE COLLATION testx (provider = icu, locale = 'nonsense-nowhere')
+202|    ALTER COLLATION test1 RENAME TO test11
+203|    ALTER COLLATION test11 OWNER TO regress_test_role
+204|    ALTER COLLATION test11 SET SCHEMA test_schema
+205|    ALTER COLLATION "en-x-icu" REFRESH VERSION
+206|    DROP COLLATION test0
+207|    DROP COLLATION IF EXISTS test0
+208|    COMMENT ON COLLATION test0 IS 'US English'
+209|    CREATE COLLATION testx (provider = icu, locale = '@colStrength=primary;nonsense=yes')
+210|    DROP COLLATION testx
+211|    CREATE COLLATION test5 FROM test0
+212|    ALTER COLLATION test0 RENAME TO test11
+213|    ALTER COLLATION test1 RENAME TO test22
+214|    ALTER COLLATION test11 OWNER TO nonsense
+215|    DROP COLLATION test0, test_schema.test11, test5
+216|    COPY bitwise_test FROM STDIN NULL 'null'
+217|    COPY varbit_table FROM STDIN
+218|    COPY bit_table FROM STDIN
+219|    COPY copytest2 (test) FROM STDIN
+220|    COPY copytest3 FROM STDIN CSV HEADER
+221|    COPY copytest4 FROM STDIN (HEADER)
+222|    COPY parted_copytest FROM STDIN
+223|    COPY tab_progress_reporting FROM STDIN
+224|    COPY oversized_column_default FROM STDIN
+225|    COPY x (a, b, c, d, e) FROM STDIN
+226|    COPY header_copytest (c, a) FROM STDIN
+227|    COPY atest5 (two) FROM STDIN
+228|    COPY main_table (a, b) FROM STDIN
+229|    SELECT xml '<foo/>'
+230|    CREATE FUNCTION get_users() RETURNS SETOF TEXT LANGUAGE sql AS 'SELECT name FROM users'
+231|    CREATE FUNCTION get_ids() RETURNS SETOF INTEGER LANGUAGE sql AS 'SELECT id FROM users'
+232|    CREATE FUNCTION get_all() RETURNS SETOF my_schema.
+233|    CREATE FUNCTION get_rows() RETURNS SETOF RECORD LANGUAGE sql AS 'SELECT * FROM t'
+234|    CREATE FUNCTION get_names() RETURNS SETOF TEXT LANGUAGE sql AS 'SELECT name FROM t'
+235|    SELECT MAX(interval) FROM tbl
+236|    ALTER AGGREGATE alt_func1(int) RENAME TO alt_func3
+237|    ALTER AGGREGATE alt_func1(INT) RENAME TO alt_func3
+238|    ALTER AGGREGATE alt_func1(int) OWNER TO regress_alter_generic_user3
+239|    ALTER AGGREGATE alt_func1(INT) OWNER TO regress_alter_generic_user3
+240|    ALTER AGGREGATE alt_func1(int) SET SCHEMA alt_nsp2
+241|    ALTER AGGREGATE alt_func1(INT) SET SCHEMA alt_nsp2
+242|    ALTER AGGREGATE alt_agg1(int) RENAME TO alt_agg2
+243|    ALTER AGGREGATE alt_agg1(INT) RENAME TO alt_agg2
+244|    ALTER AGGREGATE alt_agg1(int) RENAME TO alt_agg3
+245|    ALTER AGGREGATE alt_agg1(INT) RENAME TO alt_agg3
+246|    ALTER AGGREGATE alt_agg2(int) OWNER TO regress_alter_generic_user2
+247|    ALTER AGGREGATE alt_agg2(INT) OWNER TO regress_alter_generic_user2
+248|    ALTER AGGREGATE alt_agg2(int) OWNER TO regress_alter_generic_user3
+249|    ALTER AGGREGATE alt_agg2(INT) OWNER TO regress_alter_generic_user3
+250|    ALTER AGGREGATE alt_agg2(int) SET SCHEMA alt_nsp2
+251|    ALTER AGGREGATE alt_agg2(INT) SET SCHEMA alt_nsp2
+252|    ALTER AGGREGATE alt_order(int ORDER BY text) RENAME TO alt_order2
+253|    ALTER AGGREGATE alt_order(INT ORDER BY TEXT) RENAME TO alt_order2
+254|    ALTER AGGREGATE alt_order_only(ORDER BY int) SET SCHEMA alt_nsp2
+255|    ALTER AGGREGATE alt_order_only(ORDER BY INT) SET SCHEMA alt_nsp2
+256|    ALTER AGGREGATE alt_star(*) OWNER TO regress_alter_generic_user2
+257|    ALTER FUNCTION alt_func1(int) RENAME TO alt_func2
+258|    ALTER FUNCTION alt_func1(INT) RENAME TO alt_func2
+259|    ALTER FUNCTION alt_func1(int) RENAME TO alt_func3
+260|    ALTER FUNCTION alt_func1(INT) RENAME TO alt_func3
+261|    ALTER FUNCTION alt_func2(int) OWNER TO regress_alter_generic_user2
+262|    ALTER FUNCTION alt_func2(INT) OWNER TO regress_alter_generic_user2
+263|    ALTER FUNCTION alt_func2(int) OWNER TO regress_alter_generic_user3
+264|    ALTER FUNCTION alt_func2(INT) OWNER TO regress_alter_generic_user3
+265|    ALTER FUNCTION alt_func2(int) SET SCHEMA alt_nsp1
+266|    ALTER FUNCTION alt_func2(INT) SET SCHEMA alt_nsp1
+267|    ALTER FUNCTION alt_func2(int) SET SCHEMA alt_nsp2
+268|    ALTER FUNCTION alt_func2(INT) SET SCHEMA alt_nsp2
+269|    ALTER FUNCTION alt_func2(int) DEPENDS ON EXTENSION ext1
+270|    ALTER FUNCTION alt_func2(INT) DEPENDS ON EXTENSION ext1
+271|    ALTER FUNCTION alt_func2(int) NO DEPENDS ON EXTENSION ext1
+272|    ALTER FUNCTION alt_func2(INT) NO DEPENDS ON EXTENSION ext1
+273|    ALTER FUNCTION alt_func2 IMMUTABLE
+274|    ALTER FUNCTION alt_func2(int) IMMUTABLE
+275|    ALTER FUNCTION alt_func2(INT) IMMUTABLE
+276|    ALTER FUNCTION alt_func2(int) STABLE
+277|    ALTER FUNCTION alt_func2(INT) STABLE
+278|    ALTER FUNCTION alt_func2(int) VOLATILE
+279|    ALTER FUNCTION alt_func2(INT) VOLATILE
+280|    ALTER FUNCTION alt_func2(int) CALLED ON NULL INPUT
+281|    ALTER FUNCTION alt_func2(INT) CALLED ON NULL INPUT
+282|    ALTER FUNCTION alt_func2(int) RETURNS NULL ON NULL INPUT
+283|    ALTER FUNCTION alt_func2(INT) RETURNS NULL ON NULL INPUT
+284|    ALTER FUNCTION alt_func2(int) STRICT
+285|    ALTER FUNCTION alt_func2(INT) STRICT
+286|    ALTER FUNCTION alt_func2(int) LEAKPROOF
+287|    ALTER FUNCTION alt_func2(INT) LEAKPROOF
+288|    ALTER FUNCTION alt_func2(int) NOT LEAKPROOF
+289|    ALTER FUNCTION alt_func2(INT) NOT LEAKPROOF
+290|    ALTER FUNCTION alt_func2(int) SECURITY DEFINER
+291|    ALTER FUNCTION alt_func2(INT) SECURITY DEFINER
+292|    ALTER FUNCTION alt_func2(int) EXTERNAL SECURITY INVOKER
+293|    ALTER FUNCTION alt_func2(INT) EXTERNAL SECURITY INVOKER
+294|    ALTER FUNCTION alt_func2(int) PARALLEL SAFE
+295|    ALTER FUNCTION alt_func2(INT) PARALLEL SAFE
+296|    ALTER FUNCTION alt_func2(int) PARALLEL RESTRICTED
+297|    ALTER FUNCTION alt_func2(INT) PARALLEL RESTRICTED
+298|    ALTER FUNCTION alt_func2(int) PARALLEL UNSAFE
+299|    ALTER FUNCTION alt_func2(INT) PARALLEL UNSAFE
+300|    ALTER FUNCTION alt_func2(int) COST 3.5
+301|    ALTER FUNCTION alt_func2(INT) COST 3.5
+302|    ALTER FUNCTION alt_func2(int) ROWS 42
+303|    ALTER FUNCTION alt_func2(INT) ROWS 42
+304|    ALTER FUNCTION alt_func2(int) SUPPORT pg_catalog.alt_support
+305|    ALTER FUNCTION alt_func2(INT) SUPPORT pg_catalog.alt_support
+306|    ALTER FUNCTION alt_func2(int) SET work_mem TO DEFAULT
+307|    ALTER FUNCTION alt_func2(INT) SET work_mem = DEFAULT
+308|    ALTER FUNCTION alt_func2(int) SET work_mem FROM CURRENT
+309|    ALTER FUNCTION alt_func2(INT) SET work_mem FROM CURRENT
+310|    ALTER FUNCTION alt_func2(int) SET search_path = pg_catalog, public
+311|    ALTER FUNCTION alt_func2(INT) SET search_path = pg_catalog, public
+312|    ALTER FUNCTION alt_func2(int) RESET work_mem
+313|    ALTER FUNCTION alt_func2(INT) RESET work_mem
+314|    ALTER FUNCTION alt_func2(int) RESET ALL
+315|    ALTER FUNCTION alt_func2(INT) RESET ALL
+316|    ALTER FUNCTION alt_func2(int) IMMUTABLE STRICT PARALLEL SAFE RESTRICT
+317|    ALTER FUNCTION alt_func2(INT) IMMUTABLE STRICT PARALLEL SAFE RESTRICT
+318|    ALTER FUNCTION alt_variadic(VARIADIC int[]) STABLE
+319|    ALTER FUNCTION alt_variadic(VARIADIC INT[]) STABLE
+320|    ALTER AGGREGATE alt_func1(INT) DEPENDS ON EXTENSION ext1   [must be rejected: parse error]
+321|    ALTER AGGREGATE alt_func1(INT) NO DEPENDS ON EXTENSION ext1   [must be rejected: parse error]
+322|    ALTER AGGREGATE alt_func1(OUT INT) OWNER TO joe   [must be rejected: parse error]
+323|    ALTER AGGREGATE alt_func1(INOUT INT) OWNER TO joe   [must be rejected: parse error]
+324|    ALTER AGGREGATE alt_func1(INT = 1) OWNER TO joe   [must be rejected: parse error]
+325|    ALTER AGGREGATE alt_func1(INT) IMMUTABLE   [must be rejected: parse error]
+326|    LOCK public.widgets IN EXCLUSIVE MODE
+327|    LOCK TABLE public.widgets IN EXCLUSIVE MODE
+328|    LOCK TABLE public.widgets NOWAIT
+329|    LOCK TABLE ONLY public.widgets, analytics.events * IN SHARE ROW EXCLUSIVE MODE NOWAIT
+330|    LOCK TABLE public.widgets IN {mode_sql} MODE
+331|
+332|## sqlparser_redshift.rs
+333|    CREATE TEMPORARY TABLE tmp_sbk_summary_pp DISTSTYLE KEY DISTKEY(bet_id) AS SELECT 1 AS bet_id
+334|    CREATE TABLE t1 (c1 INT) DISTSTYLE AUTO
+335|    CREATE TABLE t1 (c1 INT) DISTSTYLE EVEN
+336|    CREATE TABLE t1 (c1 INT) DISTSTYLE KEY DISTKEY(c1)
+337|    CREATE TABLE t1 (c1 INT) DISTSTYLE ALL
+338|    COPY t1 FROM 's3://bucket/file.csv' CREDENTIALS 'aws_access_key_id=AK;aws_secret_access_key=SK' CSV
+339|    CREATE TABLE t1 (c1 INT, c2 INT, c3 TIMESTAMP) SORTKEY(c3)
+340|    CREATE TABLE t1 (c1 INT, c2 INT) SORTKEY(c1, c2)
+341|    CREATE TABLE t1 DISTKEY(1) SORTKEY(1, 3) AS SELECT eventid, venueid, dateid, eventname FROM event
+342|    CREATE TABLE t1 (c1 INT, c2 INT) DISTSTYLE KEY DISTKEY(c1) SORTKEY(c1, c2)
+343|    ALTER TABLE users ALTER SORTKEY(created_at)
+344|    ALTER TABLE users ALTER SORTKEY(c1, c2)
+345|    CREATE TABLE public.users (id INT, name VARCHAR(255)) BACKUP YES
+346|    CREATE TABLE staging.events (event_id INT) BACKUP NO
+347|    CREATE TABLE public.users_backup_test BACKUP YES DISTSTYLE AUTO AS SELECT id, name, email FROM public.users
+348|    SELECT FIRST_VALUE(1 IGNORE NULLS) OVER () FROM (SELECT 1) t
+349|    SELECT FIRST_VALUE(1) IGNORE NULLS OVER () FROM (SELECT 1) t
+350|    SELECT * FROM lineitem AS l (a, b, c) AT idx
+351|    SELECT index, val FROM (SELECT array('AAA', 'BBB') AS val) AS b, b.val AS val AT index
+352|
+353|## sqlparser_snowflake.rs
+354|    CREATE TABLE IF NOT EXISTS my_table (a NUMBER(38, 0), b VARIANT) WITH STORAGE LIFECYCLE POLICY dba.global_settings.my_policy ON (a)
+355|    CREATE TABLE my_table (a NUMBER(38, 0)) STORAGE LIFECYCLE POLICY my_policy ON (a, b)
+356|    CREATE TABLE my_table (a NUMBER(38, 0)) WITH STORAGE LIFECYCLE POLICY my_policy ON (a, b)
+357|    SELECT * FROM @stage/day=18/23.parquet
+358|    SELECT * FROM @stage/0:18:23/23.parquet
+359|    COPY INTO my_table FROM @stage/day=18/file.parquet
+360|    COPY INTO my_table FROM @stage/0:18:23/file.parquet
+361|    INSERT ALL INTO t1 SELECT n1, n2, n3 FROM src
+362|    INSERT ALL INTO t1 INTO t2 SELECT n1, n2, n3 FROM src
+363|    INSERT ALL INTO t1 (c1, c2, c3) SELECT n1, n2, n3 FROM src
+364|    INSERT ALL INTO t1 (c1, c2, c3) VALUES (n2, n1, DEFAULT) SELECT n1, n2, n3 FROM src
+365|    INSERT ALL INTO t1 INTO t1 (c1, c2, c3) VALUES (n2, n1, DEFAULT) INTO t2 (c1, c2, c3) INTO t2 VALUES (n3, n2, n1) SELECT n1, n2, n3 FROM src
+366|    INSERT OVERWRITE ALL INTO t1 INTO t2 SELECT n1, n2, n3 FROM src
+367|    INSERT ALL WHEN n1 > 100 THEN INTO t1 SELECT n1 FROM src
+368|    INSERT ALL WHEN n1 > 100 THEN INTO t1 WHEN n1 > 10 THEN INTO t2 SELECT n1 FROM src
+369|    INSERT ALL WHEN n1 > 10 THEN INTO t1 INTO t2 SELECT n1 FROM src
+370|    INSERT ALL WHEN n1 > 100 THEN INTO t1 ELSE INTO t2 SELECT n1 FROM src
+371|    INSERT ALL WHEN n1 > 100 THEN INTO t1 WHEN n1 > 10 THEN INTO t1 INTO t2 ELSE INTO t2 SELECT n1 FROM src
+372|    INSERT FIRST WHEN n1 > 100 THEN INTO t1 WHEN n1 > 10 THEN INTO t1 INTO t2 ELSE INTO t2 SELECT n1 FROM src
+373|    INSERT OVERWRITE ALL WHEN n1 > 100 THEN INTO t1 ELSE INTO t2 SELECT n1 FROM src
+374|    INSERT ALL WHEN 1 = 1 THEN INTO t1 SELECT n1 FROM src
+375|    INSERT ALL INTO t1 VALUES (n1, n2) SELECT n1, n2 FROM src
+376|    INSERT ALL INTO t1 (c1, c2, c3) VALUES (n1, n2, DEFAULT) SELECT n1, n2 FROM src
+377|    INSERT ALL INTO t1 (c1, c2, c3) VALUES (n1, NULL, n2) SELECT n1, n2 FROM src
+378|    INSERT ALL INTO t1 VALUES ($1, $2) SELECT 1, 50 AS an_alias
+379|    INSERT ALL INTO t1 INTO t2 (c1, c2) SELECT n1, n2 FROM src
+380|    INSERT ALL WHEN n1 > 100 THEN INTO t1 WHEN n1 > 10 THEN INTO t2 INTO t3 ELSE INTO t4 SELECT n1 FROM src
+381|    INSERT FIRST WHEN n1 > 100 THEN INTO t1 WHEN n1 > 10 THEN INTO t2 SELECT n1 FROM src
+382|    INSERT OVERWRITE ALL INTO t1 INTO t2 SELECT n1 FROM src
+383|    INSERT ALL INTO t1 VALUES (n1 + n2, n3 * 2, DEFAULT) SELECT n1, n2, n3 FROM src
+384|    SELECT a FROM
+385|    SELECT a FROM t CHANGES(INFORMATION => DEFAULT) AT(TIMESTAMP => TO_TIMESTAMP_TZ('2026-02-18 11:23:19.660000000'))
+386|    SELECT a FROM t CHANGES(INFORMATION => APPEND_ONLY) AT(TIMESTAMP => TO_TIMESTAMP_TZ('2026-01-01 00:00:00'))
+387|    SELECT a FROM t CHANGES(INFORMATION => DEFAULT) AT(OFFSET => -60)
+388|    SELECT a FROM t CHANGES(INFORMATION => DEFAULT) AT(STATEMENT => '8e5d0ca9-005e-44e6-b858-a8f5b37c5726')
+389|    BEGIN TRANSACTION
+390|    BEGIN TRANSACTION; DROP TABLE IF EXISTS bla; COMMIT
+391|    BEGIN; DROP TABLE IF EXISTS bla; COMMIT
+392|    CREATE OR REPLACE VIEW bla COPY GRANTS AS (SELECT * FROM source)
+393|    CREATE OR REPLACE SECURE VIEW bla COPY GRANTS AS (SELECT * FROM source)
+394|    CREATE OR REPLACE VIEW bla COPY GRANTS (a, b) AS (SELECT a, b FROM source)
+395|    SELECT t.$1, t.$2 FROM @mystage1(file_format => 'myformat', pattern => '.*data.*[.]csv.gz') t
+396|    SELECT t.$1, t.$2 FROM @mystage1 t
+397|    SELECT $1, $2 FROM @mystage1
+398|    SELECT $1, $2 FROM @mystage1(file_format => 'myformat')
+399|
+400|## sqlparser_spark.rs
+401|    CREATE TABLE t (i INT, s STRING) USING parquet
+402|    CREATE TABLE IF NOT EXISTS t (i INT) USING delta
+403|    CREATE TABLE t (i INT) USING parquet LOCATION '/data/t'
+404|    CREATE TABLE t (i INT, l BIGINT, f FLOAT, d DOUBLE, s STRING, b BOOLEAN) USING parquet
+405|    CREATE TABLE t (id LONG, val LONG) USING parquet
+406|    CREATE TABLE t (id BIGINT, val BIGINT) USING parquet
+407|    CREATE TABLE t (arr ARRAY<INT>) USING parquet
+408|    CREATE TABLE t (m MAP<STRING, INT>) USING parquet
+409|    CREATE TABLE t (s STRUCT<name: STRING, age: INT, score: DOUBLE>) USING parquet
+410|    CREATE TABLE t (s STRUCT<name STRING, age INT, score DOUBLE>) USING parquet
+411|    CREATE TABLE t (arr ARRAY<STRUCT<name: STRING, value: INT>>) USING parquet
+412|    CREATE TABLE t (m MAP<STRING, INT>, arr ARRAY<INT>) USING parquet
+413|    CREATE TABLE t (grp STRING, d DECIMAL(10,2), flag BOOLEAN) USING parquet
+414|    INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c'), (NULL, 'd'), (1, NULL), (NULL, NULL)
+415|    INSERT INTO t VALUES   (1, 10, 'a'),   (2, 20, 'a'),   (3, 30, 'b')
+416|    INSERT INTO t VALUES (1, 10, 'a'), (2, 20, 'a'), (3, 30, 'b')
+417|    SELECT filter(arr, x -> x > 2) FROM t
+418|    SELECT filter(arr, (x, i) -> i > 0) FROM t
+419|    SELECT transform(arr, x -> x * 2) FROM t
+420|    SELECT c1 div c2 FROM t
+421|    SELECT c1 DIV c2 FROM t
+422|    SELECT 10 div 3
+423|    SELECT 10 DIV 3
+424|    SELECT named_struct('x', a, 'y', b, 'z', c) FROM t
+425|    SELECT struct(a, b, c) FROM t
+426|    SELECT STRUCT(a, b, c) FROM t
+427|    SELECT COUNT(*) FILTER (WHERE i > 0), SUM(val) FILTER (WHERE val IS NOT NULL) FROM t
+428|    SELECT grp, SUM(i) FILTER (WHERE flag = true) FROM t GROUP BY grp ORDER BY grp
+429|    SELECT LAG(val) IGNORE NULLS OVER (ORDER BY id) AS lag_val FROM t
+430|    SELECT LEAD(val) IGNORE NULLS OVER (PARTITION BY grp ORDER BY id) AS lead_val FROM t
+431|    SELECT LAG(val, 2, -1) OVER (ORDER BY id) AS lag_val FROM t
+432|    SELECT CASE WHEN i = 1 THEN 'one' WHEN i = 2 THEN 'two' ELSE 'other' END FROM t
+433|    SELECT CASE i WHEN 1 THEN 'one' WHEN 2 THEN 'two' END FROM t
+434|    SELECT cast(i AS BIGINT), cast(i AS DOUBLE), cast(i AS STRING) FROM t
+435|    SELECT CAST(i AS BIGINT), CAST(i AS DOUBLE), CAST(i AS STRING) FROM t
+436|    SELECT cast('2020-01-01' AS TIMESTAMP)
+437|    SELECT CAST('2020-01-01' AS TIMESTAMP)
+438|    SELECT cast('2020-01-01T12:34:56' AS TIMESTAMP)
+439|    SELECT CAST('2020-01-01T12:34:56' AS TIMESTAMP)
+440|    SELECT cast('NaN' AS FLOAT), cast('Infinity' AS DOUBLE)
+441|    SELECT CAST('NaN' AS FLOAT), CAST('Infinity' AS DOUBLE)
+442|    SELECT count(*), count(i), count(s) FROM t
+443|    SELECT grp, count(*), count(i) FROM t GROUP BY grp ORDER BY grp
+444|    SELECT avg(i), avg(l), avg(f), avg(d) FROM t
+445|    SELECT bit_and(i), bit_or(i), bit_xor(i) FROM t
+446|    SELECT a + b, a - b, a * b, a / b, a % b FROM t
+447|    SELECT negative(col1), -(col1) FROM t
+448|    SELECT s FROM t WHERE s LIKE 'foo%'
+449|    SELECT substring(s, 1, 3) FROM t
+450|    SELECT SUBSTRING(s, 1, 3) FROM t
+451|
+452|## sqlparser_sqlite.rs
+453|    SELECT 1 REGEXP   [must be rejected: parse error]
+454|    SELECT 1 MATCH   [must be rejected: parse error]

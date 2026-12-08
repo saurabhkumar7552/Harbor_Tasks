@@ -1,0 +1,693 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+(4115 line(s) above)
+4116|// ===== src/ast/query.rs =====
+4117|/// A node in a tree, representing a "query body" expression, roughly:
+4118|/// `SELECT ... [ {UNION|EXCEPT|INTERSECT} SELECT ...]`
+4119|#[allow(clippy::large_enum_variant)]
+4120|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4121|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4122|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4123|pub enum SetExpr {
+4124|    /// Restricted SELECT .. FROM .. HAVING (no ORDER BY or set operations)
+4125|    Select(Box<Select>),
+4126|    /// Parenthesized SELECT subquery, which may include more set operations
+4127|    /// in its body and an optional ORDER BY / LIMIT.
+4128|    Query(Box<Query>),
+4129|    /// UNION/EXCEPT/INTERSECT of two queries
+4130|    /// A set operation combining two query expressions.
+4131|    SetOperation {
+4132|        /// Left operand of the set operation.
+4133|        left: Box<SetExpr>,
+4134|        /// The set operator used (e.g. `UNION`, `EXCEPT`).
+4135|        op: SetOperator,
+4136|        /// Optional quantifier (`ALL`, `DISTINCT`, etc.).
+4137|        set_quantifier: SetQuantifier,
+4138|        /// Right operand of the set operation.
+4139|        right: Box<SetExpr>,
+4140|    },
+4141|    /// `VALUES (...)`
+4142|    Values(Values),
+4143|    /// `INSERT` statement
+4144|    Insert(Statement),
+4145|    /// `UPDATE` statement
+4146|    Update(Statement),
+4147|    /// `DELETE` statement
+4148|    Delete(Statement),
+4149|    /// `MERGE` statement
+4150|    Merge(Statement),
+4151|    /// `TABLE` command
+4152|    Table(Box<Table>),
+4153|}
+4154|
+4155|/// A restricted variant of `SELECT` (without CTEs/`ORDER BY`), which may
+4156|/// appear either as the only body item of a `Query`, or as an operand
+4157|/// to a set operation like `UNION`.
+4158|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4159|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4160|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4161|#[cfg_attr(feature = "visitor", visit(with = "visit_select"))]
+4162|pub struct Select {
+4163|    /// Token for the `SELECT` keyword
+4164|    pub select_token: AttachedToken,
+4165|    /// Query optimizer hints
+4166|    ///
+4167|    /// [MySQL](https://dev.mysql.com/doc/refman/8.4/en/optimizer-hints.html)
+4168|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/Comments.html#GUID-D316D545-89E2-4D54-977F-FC97815CD62E)
+4169|    pub optimizer_hints: Vec<OptimizerHint>,
+4170|    /// `SELECT [DISTINCT] ...`
+4171|    pub distinct: Option<Distinct>,
+4172|    /// MySQL-specific SELECT modifiers.
+4173|    ///
+4174|    /// See [MySQL SELECT](https://dev.mysql.com/doc/refman/8.4/en/select.html).
+4175|    pub select_modifiers: Option<SelectModifiers>,
+4176|    /// MSSQL syntax: `TOP (<N>) [ PERCENT ] [ WITH TIES ]`
+4177|    pub top: Option<Top>,
+4178|    /// Whether the top was located before `ALL`/`DISTINCT`
+4179|    pub top_before_distinct: bool,
+4180|    /// projection expressions
+4181|    pub projection: Vec<SelectItem>,
+4182|    /// Excluded columns from the projection expression which are not specified
+4183|    /// directly after a wildcard.
+4184|    ///
+4185|    /// [Redshift](https://docs.aws.amazon.com/redshift/latest/dg/r_EXCLUDE_list.html)
+4186|    pub exclude: Option<ExcludeSelectItem>,
+4187|    /// INTO
+4188|    pub into: Option<SelectInto>,
+4189|    /// FROM
+4190|    pub from: Vec<TableWithJoins>,
+4191|    /// LATERAL VIEWs
+4192|    pub lateral_views: Vec<LateralView>,
+4193|    /// ClickHouse syntax: `PREWHERE a = 1 WHERE b = 2`,
+4194|    /// and it can be used together with WHERE selection.
+4195|    ///
+4196|    /// [ClickHouse](https://clickhouse.com/docs/en/sql-reference/statements/select/prewhere)
+4197|    pub prewhere: Option<Expr>,
+4198|    /// WHERE
+4199|    pub selection: Option<Expr>,
+4200|    /// [START WITH ..] CONNECT BY ..
+4201|    pub connect_by: Vec<ConnectByKind>,
+4202|    /// GROUP BY
+4203|    pub group_by: GroupByExpr,
+4204|    /// CLUSTER BY (Hive)
+4205|    pub cluster_by: Vec<Expr>,
+4206|    /// DISTRIBUTE BY (Hive)
+4207|    pub distribute_by: Vec<Expr>,
+4208|    /// SORT BY (Hive)
+4209|    pub sort_by: Vec<OrderByExpr>,
+4210|    /// HAVING
+4211|    pub having: Option<Expr>,
+4212|    /// WINDOW AS
+4213|    pub named_window: Vec<NamedWindowDefinition>,
+4214|    /// QUALIFY (Snowflake)
+4215|    pub qualify: Option<Expr>,
+4216|    /// The positioning of QUALIFY and WINDOW clauses differ between dialects.
+4217|    /// e.g. BigQuery requires that WINDOW comes after QUALIFY, while DUCKDB accepts
+4218|    /// WINDOW before QUALIFY.
+4219|    /// We accept either positioning and flag the accepted variant.
+4220|    pub window_before_qualify: bool,
+4221|    /// BigQuery syntax: `SELECT AS VALUE | SELECT AS STRUCT`
+4222|    pub value_table_mode: Option<ValueTableMode>,
+4223|    /// Was this a FROM-first query?
+4224|    pub flavor: SelectFlavor,
+4225|}
+4226|
+4227|/// One item of the comma-separated list following `SELECT`
+4228|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4229|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4230|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4231|pub enum SelectItem {
+4232|    /// Any expression, not followed by `[ AS ] alias`
+4233|    UnnamedExpr(Expr),
+4234|    /// An expression, followed by `[ AS ] alias`
+4235|    ExprWithAlias {
+4236|        /// The expression being projected.
+4237|        expr: Expr,
+4238|        /// The alias for the expression.
+4239|        alias: Ident,
+4240|    },
+4241|    /// An expression, followed by `[ AS ] (alias1, alias2, ...)`
+4242|    ///
+4243|    /// [Spark SQL](https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select.html)
+4244|    ExprWithAliases {
+4245|        /// The expression being projected.
+4246|        expr: Expr,
+4247|        /// The list of aliases for the expression.
+4248|        aliases: Vec<Ident>,
+4249|    },
+4250|    /// An expression, followed by a wildcard expansion.
+4251|    /// e.g. `alias.*`, `STRUCT<STRING>('foo').*`
+4252|    QualifiedWildcard(SelectItemQualifiedWildcardKind, WildcardAdditionalOptions),
+4253|    /// An unqualified `*`
+4254|    Wildcard(WildcardAdditionalOptions),
+4255|}
+4256|
+4257|/// Additional options for wildcards, e.g. Snowflake `EXCLUDE`/`RENAME` and Bigquery `EXCEPT`.
+4258|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4259|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4260|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4261|pub struct WildcardAdditionalOptions {
+4262|    /// The wildcard token `*`
+4263|    pub wildcard_token: AttachedToken,
+4264|    /// `[ILIKE...]`.
+4265|    ///  Snowflake syntax: <https://docs.snowflake.com/en/sql-reference/sql/select#parameters>
+4266|    pub opt_ilike: Option<IlikeSelectItem>,
+4267|    /// `[EXCLUDE...]`.
+4268|    pub opt_exclude: Option<ExcludeSelectItem>,
+4269|    /// `[EXCEPT...]`.
+4270|    ///  Clickhouse syntax: <https://clickhouse.com/docs/en/sql-reference/statements/select#except>
+4271|    pub opt_except: Option<ExceptSelectItem>,
+4272|    /// `[REPLACE]`
+4273|    ///  BigQuery syntax: <https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#select_replace>
+4274|    ///  Clickhouse syntax: <https://clickhouse.com/docs/en/sql-reference/statements/select#replace>
+4275|    ///  Snowflake syntax: <https://docs.snowflake.com/en/sql-reference/sql/select#parameters>
+4276|    pub opt_replace: Option<ReplaceSelectItem>,
+4277|    /// `[RENAME ...]`.
+4278|    pub opt_rename: Option<RenameSelectItem>,
+4279|    /// `[AS <alias>]`.
+4280|    ///  Redshift syntax: <https://docs.aws.amazon.com/redshift/latest/dg/r_SELECT_list.html>
+4281|    pub opt_alias: Option<Ident>,
+4282|}
+4283|
+4284|/// Snowflake `EXCLUDE` information.
+4285|///
+4286|/// # Syntax
+4287|/// ```plaintext
+4288|/// <col_name>
+4289|/// | (<col_name>, <col_name>, ...)
+4290|/// ```
+4291|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4292|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4293|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4294|pub enum ExcludeSelectItem {
+4295|    /// Single column name without parenthesis.
+4296|    ///
+4297|    /// # Syntax
+4298|    /// ```plaintext
+4299|    /// <col_name>
+4300|    /// ```
+4301|    Single(ObjectName),
+4302|    /// Multiple column names inside parenthesis.
+4303|    /// # Syntax
+4304|    /// ```plaintext
+4305|    /// (<col_name>, <col_name>, ...)
+4306|    /// ```
+4307|    Multiple(Vec<ObjectName>),
+4308|}
+4309|
+4310|/// A table name or a parenthesized subquery with an optional alias
+4311|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4312|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4313|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4314|#[cfg_attr(feature = "visitor", visit(with = "visit_table_factor"))]
+4315|pub enum TableFactor {
+4316|    /// A named table or relation, possibly with arguments, hints, or sampling.
+4317|    Table {
+4318|        #[cfg_attr(feature = "visitor", visit(with = "visit_relation"))]
+4319|        /// Table or relation name.
+4320|        name: ObjectName,
+4321|        /// Optional alias for the table (e.g. `table AS t`).
+4322|        alias: Option<TableAlias>,
+4323|        /// Arguments of a table-valued function, as supported by Postgres
+4324|        /// and MSSQL. Note that deprecated MSSQL `FROM foo (NOLOCK)` syntax
+4325|        /// will also be parsed as `args`.
+4326|        ///
+4327|        /// This field's value is `Some(v)`, where `v` is a (possibly empty)
+4328|        /// vector of arguments, in the case of a table-valued function call,
+4329|        /// whereas it's `None` in the case of a regular table name.
+4330|        args: Option<TableFunctionArgs>,
+4331|        /// MSSQL-specific `WITH (...)` hints such as NOLOCK.
+4332|        with_hints: Vec<Expr>,
+4333|        /// Optional version qualifier to facilitate table time-travel, as
+4334|        /// supported by BigQuery and MSSQL.
+4335|        version: Option<TableVersion>,
+4336|        //  Optional table function modifier to generate the ordinality for column.
+4337|        /// For example, `SELECT * FROM generate_series(1, 10) WITH ORDINALITY AS t(a, b);`
+4338|        /// [WITH ORDINALITY](https://www.postgresql.org/docs/current/functions-srf.html), supported by Postgres.
+4339|        with_ordinality: bool,
+4340|        /// [Partition selection](https://dev.mysql.com/doc/refman/8.0/en/partitioning-selection.html), supported by MySQL.
+4341|        partitions: Vec<Ident>,
+4342|        /// Optional PartiQL JsonPath: <https://partiql.org/dql/from.html>
+4343|        json_path: Option<JsonPath>,
+4344|        /// Optional table sample modifier
+4345|        /// See: <https://jakewheat.github.io/sql-overview/sql-2016-foundation-grammar.html#sample-clause>
+4346|        sample: Option<TableSampleKind>,
+4347|        /// Optional index hints(mysql)
+4348|        /// See: <https://dev.mysql.com/doc/refman/8.4/en/index-hints.html>
+4349|        index_hints: Vec<TableIndexHints>,
+4350|    },
+4351|    /// A derived table (a parenthesized subquery), optionally `LATERAL`.
+4352|    Derived {
+4353|        /// Whether the derived table is LATERAL.
+4354|        lateral: bool,
+4355|        /// The subquery producing the derived table.
+4356|        subquery: Box<Query>,
+4357|        /// Optional alias for the derived table.
+4358|        alias: Option<TableAlias>,
+4359|        /// Optional table sample modifier
+4360|        sample: Option<TableSampleKind>,
+4361|    },
+4362|    /// `TABLE(<expr>)[ AS <alias> ]`
+4363|    TableFunction {
+4364|        /// Expression representing the table function call.
+4365|        expr: Expr,
+4366|        /// Optional alias for the table function result.
+4367|        alias: Option<TableAlias>,
+4368|    },
+4369|    /// `e.g. LATERAL FLATTEN(<args>)[ AS <alias> ]`
+4370|    Function {
+4371|        /// Whether the function is LATERAL.
+4372|        lateral: bool,
+4373|        /// Name of the table function.
+4374|        name: ObjectName,
+4375|        /// Arguments passed to the function.
+4376|        args: Vec<FunctionArg>,
+4377|        /// Whether `WITH ORDINALITY` was specified to include ordinality.
+4378|        with_ordinality: bool,
+4379|        /// Optional alias for the result of the function.
+4380|        alias: Option<TableAlias>,
+4381|    },
+4382|    /// ```sql
+4383|    /// SELECT * FROM UNNEST ([10,20,30]) as numbers WITH OFFSET;
+4384|    /// +---------+--------+
+4385|    /// | numbers | offset |
+4386|    /// +---------+--------+
+4387|    /// | 10      | 0      |
+4388|    /// | 20      | 1      |
+4389|    /// | 30      | 2      |
+4390|    /// +---------+--------+
+4391|    /// ```
+4392|    UNNEST {
+4393|        /// Optional alias for the UNNEST table (e.g. `UNNEST(...) AS t`).
+4394|        alias: Option<TableAlias>,
+4395|        /// Expressions producing the arrays to be unnested.
+4396|        array_exprs: Vec<Expr>,
+4397|        /// Whether `WITH OFFSET` was specified to include element offsets.
+4398|        with_offset: bool,
+4399|        /// Optional alias for the offset column when `WITH OFFSET` is used.
+4400|        with_offset_alias: Option<Ident>,
+4401|        /// Whether `WITH ORDINALITY` was specified to include ordinality.
+4402|        with_ordinality: bool,
+4403|    },
+4404|    /// The `JSON_TABLE` table-valued function.
+4405|    /// Part of the SQL standard, but implemented only by MySQL, Oracle, and DB2.
+4406|    ///
+4407|    /// <https://modern-sql.com/blog/2017-06/whats-new-in-sql-2016#json_table>
+4408|    /// <https://dev.mysql.com/doc/refman/8.0/en/json-table-functions.html#function_json-table>
+4409|    ///
+4410|    /// ```sql
+4411|    /// SELECT * FROM JSON_TABLE(
+4412|    ///    '[{"a": 1, "b": 2}, {"a": 3, "b": 4}]',
+4413|    ///    '$[*]' COLUMNS(
+4414|    ///        a INT PATH '$.a' DEFAULT '0' ON EMPTY,
+4415|    ///        b INT PATH '$.b' NULL ON ERROR
+4416|    ///     )
+4417|    /// ) AS jt;
+4418|    /// ````
+4419|    JsonTable {
+4420|        /// The JSON expression to be evaluated. It must evaluate to a json string
+4421|        json_expr: Expr,
+4422|        /// The path to the array or object to be iterated over.
+4423|        /// It must evaluate to a json array or object.
+4424|        json_path: ValueWithSpan,
+4425|        /// The columns to be extracted from each element of the array or object.
+4426|        /// Each column must have a name and a type.
+4427|        columns: Vec<JsonTableColumn>,
+4428|        /// The alias for the table.
+4429|        alias: Option<TableAlias>,
+4430|    },
+4431|    /// The MSSQL's `OPENJSON` table-valued function.
+4432|    ///
+4433|    /// ```sql
+4434|    /// OPENJSON( jsonExpression [ , path ] )  [ <with_clause> ]
+4435|    ///
+4436|    /// <with_clause> ::= WITH ( { colName type [ column_path ] [ AS JSON ] } [ ,...n ] )
+4437|    /// ````
+4438|    ///
+4439|    /// Reference: <https://learn.microsoft.com/en-us/sql/t-sql/functions/openjson-transact-sql?view=sql-server-ver16#syntax>
+4440|    OpenJsonTable {
+4441|        /// The JSON expression to be evaluated. It must evaluate to a json string
+4442|        json_expr: Expr,
+4443|        /// The path to the array or object to be iterated over.
+4444|        /// It must evaluate to a json array or object.
+4445|        json_path: Option<ValueWithSpan>,
+4446|        /// The columns to be extracted from each element of the array or object.
+4447|        /// Each column must have a name and a type.
+4448|        columns: Vec<OpenJsonTableColumn>,
+4449|        /// The alias for the table.
+4450|        alias: Option<TableAlias>,
+4451|    },
+4452|    /// Represents a parenthesized table factor. The SQL spec only allows a
+4453|    /// join expression (`(foo <JOIN> bar [ <JOIN> baz ... ])`) to be nested,
+4454|    /// possibly several times.
+4455|    ///
+4456|    /// The parser may also accept non-standard nesting of bare tables for some
+4457|    /// dialects, but the information about such nesting is stripped from AST.
+4458|    NestedJoin {
+4459|        /// The nested join expression contained in parentheses.
+4460|        table_with_joins: Box<TableWithJoins>,
+4461|        /// Optional alias for the nested join.
+4462|        alias: Option<TableAlias>,
+4463|    },
+4464|    /// Represents PIVOT operation on a table.
+4465|    /// For example `FROM monthly_sales PIVOT(sum(amount) FOR MONTH IN ('JAN', 'FEB'))`
+4466|    ///
+4467|    /// [BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#pivot_operator)
+4468|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/pivot)
+4469|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/SELECT.html#GUID-CFA006CA-6FF1-4972-821E-6996142A51C6__GUID-68257B27-1C4C-4C47-8140-5C60E0E65D35)
+4470|    Pivot {
+4471|        /// The input table to pivot.
+4472|        table: Box<TableFactor>,
+4473|        /// Aggregate expressions used as pivot values (optionally aliased).
+4474|        aggregate_functions: Vec<ExprWithAlias>, // Function expression
+4475|        /// Columns producing the values to be pivoted.
+4476|        value_column: Vec<Expr>,
+4477|        /// Source of pivot values (e.g. list of literals or columns).
+4478|        value_source: PivotValueSource,
+4479|        /// Optional expression providing a default when a pivot produces NULL.
+4480|        default_on_null: Option<Expr>,
+4481|        /// Optional alias for the pivoted table.
+4482|        alias: Option<TableAlias>,
+4483|    },
+4484|    /// An UNPIVOT operation on a table.
+4485|    ///
+4486|    /// Syntax:
+4487|    /// ```sql
+4488|    /// table UNPIVOT [ { INCLUDE | EXCLUDE } NULLS ] (value FOR name IN (column1, [ column2, ... ])) [ alias ]
+4489|    /// ```
+4490|    ///
+4491|    /// [Snowflake](https://docs.snowflake.com/en/sql-reference/constructs/unpivot)
+4492|    /// [Databricks](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-unpivot)
+4493|    /// [BigQuery](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unpivot_operator)
+4494|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/SELECT.html#GUID-CFA006CA-6FF1-4972-821E-6996142A51C6__GUID-9B4E0389-413C-4014-94A1-0A0571BDF7E1)
+4495|    Unpivot {
+4496|        /// The input table to unpivot.
+4497|        table: Box<TableFactor>,
+4498|        /// Expression producing the unpivoted value.
+4499|        value: Expr,
+4500|        /// Identifier used for the generated column name.
+4501|        name: Ident,
+4502|        /// Columns or expressions to unpivot, optionally aliased.
+4503|        columns: Vec<ExprWithAlias>,
+4504|        /// Whether to include or exclude NULLs during unpivot.
+4505|        null_inclusion: Option<NullInclusion>,
+4506|        /// Optional alias for the resulting table.
+4507|        alias: Option<TableAlias>,
+4508|    },
+4509|    /// A `MATCH_RECOGNIZE` operation on a table.
+4510|    ///
+4511|    /// See <https://docs.snowflake.com/en/sql-reference/constructs/match_recognize>.
+4512|    MatchRecognize {
+4513|        /// The input table to apply `MATCH_RECOGNIZE` on.
+4514|        table: Box<TableFactor>,
+4515|        /// `PARTITION BY <expr> [, ... ]`
+4516|        partition_by: Vec<Expr>,
+4517|        /// `ORDER BY <expr> [, ... ]`
+4518|        order_by: Vec<OrderByExpr>,
+4519|        /// `MEASURES <expr> [AS] <alias> [, ... ]`
+4520|        measures: Vec<Measure>,
+4521|        /// `ONE ROW PER MATCH | ALL ROWS PER MATCH [ <option> ]`
+4522|        rows_per_match: Option<RowsPerMatch>,
+4523|        /// `AFTER MATCH SKIP <option>`
+4524|        after_match_skip: Option<AfterMatchSkip>,
+4525|        /// `PATTERN ( <pattern> )`
+4526|        pattern: MatchRecognizePattern,
+4527|        /// `DEFINE <symbol> AS <expr> [, ... ]`
+4528|        symbols: Vec<SymbolDefinition>,
+4529|        /// The alias for the table.
+4530|        alias: Option<TableAlias>,
+4531|    },
+4532|    /// The `XMLTABLE` table-valued function.
+4533|    /// Part of the SQL standard, supported by PostgreSQL, Oracle, and DB2.
+4534|    ///
+4535|    /// <https://www.postgresql.org/docs/15/functions-xml.html#FUNCTIONS-XML-PROCESSING>
+4536|    ///
+4537|    /// ```sql
+4538|    /// SELECT xmltable.*
+4539|    /// FROM xmldata,
+4540|    /// XMLTABLE('//ROWS/ROW'
+4541|    ///     PASSING data
+4542|    ///     COLUMNS id int PATH '@id',
+4543|    ///     ordinality FOR ORDINALITY,
+4544|    ///     "COUNTRY_NAME" text,
+4545|    ///     country_id text PATH 'COUNTRY_ID',
+4546|    ///     size_sq_km float PATH 'SIZE[@unit = "sq_km"]',
+4547|    ///     size_other text PATH 'concat(SIZE[@unit!="sq_km"], " ", SIZE[@unit!="sq_km"]/@unit)',
+4548|    ///     premier_name text PATH 'PREMIER_NAME' DEFAULT 'not specified'
+4549|    /// );
+4550|    /// ````
+4551|    XmlTable {
+4552|        /// Optional XMLNAMESPACES clause (empty if not present)
+4553|        namespaces: Vec<XmlNamespaceDefinition>,
+4554|        /// The row-generating XPath expression.
+4555|        row_expression: Expr,
+4556|        /// The PASSING clause specifying the document expression.
+4557|        passing: XmlPassingClause,
+4558|        /// The columns to be extracted from each generated row.
+4559|        columns: Vec<XmlTableColumn>,
+4560|        /// The alias for the table.
+4561|        alias: Option<TableAlias>,
+4562|    },
+4563|    /// Snowflake's SEMANTIC_VIEW function for semantic models.
+4564|    ///
+4565|    /// <https://docs.snowflake.com/en/sql-reference/constructs/semantic_view>
+4566|    ///
+4567|    /// ```sql
+4568|    /// SELECT * FROM SEMANTIC_VIEW(
+4569|    ///     tpch_analysis
+4570|    ///     DIMENSIONS customer.customer_market_segment
+4571|    ///     METRICS orders.order_average_value
+4572|    /// );
+4573|    /// ```
+4574|    SemanticView {
+4575|        /// The name of the semantic model
+4576|        name: ObjectName,
+4577|        /// List of dimensions or expression referring to dimensions (e.g. DATE_PART('year', col))
+4578|        dimensions: Vec<Expr>,
+4579|        /// List of metrics (references to objects like orders.value, value, orders.*)
+4580|        metrics: Vec<Expr>,
+4581|        /// List of facts or expressions referring to facts or dimensions.
+4582|        facts: Vec<Expr>,
+4583|        /// WHERE clause for filtering
+4584|        where_clause: Option<Expr>,
+4585|        /// The alias for the table
+4586|        alias: Option<TableAlias>,
+4587|    },
+4588|}
+4589|
+4590|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4591|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4592|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4593|/// `SEED` or `REPEATABLE` clause used with sampling.
+4594|pub struct TableSampleSeed {
+4595|    /// Seed modifier (e.g. `REPEATABLE` or `SEED`).
+4596|    pub modifier: TableSampleSeedModifier,
+4597|    /// The seed value expression.
+4598|    pub value: ValueWithSpan,
+4599|}
+4600|
+4601|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4602|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4603|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4604|/// Bucket-based sampling clause: `BUCKET <bucket> OUT OF <total> [ON <expr>]`.
+4605|pub struct TableSampleBucket {
+4606|    /// The bucket index expression.
+4607|    pub bucket: ValueWithSpan,
+4608|    /// The total number of buckets expression.
+4609|    pub total: ValueWithSpan,
+4610|    /// Optional `ON <expr>` specification.
+4611|    pub on: Option<Expr>,
+4612|}
+4613|
+4614|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4615|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4616|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4617|/// An alias for a table reference, optionally including an explicit `AS` and column names.
+4618|pub struct TableAlias {
+4619|    /// Tells whether the alias was introduced with an explicit, preceding "AS"
+4620|    /// keyword, e.g. `AS name`. Typically, the keyword is preceding the name
+4621|    /// (e.g. `.. FROM table AS t ..`).
+4622|    pub explicit: bool,
+4623|    /// Alias identifier for the table.
+4624|    pub name: Ident,
+4625|    /// Optional column aliases declared in parentheses after the table alias.
+4626|    pub columns: Vec<TableAliasColumnDef>,
+4627|    /// Optional PartiQL index alias declared with `AT`. For example:
+4628|    /// ```sql
+4629|    /// SELECT element, index FROM bar AS b, b.data.scalar_array AS element AT index
+4630|    /// ```
+4631|    /// See: <https://docs.aws.amazon.com/redshift/latest/dg/query-super.html>
+4632|    pub at: Option<Ident>,
+4633|}
+4634|
+4635|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4636|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4637|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4638|/// Specifies a table version selection, e.g. `FOR SYSTEM_TIME AS OF` or `AT(...)`.
+4639|pub enum TableVersion {
+4640|    /// When the table version is defined using `FOR SYSTEM_TIME AS OF`.
+4641|    /// For example: `SELECT * FROM tbl FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)`
+4642|    ForSystemTimeAsOf(Expr),
+4643|    /// When the table version is defined using `TIMESTAMP AS OF`.
+4644|    /// Databricks supports this syntax.
+4645|    /// For example: `SELECT * FROM tbl TIMESTAMP AS OF CURRENT_TIMESTAMP() - INTERVAL 1 HOUR`
+4646|    TimestampAsOf(Expr),
+4647|    /// When the table version is defined using `VERSION AS OF`.
+4648|    /// Databricks supports this syntax.
+4649|    /// For example: `SELECT * FROM tbl VERSION AS OF 2`
+4650|    VersionAsOf(Expr),
+4651|    /// When the table version is defined using a function.
+4652|    /// For example: `SELECT * FROM tbl AT(TIMESTAMP => '2020-08-14 09:30:00')`
+4653|    Function(Expr),
+4654|    /// Snowflake `CHANGES` clause for change tracking queries.
+4655|    /// For example:
+4656|    /// ```sql
+4657|    /// SELECT * FROM t
+4658|    ///   CHANGES(INFORMATION => DEFAULT)
+4659|    ///   AT(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
+4660|    ///   END(TIMESTAMP => TO_TIMESTAMP_TZ('...'))
+4661|    /// ```
+4662|    /// <https://docs.snowflake.com/en/sql-reference/constructs/changes>
+4663|    Changes {
+4664|        /// The `CHANGES(INFORMATION => ...)` function-call expression.
+4665|        changes: Expr,
+4666|        /// The `AT(TIMESTAMP => ...)` function-call expression.
+4667|        at: Expr,
+4668|        /// The optional `END(TIMESTAMP => ...)` function-call expression.
+4669|        end: Option<Expr>,
+4670|    },
+4671|}
+4672|
+4673|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4674|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4675|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4676|/// The operator used for joining two tables, e.g. `INNER`, `LEFT`, `CROSS`, `ASOF`, etc.
+4677|pub enum JoinOperator {
+4678|    /// Generic `JOIN` with an optional constraint.
+4679|    Join(JoinConstraint),
+4680|    /// `INNER JOIN` with an optional constraint.
+4681|    Inner(JoinConstraint),
+4682|    /// `LEFT JOIN` with an optional constraint.
+4683|    Left(JoinConstraint),
+4684|    /// `LEFT OUTER JOIN` with an optional constraint.
+4685|    LeftOuter(JoinConstraint),
+4686|    /// `RIGHT JOIN` with an optional constraint.
+4687|    Right(JoinConstraint),
+4688|    /// `RIGHT OUTER JOIN` with an optional constraint.
+4689|    RightOuter(JoinConstraint),
+4690|    /// `FULL OUTER JOIN` with an optional constraint.
+4691|    FullOuter(JoinConstraint),
+4692|    /// `CROSS JOIN` (constraint usage is non-standard).
+4693|    CrossJoin(JoinConstraint),
+4694|    /// `SEMI JOIN` (non-standard)
+4695|    Semi(JoinConstraint),
+4696|    /// `LEFT SEMI JOIN` (non-standard)
+4697|    LeftSemi(JoinConstraint),
+4698|    /// `RIGHT SEMI JOIN` (non-standard)
+4699|    RightSemi(JoinConstraint),
+4700|    /// `ANTI JOIN` (non-standard)
+4701|    Anti(JoinConstraint),
+4702|    /// `LEFT ANTI JOIN` (non-standard)
+4703|    LeftAnti(JoinConstraint),
+4704|    /// `RIGHT ANTI JOIN` (non-standard)
+4705|    RightAnti(JoinConstraint),
+4706|    /// `CROSS APPLY` (non-standard)
+4707|    CrossApply,
+4708|    /// `OUTER APPLY` (non-standard)
+4709|    OuterApply,
+4710|    /// `ASOF` joins are used for joining time-series tables whose timestamp columns do not match exactly.
+4711|    ///
+4712|    /// See <https://docs.snowflake.com/en/sql-reference/constructs/asof-join>.
+4713|    AsOf {
+4714|        /// Condition used to match records in the `ASOF` join.
+4715|        match_condition: Expr,
+4716|        /// Additional constraint applied to the `ASOF` join.
+4717|        constraint: JoinConstraint,
+4718|    },
+4719|    /// `STRAIGHT_JOIN` (MySQL non-standard behavior)
+4720|    ///
+4721|    /// See <https://dev.mysql.com/doc/refman/8.4/en/join.html>.
+4722|    StraightJoin(JoinConstraint),
+4723|    /// ClickHouse: `ARRAY JOIN` for unnesting arrays inline.
+4724|    ///
+4725|    /// See <https://clickhouse.com/docs/en/sql-reference/statements/select/array-join>.
+4726|    ArrayJoin,
+4727|    /// ClickHouse: `LEFT ARRAY JOIN` for unnesting arrays inline (preserves rows with empty arrays).
+4728|    LeftArrayJoin,
+4729|    /// ClickHouse: `INNER ARRAY JOIN` for unnesting arrays inline (filters rows with empty arrays).
+4730|    InnerArrayJoin,
+4731|}
+4732|
+4733|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4734|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4735|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4736|/// An explicit `VALUES` clause and its rows.
+4737|pub struct Values {
+4738|    /// Was there an explicit `ROW` keyword (MySQL)?
+4739|    /// <https://dev.mysql.com/doc/refman/8.0/en/values.html>
+4740|    pub explicit_row: bool,
+4741|    /// `true` if `VALUE` (singular) keyword was used instead of `VALUES`.
+4742|    /// <https://dev.mysql.com/doc/refman/9.2/en/insert.html>
+4743|    pub value_keyword: bool,
+4744|    /// The list of rows, each row is a list of expressions.
+4745|    pub rows: Vec<Parens<Vec<Expr>>>,
+4746|}
+4747|
+4748|/// A nested column in a JSON_TABLE column list
+4749|///
+4750|/// See <https://mariadb.com/kb/en/json_table/#nested-paths>
+4751|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4752|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4753|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4754|/// A nested column in a `JSON_TABLE` column list.
+4755|pub struct JsonTableNestedColumn {
+4756|    /// JSON path expression (must be a literal `Value`).
+4757|    pub path: ValueWithSpan,
+4758|    /// Columns extracted from the matched nested array.
+4759|    pub columns: Vec<JsonTableColumn>,
+4760|}
+4761|
+4762|/// A single column definition in MySQL's `JSON_TABLE` table valued function.
+4763|///
+4764|/// See <https://mariadb.com/kb/en/json_table/#path-columns>
+4765|///
+4766|/// ```sql
+4767|///         value VARCHAR(20) PATH '$'
+4768|/// ```
+4769|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4770|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4771|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4772|pub struct JsonTableNamedColumn {
+4773|    /// The name of the column to be extracted.
+4774|    pub name: Ident,
+4775|    /// The type of the column to be extracted.
+4776|    pub r#type: DataType,
+4777|    /// The path to the column to be extracted. Must be a literal string.
+4778|    pub path: ValueWithSpan,
+4779|    /// true if the column is a boolean set to true if the given path exists
+4780|    pub exists: bool,
+4781|    /// The empty handling clause of the column
+4782|    pub on_empty: Option<JsonTableColumnErrorHandling>,
+4783|    /// The error handling clause of the column
+4784|    pub on_error: Option<JsonTableColumnErrorHandling>,
+4785|}
+4786|
+4787|/// Stores the error handling clause of a `JSON_TABLE` table valued function:
+4788|/// {NULL | DEFAULT json_string | ERROR} ON {ERROR | EMPTY }
+4789|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4790|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4791|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4792|/// Error/empty-value handling for `JSON_TABLE` columns.
+4793|pub enum JsonTableColumnErrorHandling {
+4794|    /// `NULL` — return NULL when the path does not match.
+4795|    Null,
+4796|    /// `DEFAULT <value>` — use the provided `Value` as a default.
+4797|    Default(ValueWithSpan),
+4798|    /// `ERROR` — raise an error.
+4799|    Error,
+4800|}
+4801|
+4802|// ===== src/ast/table_constraints.rs =====
+4803|/// A table-level constraint, specified in a `CREATE TABLE` or an
+4804|/// `ALTER TABLE ADD <constraint>` statement.
+4805|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+(more lines below)

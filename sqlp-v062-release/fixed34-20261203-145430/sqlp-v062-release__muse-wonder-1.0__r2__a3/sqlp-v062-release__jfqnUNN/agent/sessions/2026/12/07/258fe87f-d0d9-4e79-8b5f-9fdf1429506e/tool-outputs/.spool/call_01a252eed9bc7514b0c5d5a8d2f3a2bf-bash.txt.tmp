@@ -1,0 +1,58 @@
+4172:            _ => self.expected("variant object key name", token),
+4178:        Ok(Expr::JsonAccess {
+4173-        }
+4174-    }
+4175-
+4176:    fn parse_json_access(&mut self, expr: Expr) -> Result<Expr, ParserError> {
+4177-        let path = self.parse_json_path()?;
+4178:        Ok(Expr::JsonAccess {
+4179-            value: Box::new(expr),
+4180-            path,
+4181-        })
+4182-    }
+4183-
+4184-    fn parse_json_path(&mut self) -> Result<JsonPath, ParserError> {
+4185-        let mut path = Vec::new();
+4186-        loop {
+4187-            match self.next_token().token {
+4188-                Token::Colon if path.is_empty() => {
+4189-                    path.push(self.parse_json_path_object_key()?);
+4190-                }
+4191-                Token::Period if !path.is_empty() => {
+4192-                    path.push(self.parse_json_path_object_key()?);
+4193-                }
+4194-                Token::LBracket => {
+4195-                    let key = self.parse_expr()?;
+4196-                    self.expect_token(&Token::RBracket)?;
+4197-
+4198-                    path.push(JsonPathElem::Bracket { key });
+4199-                }
+4200-                _ => {
+4201-                    self.prev_token();
+4202-                    break;
+4203-                }
+4204-            };
+4205-        }
+4206-
+4207-        debug_assert!(!path.is_empty());
+4208-        Ok(JsonPath { path })
+4209-    }
+4210-
+4211-    /// Parses the parens following the `[ NOT ] IN` operator.
+4212-    pub fn parse_in(&mut self, expr: Expr, negated: bool) -> Result<Expr, ParserError> {
+4213-        // BigQuery allows `IN UNNEST(array_expression)`
+4214-        // https://cloud.google.com/bigquery/docs/reference/standard-sql/operators#in_operators
+4215-        if self.parse_keyword(Keyword::UNNEST) {
+4216-            self.expect_token(&Token::LParen)?;
+4217-            let array_expr = self.parse_expr()?;
+4218-            self.expect_token(&Token::RParen)?;
+4219-            return Ok(Expr::InUnnest {
+4220-                expr: Box::new(expr),
+4221-                array_expr: Box::new(array_expr),
+4222-                negated,
+4223-            });
+4224-        }
+4225-        self.expect_token(&Token::LParen)?;
+4226-        let in_op = match self.maybe_parse(|p| p.parse_query())? {
+4227-            Some(subquery) => Expr::InSubquery {
+4228-                expr: Box::new(expr),

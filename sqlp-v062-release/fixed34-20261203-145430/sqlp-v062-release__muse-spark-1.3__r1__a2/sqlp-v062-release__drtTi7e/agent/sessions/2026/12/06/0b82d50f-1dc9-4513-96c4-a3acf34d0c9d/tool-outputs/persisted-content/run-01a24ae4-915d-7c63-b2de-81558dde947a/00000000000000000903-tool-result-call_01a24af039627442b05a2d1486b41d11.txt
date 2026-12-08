@@ -1,0 +1,163 @@
+Read text file `/workspace/repo/derive/src/visit.rs`.
+(29 line(s) above)
+30|pub(crate) struct VisitType {
+31|    pub visit_trait: TokenStream,
+32|    pub visitor_trait: TokenStream,
+33|    pub modifier: Option<TokenStream>,
+34|}
+35|
+36|pub(crate) fn derive_visit(
+37|    input: syn::DeriveInput,
+38|    visit_type: &VisitType,
+39|) -> proc_macro::TokenStream {
+40|    let name = input.ident;
+41|
+42|    let VisitType {
+43|        visit_trait,
+44|        visitor_trait,
+45|        modifier,
+46|    } = visit_type;
+47|
+48|    let attributes = Attributes::parse(&input.attrs);
+49|    // Add a bound `T: Visit` to every type parameter T.
+50|    let generics = add_trait_bounds(input.generics, visit_type);
+51|    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+52|
+53|    let (pre_visit, post_visit) = attributes.visit(quote!(self));
+54|    let children = visit_children(&input.data, visit_type);
+55|
+56|    let expanded = quote! {
+57|        // The generated impl.
+58|        // Note that it uses [`recursive::recursive`] to protect from stack overflow.
+59|        // See tests in https://github.com/apache/datafusion-sqlparser-rs/pull/1522/ for more info.
+60|        impl #impl_generics sqlparser::ast::#visit_trait for #name #ty_generics #where_clause {
+61|             #[cfg_attr(feature = "recursive-protection", recursive::recursive)]
+62|            fn visit<V: sqlparser::ast::#visitor_trait>(
+63|                &#modifier self,
+64|                visitor: &mut V
+65|            ) -> ::std::ops::ControlFlow<V::Break> {
+66|                #pre_visit
+67|                #children
+68|                #post_visit
+69|                ::std::ops::ControlFlow::Continue(())
+70|            }
+71|        }
+72|    };
+73|
+74|    proc_macro::TokenStream::from(expanded)
+75|}
+76|
+77|/// Parses attributes that can be provided to this macro
+78|///
+79|/// `#[visit(leaf, with = "visit_expr")]`
+80|#[derive(Default)]
+81|struct Attributes {
+82|    /// Content for the `with` attribute
+83|    with: Option<Ident>,
+84|}
+85|
+86|struct WithIdent {
+87|    with: Option<Ident>,
+88|}
+89|impl Parse for WithIdent {
+90|    fn parse(input: ParseStream) -> Result<Self, syn::Error> {
+91|        let mut result = WithIdent { with: None };
+92|        let ident = input.parse::<Ident>()?;
+93|        if ident != "with" {
+94|            return Err(syn::Error::new(
+95|                ident.span(),
+96|                "Expected identifier to be `with`",
+97|            ));
+98|        }
+99|        input.parse::<Token!(=)>()?;
+100|        let s = input.parse::<LitStr>()?;
+101|        result.with = Some(format_ident!("{}", s.value(), span = s.span()));
+102|        Ok(result)
+103|    }
+104|}
+105|
+106|impl Attributes {
+107|    fn parse(attrs: &[Attribute]) -> Self {
+108|        let mut out = Self::default();
+109|        for attr in attrs {
+110|            if let Meta::List(ref metalist) = attr.meta {
+111|                if metalist.path.is_ident("visit") {
+112|                    match syn::parse2::<WithIdent>(metalist.tokens.clone()) {
+113|                        Ok(with_ident) => {
+114|                            out.with = with_ident.with;
+115|                        }
+116|                        Err(e) => {
+117|                            panic!("{}", e);
+118|                        }
+119|                    }
+120|                }
+121|            }
+122|        }
+123|        out
+124|    }
+125|
+126|    /// Returns the pre and post visit token streams
+127|    fn visit(&self, s: TokenStream) -> (Option<TokenStream>, Option<TokenStream>) {
+128|        let pre_visit = self.with.as_ref().map(|m| {
+129|            let m = format_ident!("pre_{}", m);
+130|            quote!(visitor.#m(#s)?;)
+131|        });
+132|        let post_visit = self.with.as_ref().map(|m| {
+133|            let m = format_ident!("post_{}", m);
+134|            quote!(visitor.#m(#s)?;)
+135|        });
+136|        (pre_visit, post_visit)
+137|    }
+138|}
+139|
+140|// Add a bound `T: Visit` to every type parameter T.
+141|fn add_trait_bounds(mut generics: Generics, VisitType { visit_trait, .. }: &VisitType) -> Generics {
+142|    for param in &mut generics.params {
+143|        if let GenericParam::Type(ref mut type_param) = *param {
+144|            type_param
+145|                .bounds
+146|                .push(parse_quote!(sqlparser::ast::#visit_trait));
+147|        }
+148|    }
+149|    generics
+150|}
+151|
+152|// Generate the body of the visit implementation for the given type
+153|fn visit_children(
+154|    data: &Data,
+155|    VisitType {
+156|        visit_trait,
+157|        modifier,
+158|        ..
+159|    }: &VisitType,
+160|) -> TokenStream {
+161|    match data {
+162|        Data::Struct(data) => match &data.fields {
+163|            Fields::Named(fields) => {
+164|                let recurse = fields.named.iter().map(|f| {
+165|                    let name = &f.ident;
+166|                    let is_option = is_option(&f.ty);
+167|                    let attributes = Attributes::parse(&f.attrs);
+168|                    if is_option && attributes.with.is_some() {
+169|                        let (pre_visit, post_visit) = attributes.visit(quote!(value));
+170|                        quote_spanned!(f.span() =>
+171|                            if let Some(value) = &#modifier self.#name {
+172|                                #pre_visit sqlparser::ast::#visit_trait::visit(value, visitor)?; #post_visit
+173|                            }
+174|                        )
+175|                    } else {
+176|                        let (pre_visit, post_visit) = attributes.visit(quote!(&#modifier self.#name));
+177|                        quote_spanned!(f.span() =>
+178|                            #pre_visit sqlparser::ast::#visit_trait::visit(&#modifier self.#name, visitor)?; #post_visit
+179|                        )
+180|                    }
+181|                });
+182|                quote! {
+183|                    #(#recurse)*
+184|                }
+185|            }
+186|            Fields::Unnamed(fields) => {
+187|                let recurse = fields.unnamed.iter().enumerate().map(|(i, f)| {
+188|                    let index = Index::from(i);
+189|                    let attributes = Attributes::parse(&f.attrs);
+(more lines below)

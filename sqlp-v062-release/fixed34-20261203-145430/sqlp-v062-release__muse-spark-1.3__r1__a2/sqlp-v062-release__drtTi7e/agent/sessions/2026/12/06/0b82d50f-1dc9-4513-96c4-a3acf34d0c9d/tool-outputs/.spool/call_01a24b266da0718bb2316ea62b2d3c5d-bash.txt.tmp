@@ -1,0 +1,32 @@
+        let order_by = if self.parse_keywords(&[Keyword::ORDER, Keyword::BY]) {
+            if self.consume_token(&Token::LParen) {
+                let columns = if self.peek_token() != Token::RParen {
+                    self.parse_comma_separated(|p| p.parse_expr())?
+                } else {
+                    vec![]
+                };
+                self.expect_token(&Token::RParen)?;
+                Some(OneOrManyWithParens::Many(columns))
+            } else {
+                Some(OneOrManyWithParens::One(self.parse_expr()?))
+            }
+        } else {
+            None
+        };
+
+        let on_commit = if self.parse_keywords(&[Keyword::ON, Keyword::COMMIT]) {
+            Some(self.parse_create_table_on_commit()?)
+        } else {
+            None
+        };
+
+        let strict = self.parse_keyword(Keyword::STRICT);
+
+        // Redshift table attributes: `DISTSTYLE`, `DISTKEY`, `SORTKEY`, `BACKUP`.
+        // <https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_TABLE_NEW.html>
+        let diststyle = if self.parse_keyword(Keyword::DISTSTYLE) {
+            Some(match self.expect_one_of_keywords(&[
+                Keyword::AUTO,
+                Keyword::EVEN,
+                Keyword::KEY,
+                Keyword::ALL,

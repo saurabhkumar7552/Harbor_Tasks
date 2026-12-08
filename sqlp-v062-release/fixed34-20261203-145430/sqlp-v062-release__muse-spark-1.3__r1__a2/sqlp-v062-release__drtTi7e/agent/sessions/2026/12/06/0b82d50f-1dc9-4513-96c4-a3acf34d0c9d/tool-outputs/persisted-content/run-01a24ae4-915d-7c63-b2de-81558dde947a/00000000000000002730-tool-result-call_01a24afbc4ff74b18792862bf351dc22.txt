@@ -1,0 +1,74 @@
+edited
+changed lines: lines 17039-17059
+--- original
++++ updated
+@@
+-        } else {
+-            // Hive lets you put table here regardless
+-            let table = self.parse_keyword(Keyword::TABLE);
+-            let table_object = self.parse_table_object()?;
+-
+-            let table_alias =
+-                if dialect_of!(self is PostgreSqlDialect) && self.parse_keyword(Keyword::AS) {
+-                    Some(self.parse_identifier()?)
+-                } else {
+-                    None
+-                };
+-
+-            let is_mysql = dialect_of!(self is MySqlDialect);
+-
+-            let (columns, partitioned, after_columns, source, assignments) = if self
+-                .parse_keywords(&[Keyword::DEFAULT, Keyword::VALUES])
+-            {
+-                (vec![], None, vec![], None, vec![])
+-            } else {
+-                let (columns, partitioned, after_columns) = if !self.peek_subquery_start() {
+-                    let columns = self.parse_parenthesized_column_list(Optional, is_mysql)?;
++        } else {
++            // Hive lets you put table here regardless
++            let table = self.parse_keyword(Keyword::TABLE);
++
++            let table_object = if self.dialect.supports_insert_table_query()
++                && self.peek_token() == Token::LParen
++            {
++                self.expect_token(&Token::LParen)?;
++                let query = self.parse_query()?;
++                self.expect_token(&Token::RParen)?;
++                TableObject::TableQuery(query)
++            } else {
++                self.parse_table_object()?
++            };
++
++            let table_alias =
++                if dialect_of!(self is PostgreSqlDialect) && self.parse_keyword(Keyword::AS) {
++                    Some(TableAliasWithoutColumns {
++                        explicit: true,
++                        alias: self.parse_identifier()?,
++                    })
++                } else if self.dialect.supports_insert_table_alias() {
++                    // Oracle: `INSERT INTO tbl alias ...` (implicit alias, no `AS`).
++                    // A reserved keyword (e.g. `DEFAULT`) is not an alias.
++                    match self.peek_token().token {
++                        Token::Word(w) if w.keyword == Keyword::NoKeyword => {
++                            let span = self.next_token().span;
++                            Some(TableAliasWithoutColumns {
++                                explicit: false,
++                                alias: w.into_ident(span),
++                            })
++                        }
++                        _ => None,
++                    }
++                } else {
++                    None
++                };
++
++            let is_mysql = dialect_of!(self is MySqlDialect);
++
++            let (columns, partitioned, after_columns, output, source, assignments) = if self
++                .parse_keywords(&[Keyword::DEFAULT, Keyword::VALUES])
++            {
++                (vec![], None, vec![], None, None, vec![])
++            } else {
++                let (columns, partitioned, after_columns) = if !self.peek_subquery_start() {
++                    let columns = self
++                        .parse_parenthesized_qualified_column_list(Optional, is_mysql)?;

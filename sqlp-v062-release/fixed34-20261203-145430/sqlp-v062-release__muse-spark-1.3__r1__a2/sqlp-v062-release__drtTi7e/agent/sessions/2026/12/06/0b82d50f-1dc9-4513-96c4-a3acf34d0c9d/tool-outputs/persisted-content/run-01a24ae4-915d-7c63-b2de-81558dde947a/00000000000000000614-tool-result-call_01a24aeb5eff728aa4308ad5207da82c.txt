@@ -1,0 +1,503 @@
+Read text file `/workspace/spec/ast-and-api-changes.rs`.
+(3618 line(s) above)
+3619|    /// MSSQL shorthand `TRAN` keyword.
+3620|    /// See <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/begin-transaction-transact-sql>
+3621|    Tran,
+3622|}
+3623|
+3624|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3625|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3626|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3627|/// Optional alias for an `INSERT` table; i.e. the table to be inserted into
+3628|pub struct TableAliasWithoutColumns {
+3629|    /// `true` if the aliases was explicitly introduced with the "AS" keyword
+3630|    pub explicit: bool,
+3631|    /// the alias name itself
+3632|    pub alias: Ident,
+3633|}
+3634|
+3635|/// Specific direction for FETCH statement
+3636|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3637|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3638|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3639|pub enum FetchDirection {
+3640|    /// Fetch a specific count of rows.
+3641|    Count {
+3642|        /// The limit value for the count.
+3643|        limit: ValueWithSpan,
+3644|    },
+3645|    /// Fetch the next row.
+3646|    Next,
+3647|    /// Fetch the prior row.
+3648|    Prior,
+3649|    /// Fetch the first row.
+3650|    First,
+3651|    /// Fetch the last row.
+3652|    Last,
+3653|    /// Fetch an absolute row by index.
+3654|    Absolute {
+3655|        /// The absolute index value.
+3656|        limit: ValueWithSpan,
+3657|    },
+3658|    /// Fetch a row relative to the current position.
+3659|    Relative {
+3660|        /// The relative offset value.
+3661|        limit: ValueWithSpan,
+3662|    },
+3663|    /// Fetch all rows.
+3664|    All,
+3665|    // FORWARD
+3666|    // FORWARD count
+3667|    /// Fetch forward by an optional limit.
+3668|    Forward {
+3669|        /// Optional forward limit.
+3670|        limit: Option<ValueWithSpan>,
+3671|    },
+3672|    /// Fetch all forward rows.
+3673|    ForwardAll,
+3674|    // BACKWARD
+3675|    // BACKWARD count
+3676|    /// Fetch backward by an optional limit.
+3677|    Backward {
+3678|        /// Optional backward limit.
+3679|        limit: Option<ValueWithSpan>,
+3680|    },
+3681|    /// Fetch all backward rows.
+3682|    BackwardAll,
+3683|}
+3684|
+3685|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3686|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3687|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3688|/// Expression forms allowed as a function argument.
+3689|pub enum FunctionArgExpr {
+3690|    /// A normal expression argument.
+3691|    Expr(Expr),
+3692|    /// Qualified wildcard, e.g. `alias.*` or `schema.table.*`.
+3693|    QualifiedWildcard(ObjectName),
+3694|    /// An unqualified `*` wildcard.
+3695|    Wildcard,
+3696|    /// An unqualified `*` wildcard with additional options, e.g. `* EXCLUDE(col)`.
+3697|    ///
+3698|    /// Used in Snowflake to support expressions like `HASH(* EXCLUDE(col))`.
+3699|    WildcardWithOptions(WildcardAdditionalOptions),
+3700|}
+3701|
+3702|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3703|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3704|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3705|/// Clauses that can appear inside a function argument list.
+3706|pub enum FunctionArgumentClause {
+3707|    /// Indicates how `NULL`s should be handled in the calculation, e.g. in `FIRST_VALUE` on [BigQuery].
+3708|    ///
+3709|    /// Syntax:
+3710|    /// ```plaintext
+3711|    /// { IGNORE | RESPECT } NULLS ]
+3712|    /// ```
+3713|    ///
+3714|    /// [BigQuery]: https://cloud.google.com/bigquery/docs/reference/standard-sql/navigation_functions#first_value
+3715|    IgnoreOrRespectNulls(NullTreatment),
+3716|    /// Specifies the the ordering for some ordered set aggregates, e.g. `ARRAY_AGG` on [BigQuery].
+3717|    ///
+3718|    /// [BigQuery]: https://cloud.google.com/bigquery/docs/reference/standard-sql/aggregate_functions#array_agg
+3719|    OrderBy(Vec<OrderByExpr>),
+3720|    /// Specifies a limit for the `ARRAY_AGG` and `ARRAY_CONCAT_AGG` functions on BigQuery.
+3721|    Limit(Expr),
+3722|    /// Specifies the behavior on overflow of the `LISTAGG` function.
+3723|    ///
+3724|    /// See <https://trino.io/docs/current/functions/aggregate.html>.
+3725|    OnOverflow(ListAggOnOverflow),
+3726|    /// Specifies a minimum or maximum bound on the input to [`ANY_VALUE`] on BigQuery.
+3727|    ///
+3728|    /// Syntax:
+3729|    /// ```plaintext
+3730|    /// HAVING { MAX | MIN } expression
+3731|    /// ```
+3732|    ///
+3733|    /// [`ANY_VALUE`]: https://cloud.google.com/bigquery/docs/reference/standard-sql/aggregate_functions#any_value
+3734|    Having(HavingBound),
+3735|    /// The `SEPARATOR` clause to the [`GROUP_CONCAT`] function in MySQL.
+3736|    ///
+3737|    /// [`GROUP_CONCAT`]: https://dev.mysql.com/doc/refman/8.0/en/aggregate-functions.html#function_group-concat
+3738|    Separator(ValueWithSpan),
+3739|    /// The `ON NULL` clause for some JSON functions.
+3740|    ///
+3741|    /// [MSSQL `JSON_ARRAY`](https://learn.microsoft.com/en-us/sql/t-sql/functions/json-array-transact-sql?view=sql-server-ver16)
+3742|    /// [MSSQL `JSON_OBJECT`](https://learn.microsoft.com/en-us/sql/t-sql/functions/json-object-transact-sql?view=sql-server-ver16>)
+3743|    /// [PostgreSQL JSON functions](https://www.postgresql.org/docs/current/functions-json.html#FUNCTIONS-JSON-PROCESSING)
+3744|    JsonNullClause(JsonNullClause),
+3745|    /// The `RETURNING` clause for some JSON functions in PostgreSQL
+3746|    ///
+3747|    /// [`JSON_OBJECT`](https://www.postgresql.org/docs/current/functions-json.html#:~:text=json_object)
+3748|    JsonReturningClause(JsonReturningClause),
+3749|}
+3750|
+3751|#[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3752|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3753|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3754|/// Types of database objects referenced by DDL statements.
+3755|pub enum ObjectType {
+3756|    /// A collation.
+3757|    Collation,
+3758|    /// A table.
+3759|    Table,
+3760|    /// A view.
+3761|    View,
+3762|    /// A materialized view.
+3763|    MaterializedView,
+3764|    /// An index.
+3765|    Index,
+3766|    /// A schema.
+3767|    Schema,
+3768|    /// A database.
+3769|    Database,
+3770|    /// A role.
+3771|    Role,
+3772|    /// A sequence.
+3773|    Sequence,
+3774|    /// A stage.
+3775|    Stage,
+3776|    /// A type definition.
+3777|    Type,
+3778|    /// A user.
+3779|    User,
+3780|    /// A stream.
+3781|    Stream,
+3782|}
+3783|
+3784|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3785|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3786|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3787|#[allow(clippy::large_enum_variant)]
+3788|/// Hive input/output format specification used in `CREATE TABLE`.
+3789|pub enum HiveIOFormat {
+3790|    /// Generic IO format with separate input and output expressions.
+3791|    IOF {
+3792|        /// Expression for the input format.
+3793|        input_format: Expr,
+3794|        /// Expression for the output format.
+3795|        output_format: Expr,
+3796|    },
+3797|    /// File format wrapper referencing a `FileFormat` variant.
+3798|    FileFormat {
+3799|        /// The file format used for storage.
+3800|        format: FileFormat,
+3801|    },
+3802|    /// `USING <format>` syntax used by Spark SQL.
+3803|    ///
+3804|    /// Example: `CREATE TABLE t (i INT) USING PARQUET`
+3805|    ///
+3806|    /// See <https://spark.apache.org/docs/latest/sql-ref-syntax-ddl-create-table-datasource.html>
+3807|    Using {
+3808|        /// The data source or format name, e.g. `parquet`, `delta`, `csv`.
+3809|        format: Ident,
+3810|    },
+3811|}
+3812|
+3813|/// An option in `COPY` statement before PostgreSQL version 9.0.
+3814|///
+3815|/// [PostgreSQL](https://www.postgresql.org/docs/8.4/sql-copy.html)
+3816|/// [Redshift](https://docs.aws.amazon.com/redshift/latest/dg/r_COPY-alphabetical-parm-list.html)
+3817|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3818|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3819|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3820|pub enum CopyLegacyOption {
+3821|    /// ACCEPTANYDATE
+3822|    AcceptAnyDate,
+3823|    /// ACCEPTINVCHARS
+3824|    AcceptInvChars(Option<String>),
+3825|    /// ADDQUOTES
+3826|    AddQuotes,
+3827|    /// ALLOWOVERWRITE
+3828|    AllowOverwrite,
+3829|    /// BINARY
+3830|    Binary,
+3831|    /// BLANKSASNULL
+3832|    BlankAsNull,
+3833|    /// BZIP2
+3834|    Bzip2,
+3835|    /// CLEANPATH
+3836|    CleanPath,
+3837|    /// COMPUPDATE [ PRESET | { ON | TRUE } | { OFF | FALSE } ]
+3838|    CompUpdate {
+3839|        /// Whether the COMPUPDATE PRESET option was used.
+3840|        preset: bool,
+3841|        /// Optional enabled flag for COMPUPDATE.
+3842|        enabled: Option<bool>,
+3843|    },
+3844|    /// CSV ...
+3845|    Csv(Vec<CopyLegacyCsvOption>),
+3846|    /// DATEFORMAT \[ AS \] {'dateformat_string' | 'auto' }
+3847|    DateFormat(Option<String>),
+3848|    /// DELIMITER \[ AS \] 'delimiter_character'
+3849|    Delimiter(char),
+3850|    /// EMPTYASNULL
+3851|    EmptyAsNull,
+3852|    /// `ENCRYPTED \[ AUTO \]`
+3853|    Encrypted {
+3854|        /// Whether `AUTO` was specified for encryption.
+3855|        auto: bool,
+3856|    },
+3857|    /// ESCAPE
+3858|    Escape,
+3859|    /// EXTENSION 'extension-name'
+3860|    Extension(String),
+3861|    /// FIXEDWIDTH \[ AS \] 'fixedwidth-spec'
+3862|    FixedWidth(String),
+3863|    /// GZIP
+3864|    Gzip,
+3865|    /// HEADER
+3866|    Header,
+3867|    /// IAM_ROLE { DEFAULT | 'arn:aws:iam::123456789:role/role1' }
+3868|    IamRole(IamRoleKind),
+3869|    /// IGNOREHEADER \[ AS \] number_rows
+3870|    IgnoreHeader(u64),
+3871|    /// JSON \[ AS \] 'json_option'
+3872|    Json(Option<String>),
+3873|    /// MANIFEST \[ VERBOSE \]
+3874|    Manifest {
+3875|        /// Whether the MANIFEST is verbose.
+3876|        verbose: bool,
+3877|    },
+3878|    /// MAXFILESIZE \[ AS \] max-size \[ MB | GB \]
+3879|    MaxFileSize(FileSize),
+3880|    /// `NULL \[ AS \] 'null_string'`
+3881|    Null(String),
+3882|    /// `PARALLEL [ { ON | TRUE } | { OFF | FALSE } ]`
+3883|    Parallel(Option<bool>),
+3884|    /// PARQUET
+3885|    Parquet,
+3886|    /// PARTITION BY ( column_name [, ... ] ) \[ INCLUDE \]
+3887|    PartitionBy(UnloadPartitionBy),
+3888|    /// REGION \[ AS \] 'aws-region' }
+3889|    Region(String),
+3890|    /// REMOVEQUOTES
+3891|    RemoveQuotes,
+3892|    /// ROWGROUPSIZE \[ AS \] size \[ MB | GB \]
+3893|    RowGroupSize(FileSize),
+3894|    /// STATUPDATE [ { ON | TRUE } | { OFF | FALSE } ]
+3895|    StatUpdate(Option<bool>),
+3896|    /// TIMEFORMAT \[ AS \] {'timeformat_string' | 'auto' | 'epochsecs' | 'epochmillisecs' }
+3897|    TimeFormat(Option<String>),
+3898|    /// TRUNCATECOLUMNS
+3899|    TruncateColumns,
+3900|    /// ZSTD
+3901|    Zstd,
+3902|    /// Redshift `CREDENTIALS 'auth-args'`
+3903|    /// <https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-authorization.html>
+3904|    Credentials(String),
+3905|}
+3906|
+3907|/// ```sql
+3908|/// SIZE \[ MB | GB \]
+3909|/// ```
+3910|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3911|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3912|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3913|pub struct FileSize {
+3914|    /// Numeric size value.
+3915|    pub size: ValueWithSpan,
+3916|    /// Optional unit for the size (MB or GB).
+3917|    pub unit: Option<FileSizeUnit>,
+3918|}
+3919|
+3920|/// The mode of an argument in CREATE FUNCTION.
+3921|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3922|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3923|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3924|pub enum ArgMode {
+3925|    /// `IN` mode.
+3926|    In,
+3927|    /// `OUT` mode.
+3928|    Out,
+3929|    /// `INOUT` mode.
+3930|    InOut,
+3931|    /// `VARIADIC` mode.
+3932|    Variadic,
+3933|}
+3934|
+3935|/// Value for a SET configuration parameter in a CREATE FUNCTION statement.
+3936|///
+3937|/// [PostgreSQL](https://www.postgresql.org/docs/current/sql-createfunction.html)
+3938|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3939|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3940|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3941|pub enum FunctionSetValue {
+3942|    /// SET param = DEFAULT / SET param TO DEFAULT
+3943|    Default,
+3944|    /// SET param = value1, value2, ...
+3945|    Values(Vec<Expr>),
+3946|    /// SET param FROM CURRENT
+3947|    FromCurrent,
+3948|}
+3949|
+3950|/// A SET configuration_parameter clause in a CREATE FUNCTION statement.
+3951|///
+3952|/// [PostgreSQL](https://www.postgresql.org/docs/current/sql-createfunction.html)
+3953|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3954|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3955|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3956|pub struct FunctionDefinitionSetParam {
+3957|    /// The name of the configuration parameter.
+3958|    pub name: ObjectName,
+3959|    /// The value to set for the parameter.
+3960|    pub value: FunctionSetValue,
+3961|}
+3962|
+3963|/// Snowflake `[ WITH ] STORAGE LIFECYCLE POLICY <policy_name> ON ( <col_name> [ , ... ] )`
+3964|///
+3965|/// <https://docs.snowflake.com/en/sql-reference/sql/create-table>
+3966|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3967|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3968|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3969|pub struct StorageLifecyclePolicy {
+3970|    /// The fully-qualified policy object name.
+3971|    pub policy: ObjectName,
+3972|    /// Column names the policy applies to.
+3973|    pub on: Vec<Ident>,
+3974|}
+3975|
+3976|/// Represents the different options available for `SHOW`
+3977|/// statements to filter the results. Example from Snowflake:
+3978|/// <https://docs.snowflake.com/en/sql-reference/sql/show-tables>
+3979|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3980|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3981|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3982|pub struct ShowStatementOptions {
+3983|    /// Optional scope to show in (for example: TABLE, SCHEMA).
+3984|    pub show_in: Option<ShowStatementIn>,
+3985|    /// Optional `STARTS WITH` filter value.
+3986|    pub starts_with: Option<ValueWithSpan>,
+3987|    /// Optional `LIMIT` expression.
+3988|    pub limit: Option<Expr>,
+3989|    /// Optional `FROM` value used with `LIMIT`.
+3990|    pub limit_from: Option<ValueWithSpan>,
+3991|    /// Optional filter position (infix or suffix) for `LIKE`/`FILTER`.
+3992|    pub filter_position: Option<ShowStatementFilterPosition>,
+3993|}
+3994|
+3995|/// Represents the referenced table in an `INSERT INTO` statement
+3996|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+3997|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+3998|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+3999|pub enum TableObject {
+4000|    /// Table specified by name.
+4001|    /// Example:
+4002|    /// ```sql
+4003|    /// INSERT INTO my_table
+4004|    /// ```
+4005|    TableName(#[cfg_attr(feature = "visitor", visit(with = "visit_relation"))] ObjectName),
+4006|
+4007|    /// Table specified as a function.
+4008|    /// Example:
+4009|    /// ```sql
+4010|    /// INSERT INTO TABLE FUNCTION remote('localhost', default.simple_table)
+4011|    /// ```
+4012|    /// [Clickhouse](https://clickhouse.com/docs/en/sql-reference/table-functions)
+4013|    TableFunction(Function),
+4014|
+4015|    /// Table specified through a sub-query
+4016|    /// Example:
+4017|    /// ```sql
+4018|    /// INSERT INTO
+4019|    /// (SELECT employee_id, last_name, email, hire_date, job_id,  salary, commission_pct FROM employees)
+4020|    /// VALUES (207, 'Gregory', 'pgregory@example.com', sysdate, 'PU_CLERK', 1.2E3, NULL);
+4021|    /// ```
+4022|    /// [Oracle](https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/INSERT.html#GUID-903F8043-0254-4EE9-ACC1-CB8AC0AF3423__I2126242)
+4023|    TableQuery(Box<Query>),
+4024|}
+4025|
+4026|/// The type of `WAITFOR` statement (MSSQL).
+4027|///
+4028|/// See: <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql>
+4029|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4030|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4031|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4032|pub enum WaitForType {
+4033|    /// `WAITFOR DELAY 'time_to_pass'`
+4034|    Delay,
+4035|    /// `WAITFOR TIME 'time_to_execute'`
+4036|    Time,
+4037|}
+4038|
+4039|/// MSSQL `WAITFOR` statement.
+4040|///
+4041|/// See: <https://learn.microsoft.com/en-us/sql/t-sql/language-elements/waitfor-transact-sql>
+4042|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4043|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4044|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4045|pub struct WaitForStatement {
+4046|    /// `DELAY` or `TIME`.
+4047|    pub wait_type: WaitForType,
+4048|    /// The time expression.
+4049|    pub expr: Expr,
+4050|}
+4051|
+4052|/// ```sql
+4053|/// ADD MFA METHOD OTP [ COUNT = number ]
+4054|/// ```
+4055|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4056|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4057|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4058|pub struct AlterUserAddMfaMethodOtp {
+4059|    /// Optional OTP count parameter.
+4060|    pub count: Option<ValueWithSpan>,
+4061|}
+4062|
+4063|/// Re-sorts rows and reclaims space in either a specified table or all tables in the current database
+4064|///
+4065|/// '''sql
+4066|/// VACUUM [ FULL | SORT ONLY | DELETE ONLY | REINDEX | RECLUSTER ] [ \[ table_name \] [ TO threshold PERCENT ] \[ BOOST \] ]
+4067|/// '''
+4068|/// [Redshift](https://docs.aws.amazon.com/redshift/latest/dg/r_VACUUM_command.html)
+4069|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4070|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4071|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4072|pub struct VacuumStatement {
+4073|    /// Whether `FULL` was specified.
+4074|    pub full: bool,
+4075|    /// Whether `SORT ONLY` was specified.
+4076|    pub sort_only: bool,
+4077|    /// Whether `DELETE ONLY` was specified.
+4078|    pub delete_only: bool,
+4079|    /// Whether `REINDEX` was specified.
+4080|    pub reindex: bool,
+4081|    /// Whether `RECLUSTER` was specified.
+4082|    pub recluster: bool,
+4083|    /// Optional table to run `VACUUM` on.
+4084|    pub table_name: Option<ObjectName>,
+4085|    /// Optional threshold value (percent) for `TO threshold PERCENT`.
+4086|    pub threshold: Option<ValueWithSpan>,
+4087|    /// Whether `BOOST` was specified.
+4088|    pub boost: bool,
+4089|}
+4090|
+4091|/// Query optimizer hints are optionally supported comments after the
+4092|/// `SELECT`, `INSERT`, `UPDATE`, `REPLACE`, `MERGE`, and `DELETE` keywords in
+4093|/// the corresponding statements.
+4094|///
+4095|/// See [Select::optimizer_hints]
+4096|#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+4097|#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+4098|#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+4099|pub struct OptimizerHint {
+4100|    /// An optional prefix between the comment marker and `+`.
+4101|    ///
+4102|    /// Standard optimizer hints like `/*+ ... */` have an empty prefix,
+4103|    /// while system-specific hints like `/*abc+ ... */` have `prefix = "abc"`.
+4104|    /// The prefix is any sequence of ASCII alphanumeric characters
+4105|    /// immediately before the `+` marker.
+4106|    pub prefix: String,
+4107|    /// the raw text of the optimizer hint without its markers
+4108|    pub text: String,
+4109|    /// the style of the comment which `text` was extracted from,
+4110|    /// e.g. `/*+...*/` or `--+...`
+4111|    ///
+4112|    /// Not all dialects support all styles, though.
+4113|    pub style: OptimizerHintStyle,
+4114|}
+4115|
+4116|// ===== src/ast/query.rs =====
+4117|/// A node in a tree, representing a "query body" expression, roughly:
+4118|/// `SELECT ... [ {UNION|EXCEPT|INTERSECT} SELECT ...]`
+(more lines below)

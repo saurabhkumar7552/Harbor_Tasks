@@ -1,0 +1,61 @@
+    let type_id_body = if input.preserve_type_id {
+        quote! { Dialect::dialect(&self.dialect) }
+    } else {
+        quote! { ::core::any::TypeId::of::<#name>() }
+    };
+
+    // Generate method implementations
+    let method_impls = methods.iter().map(|method| {
+        let method_name = &method.name;
+        match find_override(&method_name.to_string()) {
+            Some(Override::Bool(value)) => {
+                quote_spanned! { method_name.span() => fn #method_name(&self) -> bool { #value } }
+            }
+            Some(Override::Char(c)) => {
+                quote_spanned! { method_name.span() =>
+                    fn identifier_quote_style(&self, _: &str) -> Option<char> { Some(#c) }
+                }
+            }
+            Some(Override::None) => {
+                quote_spanned! { method_name.span() =>
+                    fn identifier_quote_style(&self, _: &str) -> Option<char> { None }
+                }
+            }
+            None => delegate(method),
+        }
+    });
+
+    // Wrap impl in a const block with scoped imports so types resolve without qualification
+    quote! {
+        #struct_def
+        const _: () = {
+            use ::core::iter::Peekable;
+            use ::core::str::Chars;
+            use sqlparser::ast::{ColumnOption, Expr, GranteesType, Ident, ObjectNamePart, Statement};
+            use sqlparser::dialect::{Dialect, Precedence};
+            use sqlparser::keywords::Keyword;
+            use sqlparser::parser::{Parser, ParserError};
+
+            impl Dialect for #name {
+                fn dialect(&self) -> ::core::any::TypeId { #type_id_body }
+                #(#method_impls)*
+            }
+        };
+    }
+}
+
+/// Extract parameter names from a method signature (excluding self)
+fn extract_param_names(sig: &Signature) -> Vec<&Ident> {
+    sig.inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pt) => match pt.pat.as_ref() {
+                Pat::Ident(pi) => Some(&pi.ident),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Read the `dialect/mod.rs` file that contains the Dialect trait.

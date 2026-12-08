@@ -1,0 +1,117 @@
+edited
+changed lines: lines 17048-17080
+--- original
++++ updated
+@@
+-        } else {
+-            // Hive lets you put table here regardless
+-            let table = self.parse_keyword(Keyword::TABLE);
+-            let table_object = self.parse_table_object()?;
+-
+-            let table_alias =
+-                if dialect_of!(self is PostgreSqlDialect) && self.parse_keyword(Keyword::AS) {
+-                    Some(self.parse_identifier()?)
+-                } else {
+-                    None
+-                };
+-
+-            let is_mysql = dialect_of!(self is MySqlDialect);
+-
+-            let (columns, partitioned, after_columns, source, assignments) = if self
+-                .parse_keywords(&[Keyword::DEFAULT, Keyword::VALUES])
+-            {
+-                (vec![], None, vec![], None, vec![])
+-            } else {
+-                let (columns, partitioned, after_columns) = if !self.peek_subquery_start() {
+-                    let columns = self.parse_parenthesized_column_list(Optional, is_mysql)?;
+-
+-                    let partitioned = self.parse_insert_partition()?;
+-                    // Hive allows you to specify columns after partitions as well if you want.
+-                    let after_columns = if dialect_of!(self is HiveDialect) {
+-                        self.parse_parenthesized_column_list(Optional, false)?
+-                    } else {
+-                        vec![]
+-                    };
+-                    (columns, partitioned, after_columns)
+-                } else {
+-                    Default::default()
+-                };
++        } else {
++            // Hive lets you put table here regardless
++            let table = self.parse_keyword(Keyword::TABLE);
++
++            // Snowflake multi-table insert: `INSERT [OVERWRITE] ALL|FIRST ...`
++            // See <https://docs.snowflake.com/en/sql-reference/sql/insert-multi-table>
++            let multi_table_insert_type = if self.parse_keyword(Keyword::ALL) {
++                Some(MultiTableInsertType::All)
++            } else if self.parse_keyword(Keyword::FIRST) {
++                Some(MultiTableInsertType::First)
++            } else {
++                None
++            };
++
++            if let Some(multi_table_insert_type) = multi_table_insert_type {
++                return self
++                    .parse_multi_table_insert(
++                        insert_token,
++                        optimizer_hints,
++                        overwrite,
++                        multi_table_insert_type,
++                    )
++                    .map(Into::into);
++            }
++
++            let table_object = self.parse_table_object()?;
++
++            let table_alias = if self.parse_keyword(Keyword::AS) {
++                if self.dialect.supports_insert_table_alias()
++                    || dialect_of!(self is PostgreSqlDialect)
++                {
++                    Some(TableAliasWithoutColumns {
++                        explicit: true,
++                        alias: self.parse_identifier()?,
++                    })
++                } else {
++                    return self.expected(
++                        "a table name after AS",
++                        self.peek_token(),
++                    );
++                }
++            } else if self.dialect.supports_insert_table_alias() {
++                // An implicit (bare) alias must not be a keyword, e.g. `default`
++                // in `INSERT INTO t default SELECT ...` is not an alias.
++                match &self.peek_token_ref().token {
++                    Token::Word(w) if w.keyword == Keyword::NoKeyword => {
++                        Some(TableAliasWithoutColumns {
++                            explicit: false,
++                            alias: self.parse_identifier()?,
++                        })
++                    }
++                    _ => None,
++                }
++            } else {
++                None
++            };
++
++            let is_mysql = dialect_of!(self is MySqlDialect);
++
++            let (columns, partitioned, after_columns, source, assignments) = if self
++                .parse_keywords(&[Keyword::DEFAULT, Keyword::VALUES])
++            {
++                (vec![], None, vec![], None, vec![])
++            } else {
++                let (columns, partitioned, after_columns) = if !self.peek_subquery_start() {
++                    let columns =
++                        self.parse_parenthesized_qualified_column_list(Optional, is_mysql)?;
++
++                    let partitioned = self.parse_insert_partition()?;
++                    // Hive allows you to specify columns after partitions as well if you want.
++                    let after_columns = if dialect_of!(self is HiveDialect) {
++                        self.parse_parenthesized_column_list(Optional, false)?
++                    } else {
++                        vec![]
++                    };
++                    (columns, partitioned, after_columns)
++                } else {
++                    Default::default()
++                };

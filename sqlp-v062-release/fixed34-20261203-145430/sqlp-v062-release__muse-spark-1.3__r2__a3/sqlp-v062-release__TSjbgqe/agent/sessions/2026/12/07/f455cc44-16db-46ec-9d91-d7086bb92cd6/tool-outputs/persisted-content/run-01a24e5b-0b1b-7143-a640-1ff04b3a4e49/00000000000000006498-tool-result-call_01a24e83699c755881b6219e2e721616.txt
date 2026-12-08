@@ -1,0 +1,76 @@
+edited
+changed lines: lines 4217-4242
+--- original
++++ updated
+@@
+-    fn parse_json_path(&mut self) -> Result<JsonPath, ParserError> {
+-        let mut path = Vec::new();
+-        loop {
+-            match self.next_token().token {
+-                Token::Colon if path.is_empty() => {
+-                    path.push(self.parse_json_path_object_key()?);
+-                }
+-                Token::Period if !path.is_empty() => {
+-                    path.push(self.parse_json_path_object_key()?);
+-                }
+-                Token::LBracket => {
+-                    let key = self.parse_expr()?;
+-                    self.expect_token(&Token::RBracket)?;
+-
+-                    path.push(JsonPathElem::Bracket { key });
+-                }
+-                _ => {
+-                    self.prev_token();
+-                    break;
+-                }
+-            };
+-        }
+-
+-        debug_assert!(!path.is_empty());
+-        Ok(JsonPath { path })
+-    }
++    fn parse_json_path(&mut self) -> Result<JsonPath, ParserError> {
++        let mut path = Vec::new();
++        loop {
++            match self.next_token().token {
++                Token::Colon if path.is_empty() => {
++                    if self.peek_token() == Token::LBracket {
++                        // Databricks colon-bracket notation, e.g. `raw:['OWNER']`.
++                        // See <https://docs.databricks.com/en/sql/language-manual/functions/colonsign.html>
++                        self.next_token();
++                        let key = self.parse_json_bracket_key()?;
++                        self.expect_token(&Token::RBracket)?;
++
++                        path.push(JsonPathElem::ColonBracket { key });
++                    } else {
++                        path.push(self.parse_json_path_object_key()?);
++                    }
++                }
++                Token::Period if !path.is_empty() => {
++                    path.push(self.parse_json_path_object_key()?);
++                }
++                Token::LBracket => {
++                    let key = self.parse_json_bracket_key()?;
++                    self.expect_token(&Token::RBracket)?;
++
++                    path.push(JsonPathElem::Bracket { key });
++                }
++                _ => {
++                    self.prev_token();
++                    break;
++                }
++            };
++        }
++
++        debug_assert!(!path.is_empty());
++        Ok(JsonPath { path })
++    }
++
++    /// Parse the key of a bracketed JSON path element (e.g. `['key']`, `[0]`, `[*]`).
++    fn parse_json_bracket_key(&mut self) -> Result<Expr, ParserError> {
++        if self.peek_token() == Token::Mul {
++            let token = self.next_token();
++            return Ok(Expr::Wildcard(AttachedToken(token)));
++        }
++        self.parse_expr()
++    }

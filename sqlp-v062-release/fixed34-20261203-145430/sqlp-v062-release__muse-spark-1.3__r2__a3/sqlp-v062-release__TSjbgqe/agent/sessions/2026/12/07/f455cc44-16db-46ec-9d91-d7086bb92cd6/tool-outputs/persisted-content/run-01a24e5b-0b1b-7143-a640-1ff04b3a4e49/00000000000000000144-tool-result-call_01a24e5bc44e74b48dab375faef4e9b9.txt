@@ -1,0 +1,286 @@
+Read text file `/workspace/spec/README-0.62.0.md`.
+1|<!---
+2|  Licensed to the Apache Software Foundation (ASF) under one
+3|  or more contributor license agreements.  See the NOTICE file
+4|  distributed with this work for additional information
+5|  regarding copyright ownership.  The ASF licenses this file
+6|  to you under the Apache License, Version 2.0 (the
+7|  "License"); you may not use this file except in compliance
+8|  with the License.  You may obtain a copy of the License at
+9|
+10|    http://www.apache.org/licenses/LICENSE-2.0
+11|
+12|  Unless required by applicable law or agreed to in writing,
+13|  software distributed under the License is distributed on an
+14|  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+15|  KIND, either express or implied.  See the License for the
+16|  specific language governing permissions and limitations
+17|  under the License.
+18|-->
+19|
+20|# Extensible SQL Lexer and Parser for Rust
+21|
+22|[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+23|[![Version](https://img.shields.io/crates/v/sqlparser.svg)](https://crates.io/crates/sqlparser)
+24|[![Build Status](https://github.com/apache/datafusion-sqlparser-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/sqlparser-rs/sqlparser-rs/actions?query=workflow%3ARust+branch%3Amain)
+25|[![Coverage Status](https://coveralls.io/repos/github/sqlparser-rs/sqlparser-rs/badge.svg?branch=main)](https://coveralls.io/github/sqlparser-rs/sqlparser-rs?branch=main)
+26|[![Gitter Chat](https://badges.gitter.im/sqlparser-rs/community.svg)](https://gitter.im/sqlparser-rs/community?utm_source=badge&utm_medium=badge&utm_campaign=pr-badge&utm_content=badge)
+27|
+28|This crate contains a lexer and parser for SQL that conforms with the
+29|[ANSI/ISO SQL standard][sql-standard] and other dialects. This crate
+30|is used as a foundation for SQL query engines, vendor-specific
+31|parsers, and various SQL analysis.
+32|
+33|## Example
+34|
+35|To parse a simple `SELECT` statement:
+36|
+37|```rust
+38|use sqlparser::dialect::GenericDialect;
+39|use sqlparser::parser::Parser;
+40|
+41|let sql = "SELECT a, b, 123, myfunc(b) \
+42|           FROM table_1 \
+43|           WHERE a > b AND b < 100 \
+44|           ORDER BY a DESC, b";
+45|
+46|let dialect = GenericDialect {}; // or AnsiDialect, or your own dialect ...
+47|
+48|let ast = Parser::parse_sql(&dialect, sql).unwrap();
+49|
+50|println!("AST: {:?}", ast);
+51|```
+52|
+53|This outputs
+54|
+55|```rust
+56|AST: [Query(Query { ctes: [], body: Select(Select { distinct: false, projection: [UnnamedExpr(Identifier("a")), UnnamedExpr(Identifier("b")), UnnamedExpr(Value(Long(123))), UnnamedExpr(Function(Function { name:ObjectName([Identifier(Ident { value: "myfunc", quote_style: None })]), args: [Identifier("b")], filter: None, over: None, distinct: false }))], from: [TableWithJoins { relation: Table { name: ObjectName([Identifier(Ident { value: "table_1", quote_style: None })]), alias: None, args: [], with_hints: [] }, joins: [] }], selection: Some(BinaryOp { left: BinaryOp { left: Identifier("a"), op: Gt, right: Identifier("b") }, op: And, right: BinaryOp { left: Identifier("b"), op: Lt, right: Value(Long(100)) } }), group_by: [], having: None }), order_by: [OrderByExpr { expr: Identifier("a"), asc: Some(false) }, OrderByExpr { expr: Identifier("b"), asc: None }], limit: None, offset: None, fetch: None })]
+57|```
+58|
+59|
+60|## Features
+61|
+62|The following optional [crate  features](https://doc.rust-lang.org/cargo/reference/features.html) are available:
+63|
+64|* `serde`: Adds [Serde](https://serde.rs/) support by implementing  `Serialize` and `Deserialize` for all AST nodes.
+65|* `visitor`: Adds a `Visitor` capable of recursively walking the AST tree.
+66|* `recursive-protection` (enabled by default), uses [recursive](https://docs.rs/recursive/latest/recursive/) for stack overflow protection. 
+67|
+68|## Syntax vs Semantics
+69|
+70|This crate provides only a syntax parser, and tries to avoid applying
+71|any SQL semantics, and accepts queries that specific databases would
+72|reject, even when using that Database's specific `Dialect`. For
+73|example, `CREATE TABLE(x int, x int)` is accepted by this crate, even
+74|though most SQL engines will reject this statement due to the repeated
+75|column name `x`.
+76|
+77|This crate avoids semantic analysis because it varies drastically
+78|between dialects and implementations. If you want to do semantic
+79|analysis, feel free to use this project as a base.
+80|
+81|## Preserves Syntax Round Trip 
+82|
+83|This crate allows users to recover the original SQL text (with comments removed,
+84|normalized whitespace and keyword capitalization), which is useful for tools
+85|that analyze and manipulate SQL.
+86|
+87|This means that other than comments, whitespace and the capitalization of
+88|keywords, the following should hold true for all SQL:
+89|
+90|```rust
+91|// Parse SQL
+92|let sql = "SELECT 'hello'";
+93|let ast = Parser::parse_sql(&GenericDialect, sql).unwrap();
+94|
+95|// The original SQL text can be generated from the AST
+96|assert_eq!(ast[0].to_string(), sql);
+97|
+98|// The SQL can also be pretty-printed with newlines and indentation
+99|assert_eq!(format!("{:#}", ast[0]), "SELECT\n  'hello'");
+100|```
+101|
+102|There are still some cases in this crate where different SQL with seemingly
+103|similar semantics are represented with the same AST. We welcome PRs to fix such
+104|issues and distinguish different syntaxes in the AST.
+105|
+106|
+107|## Source Locations (Work in Progress)
+108|
+109|This crate allows recovering source locations from AST nodes via the [Spanned]
+110|trait, which can be used for advanced diagnostics tooling. Note that this
+111|feature is a work in progress and many nodes report missing or inaccurate spans.
+112|Please see [this ticket] for information on how to contribute missing
+113|improvements.
+114|
+115|[Spanned]: https://docs.rs/sqlparser/latest/sqlparser/ast/trait.Spanned.html
+116|[this ticket]: https://github.com/apache/datafusion-sqlparser-rs/issues/1548
+117|
+118|```rust
+119|// Parse SQL
+120|let ast = Parser::parse_sql(&GenericDialect, "SELECT A FROM B").unwrap();
+121|
+122|// The source span can be retrieved with start and end locations
+123|assert_eq!(ast[0].span(), Span {
+124|  start: Location::of(1, 1),
+125|  end: Location::of(1, 16),
+126|});
+127|```
+128|
+129|## SQL compliance
+130|
+131|SQL was first standardized in 1987, and revisions of the standard have been
+132|published regularly since. Most revisions have added significant new features to
+133|the language, and as a result no database claims to support the full breadth of
+134|features. This parser currently supports most of the SQL-92 syntax, plus some
+135|syntax from newer versions that have been explicitly requested, plus various
+136|other dialect-specific syntax. Whenever possible, the [online SQL:2016
+137|grammar][sql-2016-grammar] is used to guide what syntax to accept.
+138|
+139|Unfortunately, stating anything more specific about compliance is difficult.
+140|There is no publicly available test suite that can assess compliance
+141|automatically, and doing so manually would strain the project's limited
+142|resources. Still, we are interested in eventually supporting the full SQL
+143|dialect, and we are slowly building out our own test suite.
+144|
+145|If you are assessing whether this project will be suitable for your needs,
+146|you'll likely need to experimentally verify whether it supports the subset of
+147|SQL that you need. Please file issues about any unsupported queries that you
+148|discover. Doing so helps us prioritize support for the portions of the standard
+149|that are actually used. Note that if you urgently need support for a feature,
+150|you will likely need to write the implementation yourself. See the
+151|[Contributing](#Contributing) section for details.
+152|
+153|## Command line
+154|
+155|This crate contains a CLI program that can parse a file and dump the results as JSON:
+156|```
+157|$ cargo run --features json_example --example cli FILENAME.sql [--dialectname]
+158|```
+159|
+160|## Users
+161|
+162|This parser is currently being used by the [DataFusion] query engine,
+163|[LocustDB], [Ballista], [GlueSQL], [Opteryx], [Polars], [PRQL], [Qrlew],
+164|[JumpWire], [ParadeDB], [CipherStash Proxy], [Readyset] and [GreptimeDB].
+165|
+166|If your project is using sqlparser-rs feel free to make a PR to add it
+167|to this list.
+168|
+169|## Design
+170|
+171|The core expression parser uses the [Pratt Parser] design, which is a top-down
+172|operator-precedence (TDOP) parser, while the surrounding SQL statement parser is
+173|a traditional, hand-written recursive descent parser. Eli Bendersky has a good
+174|[tutorial on TDOP parsers][tdop-tutorial], if you are interested in learning
+175|more about the technique.
+176|
+177|We are a fan of this design pattern over parser generators for the following
+178|reasons:
+179|
+180|- Code is simple to write and can be concise and elegant
+181|- Performance is generally better than code generated by parser generators
+182|- Debugging is much easier with hand-written code
+183|- It is far easier to extend and make dialect-specific extensions
+184|  compared to using a parser generator
+185|
+186|### Supporting custom SQL dialects
+187|
+188|This is a work in progress, but we have some notes on [writing a custom SQL
+189|parser](docs/custom_sql_parser.md).
+190|
+191|## Contributing
+192|
+193|Contributions are highly encouraged! However, the bandwidth we have to
+194|maintain this crate is limited. Please read the following sections carefully.
+195|
+196|### New Syntax
+197|
+198|The most commonly accepted PRs add support for or fix a bug in a feature in the
+199|SQL standard, or a popular RDBMS, such as Microsoft SQL
+200|Server or PostgreSQL, will likely be accepted after a brief
+201|review.  Any SQL feature that is dialect specific should be parsed by *both* the relevant [`Dialect`] 
+202|as well as [`GenericDialect`].
+203|
+204|### Major API Changes
+205|
+206|The current maintainers do not plan for any substantial changes to
+207|this crate's API. PRs proposing major refactors
+208|are not likely to be accepted.
+209|
+210|### Testing
+211|
+212|While we hope to review PRs in a reasonably
+213|timely fashion, it may take a week or more. In order to speed the process,
+214|please make sure the PR passes all CI checks, and includes tests
+215|demonstrating your code works as intended (and to avoid
+216|regressions). Remember to also test error paths.
+217|
+218|PRs without tests will not be reviewed or merged.  Since the CI
+219|ensures that `cargo test`, `cargo fmt`, and `cargo clippy`, pass you
+220|should likely to run all three commands locally before submitting
+221|your PR.
+222|
+223|### Filing Issues
+224|
+225|If you are unable to submit a patch, feel free to file an issue instead. Please
+226|try to include:
+227|
+228|  * some representative examples of the syntax you wish to support or fix;
+229|  * the relevant bits of the [SQL grammar][sql-2016-grammar], if the syntax is
+230|    part of SQL:2016; and
+231|  * links to documentation for the feature for a few of the most popular
+232|    databases that support it.
+233|
+234|Unfortunately, if you need support for a feature, you will likely need to implement
+235|it yourself, or file a well enough described ticket that another member of the community can do so.
+236|Our goal as maintainers is to facilitate the integration
+237|of various features from various contributors, but not to provide the
+238|implementations ourselves, as we simply don't have the resources.
+239|
+240|### Benchmarking
+241|
+242|There are several micro benchmarks in the `sqlparser_bench` directory. 
+243|You can run them with:
+244|
+245|```
+246|git checkout main
+247|cd sqlparser_bench
+248|cargo bench -- --save-baseline main
+249|git checkout <your branch>
+250|cargo bench -- --baseline main
+251|```
+252|
+253|By adding the `--save-baseline main` and `--baseline main` you can track the
+254|progress of your improvements as you continue working on the feature branch.
+255|
+256|## Licensing
+257|
+258|All code in this repository is licensed under the [Apache Software License 2.0](LICENSE.txt).
+259|
+260|Unless you explicitly state otherwise, any contribution intentionally submitted
+261|for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+262|licensed as above, without any additional terms or conditions.
+263|
+264|
+265|[tdop-tutorial]: https://eli.thegreenplace.net/2010/01/02/top-down-operator-precedence-parsing
+266|[`cargo fmt`]: https://github.com/rust-lang/rustfmt#on-the-stable-toolchain
+267|[current issues]: https://github.com/sqlparser-rs/sqlparser-rs/issues
+268|[DataFusion]: https://github.com/apache/arrow-datafusion
+269|[LocustDB]: https://github.com/cswinter/LocustDB
+270|[Ballista]: https://github.com/apache/arrow-ballista
+271|[GlueSQL]: https://github.com/gluesql/gluesql
+272|[Opteryx]: https://github.com/mabel-dev/opteryx
+273|[Polars]: https://pola.rs/
+274|[PRQL]: https://github.com/PRQL/prql
+275|[Qrlew]: https://github.com/Qrlew/qrlew
+276|[JumpWire]: https://github.com/extragoodlabs/jumpwire
+277|[ParadeDB]: https://github.com/paradedb/paradedb
+278|[Pratt Parser]: https://tdop.github.io/
+279|[sql-2016-grammar]: https://jakewheat.github.io/sql-overview/sql-2016-foundation-grammar.html
+280|[sql-standard]: https://en.wikipedia.org/wiki/ISO/IEC_9075
+281|[`Dialect`]: https://docs.rs/sqlparser/latest/sqlparser/dialect/trait.Dialect.html
+282|[`GenericDialect`]: https://docs.rs/sqlparser/latest/sqlparser/dialect/struct.GenericDialect.html
+283|[CipherStash Proxy]: https://github.com/cipherstash/proxy
+284|[GreptimeDB]: https://github.com/GreptimeTeam/greptimedb
+285|[Readyset]: https://github.com/readysettech/readyset

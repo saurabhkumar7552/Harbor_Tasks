@@ -1,0 +1,62 @@
+edited
+changed lines: lines 18519-18520
+--- original
++++ updated
+@@
+-    /// Parse an optional 'TO SAVEPOINT savepoint_name' clause for ROLLBACK statements
+-    pub fn parse_rollback_savepoint(&mut self) -> Result<Option<Ident>, ParserError> {
++    /// Parse a PostgreSQL `LOCK [ TABLE ] ...` statement.
++    ///
++    /// ```sql
++    /// LOCK [ TABLE ] [ ONLY ] name [ * ] [, ...] [ IN lockmode MODE ] [ NOWAIT ]
++    /// ```
++    ///
++    /// See <https://www.postgresql.org/docs/current/sql-lock.html>
++    pub fn parse_lock(&mut self) -> Result<Lock, ParserError> {
++        let _ = self.parse_keyword(Keyword::TABLE);
++        let tables = self.parse_comma_separated(|p| {
++            let only = p.parse_keyword(Keyword::ONLY);
++            let name = p.parse_object_name(false)?;
++            let has_asterisk = p.consume_token(&Token::Mul);
++            Ok(LockTableTarget {
++                name,
++                only,
++                has_asterisk,
++            })
++        })?;
++        let lock_mode = if self.parse_keyword(Keyword::IN) {
++            let mode = if self.parse_keywords(&[Keyword::ACCESS, Keyword::SHARE]) {
++                LockTableMode::AccessShare
++            } else if self.parse_keywords(&[Keyword::ACCESS, Keyword::EXCLUSIVE]) {
++                LockTableMode::AccessExclusive
++            } else if self.parse_keywords(&[Keyword::ROW, Keyword::SHARE]) {
++                LockTableMode::RowShare
++            } else if self.parse_keywords(&[Keyword::ROW, Keyword::EXCLUSIVE]) {
++                LockTableMode::RowExclusive
++            } else if self.parse_keywords(&[Keyword::SHARE, Keyword::UPDATE, Keyword::EXCLUSIVE])
++            {
++                LockTableMode::ShareUpdateExclusive
++            } else if self.parse_keywords(&[Keyword::SHARE, Keyword::ROW, Keyword::EXCLUSIVE]) {
++                LockTableMode::ShareRowExclusive
++            } else if self.parse_keyword(Keyword::SHARE) {
++                LockTableMode::Share
++            } else if self.parse_keyword(Keyword::EXCLUSIVE) {
++                LockTableMode::Exclusive
++            } else {
++                return self.expected("a lock mode", self.peek_token());
++            };
++            self.expect_keyword_is(Keyword::MODE)?;
++            Some(mode)
++        } else {
++            None
++        };
++        let nowait = self.parse_keyword(Keyword::NOWAIT);
++        Ok(Lock {
++            tables,
++            lock_mode,
++            nowait,
++        })
++    }
++
++    /// Parse an optional 'TO SAVEPOINT savepoint_name' clause for ROLLBACK statements
++    pub fn parse_rollback_savepoint(&mut self) -> Result<Option<Ident>, ParserError> {

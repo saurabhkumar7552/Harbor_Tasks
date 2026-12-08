@@ -1,0 +1,63 @@
+5434:        if self.parse_keyword(Keyword::AUTHORIZATION) {
+5439:            if self.parse_keyword(Keyword::AUTHORIZATION) {
+6552:            vec![Keyword::AUTHORIZATION]
+6606:                Keyword::AUTHORIZATION => {
+6608:                        parser_err!("Found multiple AUTHORIZATION", loc)
+15024:        } else if self.parse_keyword(Keyword::AUTHORIZATION) {
+15026:                SetSessionAuthorizationParamKind::Default
+15029:                SetSessionAuthorizationParamKind::User(value)
+15031:            return Ok(Set::SetSessionAuthorization(SetSessionAuthorizationParam {
+15032:                scope: scope.expect("SET ... AUTHORIZATION must have a scope"),
+20781:            format!("AUTHORIZATION {dummy_authorization}"),
+20785:            format!("{dummy_name} AUTHORIZATION {dummy_authorization}"),
+14939-        let value = self.parse_expr()?;
+14940-
+14941-        Ok(SetAssignment { scope, name, value })
+14942-    }
+14943-
+14944:    fn parse_set(&mut self) -> Result<Statement, ParserError> {
+14945-        let hivevar = self.parse_keyword(Keyword::HIVEVAR);
+14946-
+14947-        // Modifier is either HIVEVAR: or a ContextModifier (LOCAL, SESSION, etc), not both
+14948-        let scope = if !hivevar {
+14949-            self.parse_context_modifier()
+14950-        } else {
+14951-            None
+14952-        };
+14953-
+14954-        if hivevar {
+14955-            self.expect_token(&Token::Colon)?;
+14956-        }
+14957-
+14958-        if let Some(set_role_stmt) = self.maybe_parse(|parser| parser.parse_set_role(scope))? {
+14959-            return Ok(set_role_stmt);
+14960-        }
+14961-
+14962-        // Handle special cases first
+14963-        if self.parse_keywords(&[Keyword::TIME, Keyword::ZONE])
+14964-            || self.parse_keyword(Keyword::TIMEZONE)
+14965-        {
+14966-            if self.consume_token(&Token::Eq) || self.parse_keyword(Keyword::TO) {
+14967-                return Ok(Set::SingleAssignment {
+14968-                    scope,
+14969-                    hivevar,
+14970-                    variable: ObjectName::from(vec!["TIMEZONE".into()]),
+14971-                    values: self.parse_set_values(false)?,
+14972-                }
+14973-                .into());
+14974-            } else {
+14975-                // A shorthand alias for SET TIME ZONE that doesn't require
+14976-                // the assignment operator. It's originally PostgreSQL specific,
+14977-                // but we allow it for all the dialects
+14978-                return Ok(Set::SetTimeZone {
+14979-                    local: scope == Some(ContextModifier::Local),
+14980-                    value: self.parse_expr()?,
+14981-                }
+14982-                .into());
+14983-            }
+14984-        } else if self.dialect.supports_set_names() && self.parse_keyword(Keyword::NAMES) {
+14985-            if self.parse_keyword(Keyword::DEFAULT) {
+14986-                return Ok(Set::SetNamesDefault {}.into());
+14987-            }
+14988-            let charset_name = self.parse_identifier()?;
+14989-            let collation_name = if self.parse_one_of_keywords(&[Keyword::COLLATE]).is_some() {

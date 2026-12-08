@@ -1,0 +1,87 @@
+        }
+
+        let table_properties = self.parse_options(Keyword::TBLPROPERTIES)?;
+        if !table_properties.is_empty() {
+            table_options = CreateTableOptions::TableProperties(table_properties);
+        }
+        let partition_by = if dialect_of!(self is BigQueryDialect | PostgreSqlDialect | GenericDialect)
+            && self.parse_keywords(&[Keyword::PARTITION, Keyword::BY])
+        {
+            Some(Box::new(self.parse_expr()?))
+        } else {
+            None
+        };
+
+        let mut cluster_by = None;
+        if dialect_of!(self is BigQueryDialect | GenericDialect) {
+            if self.parse_keywords(&[Keyword::CLUSTER, Keyword::BY]) {
+                cluster_by = Some(WrappedCollection::NoWrapping(
+                    self.parse_comma_separated(|p| p.parse_expr())?,
+                ));
+            };
+
+            if let Token::Word(word) = self.peek_token().token {
+                if word.keyword == Keyword::OPTIONS {
+                    table_options =
+                        CreateTableOptions::Options(self.parse_options(Keyword::OPTIONS)?)
+                }
+            };
+        }
+
+        if !dialect_of!(self is HiveDialect) && table_options == CreateTableOptions::None {
+            let plain_options = self.parse_plain_options()?;
+            if !plain_options.is_empty() {
+                table_options = CreateTableOptions::Plain(plain_options)
+            }
+        };
+
+        Ok(CreateTableConfiguration {
+            partition_by,
+            cluster_by,
+            inherits,
+            table_options,
+        })
+    }
+
+    fn parse_plain_option(&mut self) -> Result<Option<SqlOption>, ParserError> {
+8705:    fn parse_optional_create_table_config(
+8706-        &mut self,
+8707-    ) -> Result<CreateTableConfiguration, ParserError> {
+8708-        let mut table_options = CreateTableOptions::None;
+8709-
+8710-        let inherits = if self.parse_keyword(Keyword::INHERITS) {
+8711-            Some(self.parse_parenthesized_qualified_column_list(IsOptional::Mandatory, false)?)
+8712-        } else {
+8713-            None
+8714-        };
+8715-
+8716-        // PostgreSQL supports `WITH ( options )`, before `AS`
+8717-        let with_options = self.parse_options(Keyword::WITH)?;
+8718-        if !with_options.is_empty() {
+8719-            table_options = CreateTableOptions::With(with_options)
+8720-        }
+8721-
+8722-        let table_properties = self.parse_options(Keyword::TBLPROPERTIES)?;
+8723-        if !table_properties.is_empty() {
+8724-            table_options = CreateTableOptions::TableProperties(table_properties);
+8725-        }
+8726-        let partition_by = if dialect_of!(self is BigQueryDialect | PostgreSqlDialect | GenericDialect)
+8727-            && self.parse_keywords(&[Keyword::PARTITION, Keyword::BY])
+8728-        {
+8729-            Some(Box::new(self.parse_expr()?))
+8730-        } else {
+8731-            None
+8732-        };
+8733-
+8734-        let mut cluster_by = None;
+8735-        if dialect_of!(self is BigQueryDialect | GenericDialect) {
+8736-            if self.parse_keywords(&[Keyword::CLUSTER, Keyword::BY]) {
+8737-                cluster_by = Some(WrappedCollection::NoWrapping(
+8738-                    self.parse_comma_separated(|p| p.parse_expr())?,
+8739-                ));
+8740-            };
+8741-
+8742-            if let Token::Word(word) = self.peek_token().token {
+8743-                if word.keyword == Keyword::OPTIONS {
+8744-                    table_options =
+8745-                        CreateTableOptions::Options(self.parse_options(Keyword::OPTIONS)?)

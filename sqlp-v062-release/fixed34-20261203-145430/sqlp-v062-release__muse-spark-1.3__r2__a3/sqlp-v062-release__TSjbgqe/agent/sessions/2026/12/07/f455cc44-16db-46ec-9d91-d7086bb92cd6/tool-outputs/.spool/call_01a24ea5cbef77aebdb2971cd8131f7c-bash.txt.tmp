@@ -1,0 +1,77 @@
+@@ -1606,7 +1665,10 @@ impl<'a> Parser<'a> {
+             Token::Arrow if self.dialect.supports_lambda_functions() => {
+                 self.expect_token(&Token::Arrow)?;
+                 Ok(Expr::Lambda(LambdaFunction {
+-                    params: OneOrManyWithParens::One(w.to_ident(w_span)),
++                    params: OneOrManyWithParens::One(LambdaFunctionParameter {
++                        name: w.to_ident(w_span),
++                        data_type: None,
++                    }),
+                     body: Box::new(self.parse_expr()?),
+                     syntax: LambdaSyntax::Arrow,
+                 }))
+@@ -1648,8 +1710,14 @@ impl<'a> Parser<'a> {
+                 // so given `NOT 'a' LIKE 'b'`, we'd accept `NOT` as a possible custom data type
+                 // name, resulting in `NOT 'a'` being recognized as a `TypedString` instead of
+                 // an unary negation `NOT ('a' LIKE 'b')`. To solve this, we don't accept the
+-                // `type 'string'` syntax for the custom data types at all.
+-                DataType::Custom(..) => parser_err!("dummy", loc),
++                // `type 'string'` syntax for the custom data types at all, with the
++                // exception of `xml` in dialects with XML support.
++                DataType::Custom(name, _)
++                    if !(self.dialect.supports_xml_expressions()
++                        && Self::is_bare_xml_type_name(&name)) =>
++                {
++                    parser_err!("dummy", loc)
++                }
+                 // MySQL supports using the `BINARY` keyword as a cast to binary type.
+                 DataType::Binary(..) if self.dialect.supports_binary_kw_as_cast() => {
+                     Ok(Expr::Cast {
+@@ -1919,6 +1987,16 @@ impl<'a> Parser<'a> {
+                         chain.push(AccessExpr::Dot(expr));
+                         self.advance_token(); // The consumed string
+                     }
++                    // Snowflake positional file columns, e.g. `t.$1`.
++                    // See <https://docs.snowflake.com/en/user-guide/querying-stage>
++                    Token::Placeholder(s)
++                        if dialect_of!(self is SnowflakeDialect | GenericDialect)
++                            && Self::is_dollar_column(&s) =>
++                    {
++                        let expr = Expr::Identifier(Ident::with_span(next_token.span, s));
++                        chain.push(AccessExpr::Dot(expr));
++                        self.advance_token(); // The consumed placeholder
++                    }
+                     // Fallback to parsing an arbitrary expression, but restrict to expression
+                     // types that are valid after the dot operator. This ensures that e.g.
+                     // `T.interval` is parsed as a compound identifier, not as an interval
+@@ -2187,12 +2265,27 @@ impl<'a> Parser<'a> {
+         Ok(Some(Expr::Subquery(self.parse_query()?)))
+     }
+ 
++    /// Parse a single lambda function parameter, with an optional data type
++    /// (e.g. `x` or `x INT`).
++    fn parse_lambda_function_parameter(
++        &mut self,
++    ) -> Result<LambdaFunctionParameter, ParserError> {
++        let name = self.parse_identifier()?;
++        // A data type follows the parameter name unless the parameter list
++        // continues or the body starts here.
++        let data_type = match &self.peek_token_ref().token {
++            Token::Arrow | Token::Comma | Token::RParen | Token::Colon => None,
++            _ => Some(self.parse_data_type()?),
++        };
++        Ok(LambdaFunctionParameter { name, data_type })
++    }
++
+     fn try_parse_lambda(&mut self) -> Result<Option<Expr>, ParserError> {
+         if !self.dialect.supports_lambda_functions() {
+             return Ok(None);
+         }
+         self.maybe_parse(|p| {
+-            let params = p.parse_comma_separated(|p| p.parse_identifier())?;
++            let params = p.parse_comma_separated(Parser::parse_lambda_function_parameter)?;
+             p.expect_token(&Token::RParen)?;
+             p.expect_token(&Token::Arrow)?;
+             let expr = p.parse_expr()?;
+@@ -2217,12 +2310,12 @@ impl<'a> Parser<'a> {
+         // Parse the parameters: either a single identifier or comma-separated identifiers

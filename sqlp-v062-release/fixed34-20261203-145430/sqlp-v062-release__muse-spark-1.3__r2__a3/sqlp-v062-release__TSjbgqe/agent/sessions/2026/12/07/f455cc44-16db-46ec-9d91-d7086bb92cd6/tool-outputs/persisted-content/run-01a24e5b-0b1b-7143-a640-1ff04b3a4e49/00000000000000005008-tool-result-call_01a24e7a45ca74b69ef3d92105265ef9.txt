@@ -1,0 +1,307 @@
+edited
+changed lines: lines 8003-8005
+--- original
++++ updated
+@@
+-    /// Parse a[Statement::DropOperator] statement.
+-    ///
+-    pub fn parse_drop_operator(&mut self) -> Result<Statement, ParserError> {
++    /// Parse a PostgreSQL-specific `CREATE COLLATION` statement.
++    ///
++    /// ```sql
++    /// CREATE COLLATION [ IF NOT EXISTS ] name (key = value, ...) | FROM existing_collation
++    /// ```
++    ///
++    /// See <https://www.postgresql.org/docs/current/sql-createcollation.html>
++    pub fn parse_create_collation(&mut self) -> Result<CreateCollation, ParserError> {
++        let if_not_exists = self.parse_keywords(&[Keyword::IF, Keyword::NOT, Keyword::EXISTS]);
++        let name = self.parse_object_name(false)?;
++        let definition = if self.parse_keyword(Keyword::FROM) {
++            CreateCollationDefinition::From(self.parse_object_name(false)?)
++        } else {
++            self.expect_token(&Token::LParen)?;
++            let options = self.parse_comma_separated(Parser::parse_sql_option)?;
++            self.expect_token(&Token::RParen)?;
++            CreateCollationDefinition::Options(options)
++        };
++        Ok(CreateCollation {
++            if_not_exists,
++            name,
++            definition,
++        })
++    }
++
++    /// Parse a PostgreSQL-specific `ALTER COLLATION` statement.
++    ///
++    /// See <https://www.postgresql.org/docs/current/sql-altercollation.html>
++    pub fn parse_alter_collation(&mut self) -> Result<AlterCollation, ParserError> {
++        let name = self.parse_object_name(false)?;
++        let operation = if self.parse_keyword(Keyword::RENAME) {
++            self.expect_keyword_is(Keyword::TO)?;
++            AlterCollationOperation::RenameTo {
++                new_name: self.parse_identifier()?,
++            }
++        } else if self.parse_keyword(Keyword::OWNER) {
++            self.expect_keyword_is(Keyword::TO)?;
++            AlterCollationOperation::OwnerTo(self.parse_owner()?)
++        } else if self.parse_keywords(&[Keyword::SET, Keyword::SCHEMA]) {
++            AlterCollationOperation::SetSchema {
++                schema_name: self.parse_object_name(false)?,
++            }
++        } else if self.parse_keywords(&[Keyword::REFRESH, Keyword::VERSION]) {
++            AlterCollationOperation::RefreshVersion
++        } else {
++            return self.expected(
++                "RENAME TO, OWNER TO, SET SCHEMA or REFRESH VERSION after ALTER COLLATION",
++                self.peek_token(),
++            );
++        };
++        Ok(AlterCollation { name, operation })
++    }
++
++    /// Parse a PostgreSQL-specific `ALTER FUNCTION` / `ALTER AGGREGATE` statement.
++    ///
++    /// See <https://www.postgresql.org/docs/current/sql-alterfunction.html>
++    /// See <https://www.postgresql.org/docs/current/sql-alteraggregate.html>
++    pub fn parse_alter_function(
++        &mut self,
++        kind: AlterFunctionKind,
++    ) -> Result<AlterFunction, ParserError> {
++        let name = self.parse_object_name(false)?;
++        let (args, aggregate_order_by, aggregate_star) =
++            if self.consume_token(&Token::LParen) {
++                if self.consume_token(&Token::Mul) {
++                    self.expect_token(&Token::RParen)?;
++                    (None, None, true)
++                } else {
++                    let mut args = vec![];
++                    let mut order_by = None;
++                    loop {
++                        if self.peek_keywords(&[Keyword::ORDER, Keyword::BY]) {
++                            self.expect_keywords(&[Keyword::ORDER, Keyword::BY])?;
++                            let order_by_args = self
++                                .parse_comma_separated(Parser::parse_function_arg)?;
++                            self.expect_token(&Token::RParen)?;
++                            order_by = Some(order_by_args);
++                            break;
++                        }
++                        args.push(self.parse_function_arg()?);
++                        if self.consume_token(&Token::Comma) {
++                            continue;
++                        } else if self.consume_token(&Token::RParen) {
++                            break;
++                        } else if self.peek_keywords(&[Keyword::ORDER, Keyword::BY]) {
++                            continue;
++                        } else {
++                            return self.expected(
++                                "`,`, `ORDER BY` or `)` after function argument",
++                                self.peek_token(),
++                            );
++                        }
++                    }
++                    (Some(args), order_by, false)
++                }
++            } else {
++                (None, None, false)
++            };
++        // `ALTER AGGREGATE` signatures accept neither argument modes
++        // (e.g. `OUT`) nor default values.
++        if kind == AlterFunctionKind::Aggregate {
++            if let Some(args) = &args {
++                for arg in args {
++                    if arg.mode.is_some() || arg.default_expr.is_some() {
++                        return self.expected(
++                            "an argument type without a mode or default value",
++                            self.peek_token(),
++                        );
++                    }
++                }
++            }
++            if let Some(order_by) = &aggregate_order_by {
++                for arg in order_by {
++                    if arg.mode.is_some() || arg.default_expr.is_some() {
++                        return self.expected(
++                            "an argument type without a mode or default value",
++                            self.peek_token(),
++                        );
++                    }
++                }
++            }
++        }
++        let function = FunctionDesc { name, args };
++        let operation = if self.parse_keywords(&[Keyword::RENAME, Keyword::TO]) {
++            AlterFunctionOperation::RenameTo {
++                new_name: self.parse_identifier()?,
++            }
++        } else if self.parse_keywords(&[Keyword::OWNER, Keyword::TO]) {
++            AlterFunctionOperation::OwnerTo(self.parse_owner()?)
++        } else if self.parse_keywords(&[Keyword::SET, Keyword::SCHEMA]) {
++            AlterFunctionOperation::SetSchema {
++                schema_name: self.parse_object_name(false)?,
++            }
++        } else if self.parse_keywords(&[Keyword::DEPENDS, Keyword::ON, Keyword::EXTENSION]) {
++            if kind != AlterFunctionKind::Function {
++                return self.expected(
++                    "RENAME TO, OWNER TO or SET SCHEMA after ALTER AGGREGATE signature",
++                    self.peek_token(),
++                );
++            }
++            AlterFunctionOperation::DependsOnExtension {
++                no: false,
++                extension_name: self.parse_object_name(false)?,
++            }
++        } else if self.parse_keywords(&[
++            Keyword::NO,
++            Keyword::DEPENDS,
++            Keyword::ON,
++            Keyword::EXTENSION,
++        ]) {
++            if kind != AlterFunctionKind::Function {
++                return self.expected(
++                    "RENAME TO, OWNER TO or SET SCHEMA after ALTER AGGREGATE signature",
++                    self.peek_token(),
++                );
++            }
++            AlterFunctionOperation::DependsOnExtension {
++                no: true,
++                extension_name: self.parse_object_name(false)?,
++            }
++        } else {
++            if kind != AlterFunctionKind::Function {
++                return self.expected(
++                    "RENAME TO, OWNER TO or SET SCHEMA after ALTER AGGREGATE signature",
++                    self.peek_token(),
++                );
++            }
++            let mut actions = vec![];
++            loop {
++                if let Some(action) = self.parse_alter_function_action()? {
++                    actions.push(action);
++                } else {
++                    break;
++                }
++            }
++            if actions.is_empty() {
++                return self.expected(
++                    "an action after ALTER FUNCTION signature",
++                    self.peek_token(),
++                );
++            }
++            let restrict = self.parse_keyword(Keyword::RESTRICT);
++            AlterFunctionOperation::Actions { actions, restrict }
++        };
++        Ok(AlterFunction {
++            kind,
++            function,
++            aggregate_order_by,
++            aggregate_star,
++            operation,
++        })
++    }
++
++    /// Parse a single action of `ALTER FUNCTION ... action [ ... ] [ RESTRICT ]`.
++    /// Returns `None` when the next tokens do not start an action.
++    fn parse_alter_function_action(
++        &mut self,
++    ) -> Result<Option<AlterFunctionAction>, ParserError> {
++        if self.parse_keyword(Keyword::IMMUTABLE) {
++            Ok(Some(AlterFunctionAction::Behavior(
++                FunctionBehavior::Immutable,
++            )))
++        } else if self.parse_keyword(Keyword::STABLE) {
++            Ok(Some(AlterFunctionAction::Behavior(
++                FunctionBehavior::Stable,
++            )))
++        } else if self.parse_keyword(Keyword::VOLATILE) {
++            Ok(Some(AlterFunctionAction::Behavior(
++                FunctionBehavior::Volatile,
++            )))
++        } else if self.parse_keywords(&[
++            Keyword::CALLED,
++            Keyword::ON,
++            Keyword::NULL,
++            Keyword::INPUT,
++        ]) {
++            Ok(Some(AlterFunctionAction::CalledOnNull(
++                FunctionCalledOnNull::CalledOnNullInput,
++            )))
++        } else if self.parse_keywords(&[
++            Keyword::RETURNS,
++            Keyword::NULL,
++            Keyword::ON,
++            Keyword::NULL,
++            Keyword::INPUT,
++        ]) {
++            Ok(Some(AlterFunctionAction::CalledOnNull(
++                FunctionCalledOnNull::ReturnsNullOnNullInput,
++            )))
++        } else if self.parse_keyword(Keyword::STRICT) {
++            Ok(Some(AlterFunctionAction::CalledOnNull(
++                FunctionCalledOnNull::Strict,
++            )))
++        } else if self.parse_keywords(&[Keyword::NOT, Keyword::LEAKPROOF]) {
++            Ok(Some(AlterFunctionAction::Leakproof(false)))
++        } else if self.parse_keyword(Keyword::LEAKPROOF) {
++            Ok(Some(AlterFunctionAction::Leakproof(true)))
++        } else if self.parse_keywords(&[Keyword::SECURITY, Keyword::DEFINER]) {
++            Ok(Some(AlterFunctionAction::Security {
++                external: false,
++                security: FunctionSecurity::Definer,
++            }))
++        } else if self.parse_keywords(&[Keyword::SECURITY, Keyword::INVOKER]) {
++            Ok(Some(AlterFunctionAction::Security {
++                external: false,
++                security: FunctionSecurity::Invoker,
++            }))
++        } else if self.parse_keywords(&[
++            Keyword::EXTERNAL,
++            Keyword::SECURITY,
++            Keyword::DEFINER,
++        ]) {
++            Ok(Some(AlterFunctionAction::Security {
++                external: true,
++                security: FunctionSecurity::Definer,
++            }))
++        } else if self.parse_keywords(&[
++            Keyword::EXTERNAL,
++            Keyword::SECURITY,
++            Keyword::INVOKER,
++        ]) {
++            Ok(Some(AlterFunctionAction::Security {
++                external: true,
++                security: FunctionSecurity::Invoker,
++            }))
++        } else if self.parse_keywords(&[Keyword::PARALLEL, Keyword::SAFE]) {
++            Ok(Some(AlterFunctionAction::Parallel(
++                FunctionParallel::Safe,
++            )))
++        } else if self.parse_keywords(&[Keyword::PARALLEL, Keyword::RESTRICTED]) {
++            Ok(Some(AlterFunctionAction::Parallel(
++                FunctionParallel::Restricted,
++            )))
++        } else if self.parse_keywords(&[Keyword::PARALLEL, Keyword::UNSAFE]) {
++            Ok(Some(AlterFunctionAction::Parallel(
++                FunctionParallel::Unsafe,
++            )))
++        } else if self.parse_keyword(Keyword::COST) {
++            Ok(Some(AlterFunctionAction::Cost(self.parse_expr()?)))
++        } else if self.parse_keyword(Keyword::ROWS) {
++            Ok(Some(AlterFunctionAction::Rows(self.parse_expr()?)))
++        } else if self.parse_keyword(Keyword::SUPPORT) {
++            Ok(Some(AlterFunctionAction::Support(
++                self.parse_object_name(false)?,
++            )))
++        } else if self.parse_keyword(Keyword::SET) {
++            Ok(Some(AlterFunctionAction::Set(
++                self.parse_function_definition_set_param()?,
++            )))
++        } else if self.parse_keyword(Keyword::RESET) {
++            Ok(Some(AlterFunctionAction::Reset(self.parse_reset_config()?)))
++        } else {
++            Ok(None)
++        }
++    }
++
++    /// Parse a[Statement::DropOperator] statement.
++    ///
++    pub fn parse_drop_operator(&mut self) -> Result<Statement, ParserError> {

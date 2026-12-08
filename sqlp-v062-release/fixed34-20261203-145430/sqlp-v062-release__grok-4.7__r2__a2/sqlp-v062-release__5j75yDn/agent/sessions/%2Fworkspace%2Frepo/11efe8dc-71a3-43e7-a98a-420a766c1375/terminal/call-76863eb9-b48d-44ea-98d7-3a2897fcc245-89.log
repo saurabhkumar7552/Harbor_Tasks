@@ -1,0 +1,200 @@
+diff --git a/src/parser/mod.rs b/src/parser/mod.rs
+index 0b152f2..5eaf547 100755
+--- a/src/parser/mod.rs
++++ b/src/parser/mod.rs
+@@ -1606,7 +1606,10 @@ impl<'a> Parser<'a> {
+             Token::Arrow if self.dialect.supports_lambda_functions() => {
+                 self.expect_token(&Token::Arrow)?;
+                 Ok(Expr::Lambda(LambdaFunction {
+-                    params: OneOrManyWithParens::One(w.to_ident(w_span)),
++                    params: OneOrManyWithParens::One(LambdaFunctionParameter {
++                        name: w.to_ident(w_span),
++                        data_type: None,
++                    }),
+                     body: Box::new(self.parse_expr()?),
+                     syntax: LambdaSyntax::Arrow,
+                 }))
+@@ -2192,7 +2195,14 @@ impl<'a> Parser<'a> {
+             return Ok(None);
+         }
+         self.maybe_parse(|p| {
+-            let params = p.parse_comma_separated(|p| p.parse_identifier())?;
++            let params = p
++                .parse_comma_separated(|p| p.parse_identifier())?
++                .into_iter()
++                .map(|name| LambdaFunctionParameter {
++                    name,
++                    data_type: None,
++                })
++                .collect();
+             p.expect_token(&Token::RParen)?;
+             p.expect_token(&Token::Arrow)?;
+             let expr = p.parse_expr()?;
+@@ -2215,14 +2225,26 @@ impl<'a> Parser<'a> {
+     /// See <https://duckdb.org/docs/stable/sql/functions/lambda>
+     fn parse_lambda_expr(&mut self) -> Result<Expr, ParserError> {
+         // Parse the parameters: either a single identifier or comma-separated identifiers
++        let to_param = |name| LambdaFunctionParameter {
++            name,
++            data_type: None,
++        };
+         let params = if self.consume_token(&Token::LParen) {
+             // Parenthesized parameters: (x, y)
+-            let params = self.parse_comma_separated(|p| p.parse_identifier())?;
++            let params = self
++                .parse_comma_separated(|p| p.parse_identifier())?
++                .into_iter()
++                .map(to_param)
++                .collect();
+             self.expect_token(&Token::RParen)?;
+             OneOrManyWithParens::Many(params)
+         } else {
+             // Unparenthesized parameters: x or x, y
+-            let params = self.parse_comma_separated(|p| p.parse_identifier())?;
++            let params: Vec<_> = self
++                .parse_comma_separated(|p| p.parse_identifier())?
++                .into_iter()
++                .map(to_param)
++                .collect();
+             if params.len() == 1 {
+                 OneOrManyWithParens::One(params.into_iter().next().unwrap())
+             } else {
+@@ -2587,7 +2609,7 @@ impl<'a> Parser<'a> {
+     /// Parse an optional `FORMAT` clause for `CAST` expressions.
+     pub fn parse_optional_cast_format(&mut self) -> Result<Option<CastFormat>, ParserError> {
+         if self.parse_keyword(Keyword::FORMAT) {
+-            let value = self.parse_value()?.value;
++            let value = self.parse_value()?;
+             match self.parse_optional_time_zone()? {
+                 Some(tz) => Ok(Some(CastFormat::ValueAtTimeZone(value, tz))),
+                 None => Ok(Some(CastFormat::Value(value))),
+@@ -2598,9 +2620,9 @@ impl<'a> Parser<'a> {
+     }
+ 
+     /// Parse an optional `AT TIME ZONE` clause.
+-    pub fn parse_optional_time_zone(&mut self) -> Result<Option<Value>, ParserError> {
++    pub fn parse_optional_time_zone(&mut self) -> Result<Option<ValueWithSpan>, ParserError> {
+         if self.parse_keywords(&[Keyword::AT, Keyword::TIME, Keyword::ZONE]) {
+-            self.parse_value().map(|v| Some(v.value))
++            self.parse_value().map(Some)
+         } else {
+             Ok(None)
+         }
+@@ -2732,13 +2754,13 @@ impl<'a> Parser<'a> {
+             CeilFloorKind::DateTimeField(self.parse_date_time_field()?)
+         } else if self.consume_token(&Token::Comma) {
+             // Parse `CEIL/FLOOR(expr, scale)`
+-            match self.parse_value()?.value {
+-                Value::Number(n, s) => CeilFloorKind::Scale(Value::Number(n, s)),
+-                _ => {
+-                    return Err(ParserError::ParserError(
+-                        "Scale field can only be of number type".to_string(),
+-                    ))
+-                }
++            let scale = self.parse_value()?;
++            if matches!(scale.value, Value::Number(_, _)) {
++                CeilFloorKind::Scale(scale)
++            } else {
++                return Err(ParserError::ParserError(
++                    "Scale field can only be of number type".to_string(),
++                ));
+             }
+         } else {
+             CeilFloorKind::DateTimeField(DateTimeField::NoDateTime)
+@@ -3091,7 +3113,7 @@ impl<'a> Parser<'a> {
+         self.expect_token(&Token::LParen)?;
+ 
+         // MySQL is too permissive about the value, IMO we can't validate it perfectly on syntax level.
+-        let match_value = self.parse_value()?.value;
++        let match_value = self.parse_value()?;
+ 
+         let in_natural_language_mode_keywords = &[
+             Keyword::IN,
+@@ -3983,9 +4005,9 @@ impl<'a> Parser<'a> {
+     }
+ 
+     /// Parse the `ESCAPE CHAR` portion of `LIKE`, `ILIKE`, and `SIMILAR TO`
+-    pub fn parse_escape_char(&mut self) -> Result<Option<Value>, ParserError> {
++    pub fn parse_escape_char(&mut self) -> Result<Option<ValueWithSpan>, ParserError> {
+         if self.parse_keyword(Keyword::ESCAPE) {
+-            Ok(Some(self.parse_value()?.into()))
++            Ok(Some(self.parse_value()?))
+         } else {
+             Ok(None)
+         }
+@@ -5481,7 +5503,7 @@ impl<'a> Parser<'a> {
+         self.expect_token(&Token::RParen)?;
+ 
+         let return_type = if self.parse_keyword(Keyword::RETURNS) {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         } else {
+             None
+         };
+@@ -5660,7 +5682,7 @@ impl<'a> Parser<'a> {
+         let (name, args) = self.parse_create_function_name_and_params()?;
+ 
+         let return_type = if self.parse_keyword(Keyword::RETURNS) {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         } else {
+             None
+         };
+@@ -5763,10 +5785,10 @@ impl<'a> Parser<'a> {
+             })
+         })?;
+ 
+-        let return_type = if return_table.is_some() {
+-            return_table
++        let return_type = if let Some(return_table) = return_table {
++            Some(FunctionReturnType::DataType(return_table))
+         } else {
+-            Some(self.parse_data_type()?)
++            Some(FunctionReturnType::DataType(self.parse_data_type()?))
+         };
+ 
+         let _ = self.parse_keyword(Keyword::AS);
+@@ -6341,6 +6363,7 @@ impl<'a> Parser<'a> {
+             with_no_schema_binding,
+             if_not_exists,
+             temporary,
++            copy_grants: false,
+             to,
+             params: create_view_params,
+             name_before_not_exists,
+@@ -7683,11 +7706,11 @@ impl<'a> Parser<'a> {
+             FetchDirection::Last
+         } else if self.parse_keyword(Keyword::ABSOLUTE) {
+             FetchDirection::Absolute {
+-                limit: self.parse_number_value()?.value,
++                limit: self.parse_number_value()?,
+             }
+         } else if self.parse_keyword(Keyword::RELATIVE) {
+             FetchDirection::Relative {
+-                limit: self.parse_number_value()?.value,
++                limit: self.parse_number_value()?,
+             }
+         } else if self.parse_keyword(Keyword::FORWARD) {
+             if self.parse_keyword(Keyword::ALL) {
+@@ -7695,7 +7718,7 @@ impl<'a> Parser<'a> {
+             } else {
+                 FetchDirection::Forward {
+                     // TODO: Support optional
+-                    limit: Some(self.parse_number_value()?.value),
++                    limit: Some(self.parse_number_value()?),
+                 }
+             }
+         } else if self.parse_keyword(Keyword::BACKWARD) {
+@@ -7704,14 +7727,14 @@ impl<'a> Parser<'a> {
+             } else {
+                 FetchDirection::Backward {
+                     // TODO: Support optional
+-                    limit: Some(self.parse_number_value()?.value),
++                    limit: Some(self.parse_number_value()?),
+                 }
+             }
+         } else if self.parse_keyword(Keyword::ALL) {
+             FetchDirection::All
+         } else {
+             FetchDirection::Count {
+-                limit: self.parse_number_value()?.value,
