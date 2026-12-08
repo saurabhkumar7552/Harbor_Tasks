@@ -1,0 +1,371 @@
+package main
+
+import (
+	"github.com/soulteary/nginx-formatter/internal/checker"
+	"github.com/soulteary/nginx-formatter/internal/cmd"
+)
+
+func main() {
+	checker.FailToRun(cmd.Execute())
+}
+===
+module github.com/soulteary/nginx-formatter
+
+go 1.26.0
+
+require (
+	github.com/gofiber/fiber/v3 v3.5.0
+	github.com/spf13/cobra v1.10.2
+)
+
+require (
+	github.com/andybalholm/brotli v1.2.2 // indirect
+	github.com/gofiber/schema v1.8.4 // indirect
+	github.com/gofiber/utils/v2 v2.4.1 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/klauspost/compress v1.19.2 // indirect
+	github.com/mattn/go-colorable v0.1.15 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/philhofer/fwd v1.2.0 // indirect
+	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/tinylib/msgp v1.6.4 // indirect
+	github.com/valyala/bytebufferpool v1.0.0 // indirect
+	github.com/valyala/fasthttp v1.73.0 // indirect
+	golang.org/x/crypto v0.55.0 // indirect
+	golang.org/x/net v0.58.0 // indirect
+	golang.org/x/sys v0.47.0 // indirect
+	golang.org/x/text v0.41.0 // indirect
+)
+===
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/soulteary/nginx-formatter/internal/checker"
+	"github.com/soulteary/nginx-formatter/internal/define"
+	"github.com/soulteary/nginx-formatter/internal/formatter"
+	"github.com/soulteary/nginx-formatter/internal/server"
+	"github.com/soulteary/nginx-formatter/internal/updater"
+	"github.com/soulteary/nginx-formatter/internal/version"
+	"github.com/spf13/cobra"
+)
+
+// resolveOutputDefault decides the effective output value when the output
+// flag is empty:
+//   - output != ""                    -> returned as-is
+//   - output == "" and src is a file  -> returns "" so UpdateConfFile overwrites in place
+//   - output == "" and src is a dir   -> falls back to the current working directory
+func resolveOutputDefault(src string, output string) (string, error) {
+	if output != "" {
+		return output, nil
+	}
+
+	if info, err := os.Stat(src); err == nil && !info.IsDir() {
+		return "", nil
+	}
+
+	return os.Getwd()
+}
+
+// resolveIndentChar normalizes and validates the indent char, falling back to
+// the default when unsupported. It prints an informational message describing
+// the effective choice.
+func resolveIndentChar(indentChar string) string {
+	if indentChar == "" {
+		fmt.Printf("No output indent char specified, use the default value: `%s`\n", define.DISPLAY_INDENT_CHARS[define.DEFAULT_INDENT_CHAR])
+		return define.DEFAULT_INDENT_CHAR
+	}
+
+	switch indentChar {
+	case "space":
+		indentChar = " "
+	case "tab":
+		indentChar = "\t"
+	}
+
+	if indentChar != "\t" && indentChar != " " && indentChar != "\\s" {
+		fmt.Printf("Specify the indent char not support, use the default value: `%s`\n", define.DISPLAY_INDENT_CHARS[define.DEFAULT_INDENT_CHAR])
+		indentChar = define.DEFAULT_INDENT_CHAR
+	}
+
+	if display, ok := define.DISPLAY_INDENT_CHARS[indentChar]; ok {
+		fmt.Printf("Specify the indent char as: `%s`\n", display)
+	} else {
+		fmt.Printf("Specify the indent char as: `%s`\n", indentChar)
+	}
+	return indentChar
+}
+
+// resolveIndent normalizes the indent size, falling back to the default when
+// a non-positive value is provided.
+func resolveIndent(indent int) int {
+	if indent <= 0 {
+		fmt.Println("No output indent size specified, use the default value:", define.DEFAULT_INDENT_SIZE)
+		return define.DEFAULT_INDENT_SIZE
+	}
+	fmt.Println("Specify the indent size as:", indent)
+	return indent
+}
+
+// resolvePort validates the WebUI port, falling back to the default when it is
+// out of the accepted range.
+func resolvePort(port int) int {
+	if port <= 1024 || port >= 65535 {
+		fmt.Println("Please set the port above 1024 and the port within 65535")
+		fmt.Printf("use the default value: `%d`\n", define.DEFAULT_PORT)
+		return define.DEFAULT_PORT
+	}
+	return port
+}
+
+// runFormat resolves inputs and formats the target file or directory, reusing
+// the existing updater logic.
+func runFormat(input string, output string, indent int, indentChar string) error {
+	var src string
+	if input == "" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		fmt.Println("No input directory specified, use the current working directory:", dir)
+		src = dir
+	} else {
+		fmt.Println("Specify the working directory as:", input)
+		src = input
+	}
+
+	dest, err := resolveOutputDefault(src, output)
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		if dest == "" {
+			fmt.Println("No output specified, will overwrite the input file in place")
+		} else {
+			fmt.Println("No output directory specified, use the current working directory:", dest)
+		}
+	} else {
+		fmt.Println("Specify the output directory as:", output)
+	}
+
+	indent = resolveIndent(indent)
+	indentChar = resolveIndentChar(indentChar)
+	fmt.Println()
+
+	checker.InDockerAndWorkDirIsRoot(src)
+
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+
+	if info.IsDir() {
+		return updater.UpdateConfInDir(src, dest, indent, indentChar, formatter.Formatter)
+	}
+	return updater.UpdateConfFile(src, dest, indent, indentChar, formatter.Formatter)
+}
+
+// runServe launches the WebUI, reusing the existing server logic.
+func runServe(port int, indent int, indentChar string) error {
+	indent = resolveIndent(indent)
+	indentChar = resolveIndentChar(indentChar)
+	port = resolvePort(port)
+	fmt.Printf("Enable WebUI, please visit http://localhost:%d\n", port)
+	fmt.Println()
+
+	return server.Launch(port, indent, indentChar, formatter.Formatter)
+}
+
+// newRootCmd builds the root command, mounts the semantic subcommands, and
+// keeps the legacy single-dash long flags as hidden compatibility flags.
+func newRootCmd() *cobra.Command {
+	var (
+		legacyInput  string
+		legacyOutput string
+		legacyIndent int
+		legacyChar   string
+		legacyWeb    bool
+		legacyPort   int
+	)
+
+	rootCmd := &cobra.Command{
+		Use:   "nginx-formatter",
+		Short: "A small, fast Nginx configuration formatter with CLI and WebUI",
+		Long: "Nginx Formatter is a small, fast Nginx configuration formatter.\n" +
+			"It supports formatting a directory or a single file (CLI) and a browser-based WebUI.",
+		Version:       version.Version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		Example: `  # Format all .conf files in the current directory
+  nginx-formatter format
+
+  # Start the WebUI
+  nginx-formatter serve
+
+  # Print version
+  nginx-formatter version`,
+		// Print the startup banner for every command except `version`,
+		// whose output already carries the version number.
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			if cmd.Name() != "version" {
+				fmt.Printf("Nginx Formatter %s\n\n", version.Version)
+			}
+		},
+		// The root command keeps backward compatibility with the legacy
+		// flags: when -web is set it routes to serve logic, otherwise it
+		// runs format logic (including the legacy -input/-output/... flags).
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if legacyWeb {
+				return runServe(legacyPort, legacyIndent, legacyChar)
+			}
+			return runFormat(legacyInput, legacyOutput, legacyIndent, legacyChar)
+		},
+	}
+
+	flags := rootCmd.Flags()
+	flags.StringVar(&legacyInput, define.APP_ARGV_INPUT, define.DEFAULT_WORKDIR, "Input directory or file (legacy)")
+	flags.StringVar(&legacyOutput, define.APP_ARGV_OUTPUT, define.DEFAULT_WORKDIR, "Output directory or file (legacy)")
+	flags.IntVar(&legacyIndent, define.APP_ARGV_INDENT, define.DEFAULT_INDENT_SIZE, "Indent size (legacy)")
+	flags.StringVar(&legacyChar, define.APP_ARGV_CHAR, define.DEFAULT_INDENT_CHAR, "Indent char (legacy)")
+	flags.BoolVar(&legacyWeb, define.APP_ARGV_WEB, define.DEFAULT_WEB, "Enable WebUI (legacy)")
+	flags.IntVar(&legacyPort, define.APP_ARGV_PORT, define.DEFAULT_PORT, "WebUI port (legacy)")
+
+	for _, name := range []string{
+		define.APP_ARGV_INPUT, define.APP_ARGV_OUTPUT, define.APP_ARGV_INDENT,
+		define.APP_ARGV_CHAR, define.APP_ARGV_WEB, define.APP_ARGV_PORT,
+	} {
+		_ = flags.MarkHidden(name)
+	}
+
+	rootCmd.AddCommand(newFormatCmd(), newServeCmd(), newVersionCmd())
+	return rootCmd
+}
+
+// legacyFlags are the single-dash long flags kept for backward compatibility.
+var legacyFlags = map[string]struct{}{
+	define.APP_ARGV_INPUT:  {},
+	define.APP_ARGV_OUTPUT: {},
+	define.APP_ARGV_INDENT: {},
+	define.APP_ARGV_CHAR:   {},
+	define.APP_ARGV_WEB:    {},
+	define.APP_ARGV_PORT:   {},
+}
+
+// normalizeLegacyArgs rewrites legacy single-dash long flags (e.g. `-input`,
+// `-input=/app`) into their pflag-compatible double-dash form (`--input`).
+// pflag only recognizes long flags with a double dash, so this shim preserves
+// backward compatibility with old scripts and Docker usage.
+func normalizeLegacyArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if len(arg) > 1 && arg[0] == '-' && arg[1] != '-' {
+			body := arg[1:]
+			name := body
+			if idx := strings.IndexByte(body, '='); idx >= 0 {
+				name = body[:idx]
+			}
+			if _, ok := legacyFlags[name]; ok {
+				out = append(out, "-"+arg)
+				continue
+			}
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+// Execute builds and runs the root command, applying the legacy-flag shim.
+func Execute() error {
+	root := newRootCmd()
+	root.SetArgs(normalizeLegacyArgs(os.Args[1:]))
+	return root.Execute()
+}
+===
+package cmd
+
+import (
+	"github.com/soulteary/nginx-formatter/internal/define"
+	"github.com/spf13/cobra"
+)
+
+// newFormatCmd builds the `format` subcommand, the canonical way to format
+// Nginx configuration files or directories.
+func newFormatCmd() *cobra.Command {
+	var (
+		input      string
+		output     string
+		indent     int
+		indentChar string
+	)
+
+	cmd := &cobra.Command{
+		Use:   "format",
+		Short: "Format Nginx configuration files in a directory or a single file",
+		Long: "Format Nginx configuration files.\n\n" +
+			"When --input points to a directory, every .conf file inside is formatted.\n" +
+			"When --input points to a file, only that file is formatted (any extension).\n\n" +
+			"The --output value has three meanings in single-file mode:\n" +
+			"  empty            overwrite the input file in place\n" +
+			"  existing dir     write to <output-dir>/<original-file-name>\n" +
+			"  other            treat as a target file path (parent dir created if needed)",
+		Example: `  # Format all .conf files in the current directory
+  nginx-formatter format
+
+  # Format a specific directory and write to a new directory
+  nginx-formatter format -i ./conf.d -o ./dist
+
+  # Single file: overwrite in place / write to a dir / write to a file
+  nginx-formatter format -i ./nginx.conf
+  nginx-formatter format -i ./nginx.conf -o ./dist
+  nginx-formatter format -i ./nginx.conf -o ./dist/nginx.formatted.conf
+
+  # Use 4-space indentation
+  nginx-formatter format -i ./conf.d -n 4 -c space`,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runFormat(input, output, indent, indentChar)
+		},
+	}
+
+	flags := cmd.Flags()
+	flags.StringVarP(&input, "input", "i", define.DEFAULT_WORKDIR, "Input directory or file (default: current directory)")
+	flags.StringVarP(&output, "output", "o", define.DEFAULT_WORKDIR, "Output directory or file path")
+	flags.IntVarP(&indent, "indent", "n", define.DEFAULT_INDENT_SIZE, "Indent size")
+	flags.StringVarP(&indentChar, "char", "c", define.DEFAULT_INDENT_CHAR, "Indent char (space/tab/`\\s`/`\\t`)")
+
+	return cmd
+}
+===
+package define
+
+// default config
+const (
+	// common config
+	DEFAULT_INDENT_SIZE = 2
+	DEFAULT_INDENT_CHAR = " "
+	DEFAULT_WORKDIR     = ""
+	// web config
+	DEFAULT_PORT = 8080
+	DEFAULT_WEB  = false
+)
+
+var DISPLAY_INDENT_CHARS = map[string]string{
+	" ":   "[SPACE]",
+	"\\s": "[SPACE]",
+	"\t":  "[TAB]",
+}
+
+const (
+	APP_ARGV_INPUT  = "input"
+	APP_ARGV_OUTPUT = "output"
+	APP_ARGV_INDENT = "indent"
+	APP_ARGV_CHAR   = "char"
+	// web flags
+	APP_ARGV_PORT = "port"
+	APP_ARGV_WEB  = "web"
+)
