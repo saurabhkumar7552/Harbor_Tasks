@@ -1,0 +1,308 @@
+    if State.equal st1 st2 then
+      red_tr ((Cset.union s1 s2, st1) :: rem)
+    else
+      tr1 :: red_tr (tr2 :: rem)
+
+let simpl_tr l =
+  List.sort
+    (fun (s1, _) (s2, _) -> compare s1 s2)
+    (red_tr (List.sort (fun (_, st1) (_, st2) -> State.compare st1 st2) l))
+
+(****)
+
+let prepend_deriv = List.fold_right (fun (s, x) l -> Cset.prepend s x l)
+
+let rec restrict s = function
+  | [] -> []
+  | (s', x') :: rem ->
+    let s'' = Cset.inter s s' in
+    if Cset.is_empty s''
+    then restrict s rem
+    else (s'', x') :: restrict s rem
+
+let rec remove_marks b e rem =
+  if b > e then rem else remove_marks b (e - 1) ((e, -2) :: rem)
+
+let rec prepend_marks_expr m = function
+  | E.TSeq (l, e', s) -> E.TSeq (prepend_marks_expr_lst m l, e', s)
+  | E.TExp (m', e')   -> E.TExp (Marks.merge m m', e')
+  | E.TMatch m'       -> E.TMatch (Marks.merge m m')
+
+and prepend_marks_expr_lst m l =
+  List.map (prepend_marks_expr m) l
+
+let prepend_marks m =
+  List.map (fun (s, x) -> (s, prepend_marks_expr_lst m x))
+
+let rec deriv_1 all_chars categories marks cat x rem =
+  match x.def with
+  | Cst s ->
+    Cset.prepend s [E.texp marks eps_expr] rem
+  | Alt l ->
+    deriv_2 all_chars categories marks cat l rem
+  | Seq (kind, y, z) ->
+    let y' = deriv_1 all_chars categories marks cat y [(all_chars, [])] in
+    deriv_seq all_chars categories cat kind y' z rem
+  | Rep (rep_kind, kind, y) ->
+    let y' = deriv_1 all_chars categories marks cat y [(all_chars, [])] in
+    List.fold_right
+      (fun (s, z) rem ->
+         let (z', marks') =
+           match
+             first
+               (function E.TMatch marks -> Some marks | _ -> None)
+               z
+           with
+             None        -> (z, marks)
+           | Some marks' -> (remove_matches z, marks')
+         in
+         Cset.prepend s
+           (match rep_kind with
+              `Greedy     -> E.tseq kind z' x [E.TMatch marks']
+            | `Non_greedy -> E.TMatch marks :: E.tseq kind z' x [])
+           rem)
+      y' rem
+  | Eps ->
+    Cset.prepend all_chars [E.TMatch marks] rem
+  | Mark i ->
+    Cset.prepend all_chars [E.TMatch {marks with Marks.marks = ((i, -1) :: List.remove_assq i marks.Marks.marks)}] rem
+  | Pmark _ ->
+    Cset.prepend all_chars [E.TMatch marks] rem
+  | Erase (b, e) ->
+    Cset.prepend all_chars
+      [E.TMatch {marks with Marks.marks = (remove_marks b e (filter_marks b e marks).Marks.marks)}] rem
+  | Before cat' ->
+    Cset.prepend (List.assq cat' categories) [E.TMatch marks] rem
+  | After cat' ->
+    if Category.intersect cat cat' then Cset.prepend all_chars [E.TMatch marks] rem else rem
+
+and deriv_2 all_chars categories marks cat l rem =
+  match l with
+    []     -> rem
+  | y :: r -> deriv_1 all_chars categories marks cat y
+                (deriv_2 all_chars categories marks cat r rem)
+
+and deriv_seq all_chars categories cat kind y z rem =
+  if
+    List.exists
+      (fun (_s, xl) ->
+         List.exists (function E.TMatch _ -> true | _ -> false) xl)
+      y
+  then
+    let z' = deriv_1 all_chars categories Marks.empty cat z [(all_chars, [])] in
+    List.fold_right
+      (fun (s, y) rem ->
+         match
+           first (function E.TMatch marks -> Some marks | _ -> None)
+             y
+         with
+           None ->
+           Cset.prepend s (E.tseq kind y z []) rem
+         | Some marks ->
+           let z'' = prepend_marks marks z' in
+           match kind with
+             `Longest ->
+             Cset.prepend s (E.tseq kind (remove_matches y) z []) (
+               prepend_deriv (restrict s z'') rem)
+           | `Shortest ->
+             prepend_deriv (restrict s z'') (
+               Cset.prepend s (E.tseq kind (remove_matches y) z []) rem)
+           | `First ->
+             let (y', y'') = split_at_match y in
+             Cset.prepend s (E.tseq kind y' z []) (
+               prepend_deriv (restrict s z'') (
+                 Cset.prepend s (E.tseq kind y'' z []) rem)))
+      y rem
+  else
+    List.fold_right
+      (fun (s, xl) rem -> Cset.prepend s (E.tseq kind xl z []) rem) y rem
+
+let rec deriv_3 all_chars categories cat x rem =
+  match x with
+    E.TSeq (y, z, kind) ->
+    let y' = deriv_4 all_chars categories cat y [(all_chars, [])] in
+    deriv_seq all_chars categories cat kind y' z rem
+  | E.TExp (marks, e) ->
+    deriv_1 all_chars categories marks cat e rem
+  | E.TMatch _ ->
+    Cset.prepend all_chars [x] rem
+
+and deriv_4 all_chars categories cat l rem =
+  match l with
+    []     -> rem
+  | y :: r -> deriv_3 all_chars categories cat y
+                (deriv_4 all_chars categories cat r rem)
+
+let deriv tbl_ref all_chars categories st =
+  let der = deriv_4 all_chars categories st.State.category st.State.desc
+      [(all_chars, [])] in
+  simpl_tr (
+    List.fold_right (fun (s, expr) rem ->
+        let (expr', _) = remove_duplicates [] expr eps_expr in
+(*
+Format.eprintf "@[<3>@[%a@]: %a / %a@]@." Cset.print s print_state expr print_state expr';
+*)
+        let idx = free_index tbl_ref expr' in
+        let expr'' = set_idx idx expr' in
+        List.fold_right (fun (cat', s') rem ->
+            let s'' = Cset.inter s s' in
+            if Cset.is_empty s''
+            then rem
+            else (s'', State.mk idx cat' expr'') :: rem)
+          categories rem) der [])
+
+(****)
+
+let flatten_match m =
+  let ma = List.fold_left (fun ma (i, _) -> max ma i) (-1) m in
+  let res = Array.make (ma + 1) (-1) in
+  List.iter (fun (i, v) -> res.(i) <- v) m;
+  res
+
+let status s =
+  match s.State.status with
+    Some st ->
+    st
+  | None ->
+    let st =
+      match s.State.desc with
+        []              -> Failed
+      | E.TMatch m :: _ -> Match (flatten_match m.Marks.marks, m.Marks.pmarks)
+      | _               -> Running
+    in
+    s.State.status <- Some st;
+    st
+(*
+   RE - A regular expression library
+
+   Copyright (C) 2001 Jerome Vouillon
+   email: Jerome.Vouillon@pps.jussieu.fr
+
+   This library is free software; you can redistribute it and/or
+   modify it under the terms of the GNU Lesser General Public
+   License as published by the Free Software Foundation, with
+   linking exception; either version 2.1 of the License, or (at
+   your option) any later version.
+
+   This library is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+   Lesser General Public License for more details.
+
+   You should have received a copy of the GNU Lesser General Public
+   License along with this library; if not, write to the Free Software
+   Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+*)
+
+(* Regular expressions *)
+
+type mark = int
+
+type sem = [ `Longest | `Shortest | `First ]
+type rep_kind = [ `Greedy | `Non_greedy ]
+
+val pp_sem : Format.formatter -> sem -> unit
+val pp_rep_kind : Format.formatter -> rep_kind -> unit
+
+type expr
+val is_eps : expr -> bool
+val pp : Format.formatter -> expr -> unit
+
+type ids
+val create_ids : unit -> ids
+
+val cst : ids -> Cset.t -> expr
+val empty : ids -> expr
+val alt : ids -> expr list -> expr
+val seq : ids -> sem -> expr -> expr -> expr
+val eps : ids -> expr
+val rep : ids -> rep_kind -> sem -> expr -> expr
+val mark : ids -> mark -> expr
+val pmark : ids -> Pmark.t -> expr
+val erase : ids -> mark -> mark -> expr
+val before : ids -> Category.t -> expr
+val after : ids -> Category.t -> expr
+
+val rename : ids -> expr -> expr
+
+(****)
+
+(* States of the automata *)
+
+type idx = int
+module Marks : sig
+  type t =
+    { marks: (mark * idx) list
+    ; pmarks: Pmark.Set.t }
+end
+
+module E : sig
+  type t
+  val pp : Format.formatter -> t -> unit
+end
+
+type hash
+type mark_infos = int array
+type status = Failed | Match of mark_infos * Pmark.Set.t | Running
+
+module State : sig
+  type t =
+    { idx: idx
+    ; category: Category.t
+    ; desc: E.t list
+    ; mutable status: status option
+    ; hash: hash }
+  val dummy : t
+  val create : Category.t -> expr -> t
+  module Table : Hashtbl.S with type key = t
+end
+
+(****)
+
+(* Computation of the states following a given state *)
+
+type working_area
+val create_working_area : unit -> working_area
+val index_count : working_area -> int
+
+val delta : working_area -> Category.t -> Cset.c -> State.t -> State.t
+val deriv :
+  working_area -> Cset.t -> (Category.t * Cset.t) list -> State.t ->
+  (Cset.t * State.t) list
+
+(****)
+
+val status : State.t -> status
+(* Result of a successful match. *)
+type t =
+  { s : string
+  (* Input string. Matched strings are substrings of s *)
+
+  ; marks : Automata.mark_infos
+  (* Mapping from group indices to positions in gpos. group i has positions 2*i
+     - 1, 2*i + 1 in gpos. If the group wasn't matched, then its corresponding
+     values in marks will be -1,-1 *)
+
+  ; pmarks : Pmark.Set.t
+  (* Marks positions. i.e. those marks created with Re.marks *)
+
+  ; gpos : int array
+  (* Group positions. Adjacent elements are (start, stop) of group match.
+     indexed by the values in marks. So group i in an re would be the substring:
+
+     start = t.gpos.(marks.(2*i)) - 1
+     stop = t.gpos.(marks.(2*i + 1)) - 1 *)
+
+
+module Pmark = struct
+  type t = int
+  let equal (x : int) (y : int) = x = y
+  let compare (x : int) (y : int) = compare x y
+  let r = ref 0
+  let gen () = incr r ; !r
+
+  let pp = Format.pp_print_int
+end
+
+include Pmark
+module Set = Set.Make(Pmark)

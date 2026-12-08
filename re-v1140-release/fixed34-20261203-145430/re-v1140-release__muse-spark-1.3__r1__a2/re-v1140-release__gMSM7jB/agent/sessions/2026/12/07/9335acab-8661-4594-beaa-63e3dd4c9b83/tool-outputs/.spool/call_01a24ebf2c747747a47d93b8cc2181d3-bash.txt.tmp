@@ -1,0 +1,150 @@
+    (t.re_str (Re.Str.regexp re) args)
+    (t.str (Str.regexp re) args)
+
+let split_delim re s = test split_delim_t re s
+
+let split re s = test split_t re s
+
+let full_split re s = test full_split_t re s
+
+let bounded_split re s n = test bounded_split_t re (s, n)
+
+let bounded_full_split re s n = test bounded_full_split_t re (s, n)
+
+let global_replace re r s = test global_replace_t re (r, s)
+
+let _ =
+  (* Literal Match *)
+  expect_pass "str" (fun () ->
+    eq_match  "a"                 "a";
+    eq_match  "a"                 "b";
+  );
+
+  (* Basic Operations *)
+
+  expect_pass "alt" (fun () ->
+    eq_match  "a\\|b"              "a";
+    eq_match  "a\\|b"              "b";
+    eq_match  "a\\|b"              "c";
+  );
+
+  expect_pass "seq" (fun () ->
+    eq_match  "ab"                "ab";
+    eq_match  "ab"                "ac";
+  );
+
+  expect_pass "epsilon" (fun () ->
+    eq_match  ""                  "";
+    eq_match  ""                  "a";
+  );
+
+  expect_pass "rep" (fun () ->
+    eq_match  "a*"                "";
+    eq_match  "a*"                "a";
+    eq_match  "a*"                "aa";
+    eq_match  "a*"                "b";
+  );
+
+  expect_pass "rep1" (fun () ->
+    eq_match  "a+"                "a";
+    eq_match  "a+"                "aa";
+    eq_match  "a+"                "";
+    eq_match  "a+"                "b";
+  );
+
+  expect_pass "opt" (fun () ->
+    eq_match  "a?"                "";
+    eq_match  "a?"                "a";
+  );
+
+  (* String, line, word *)
+
+  expect_pass "bol" (fun () ->
+    eq_match  "^a"                "ab";
+    eq_match  "^a"                "b\na";
+    eq_match  "^a"                "ba";
+  );
+
+  expect_pass "eol" (fun () ->
+    eq_match  "a$"                "ba";
+    eq_match  "a$"                "a\nb";
+    eq_match  "a$"                "ba\n";
+    eq_match  "a$"                "ab";
+  );
+
+  expect_pass "start" (fun () ->
+    eq_match ~pos:1 "Za"         "xab";
+    eq_match ~pos:1 "Za"         "xb\na";
+    eq_match ~pos:1 "Za"         "xba";
+  );
+
+  (* Match semantics *)
+
+  expect_pass "match semantics" (fun () ->
+    eq_match "\\(a\\|b\\)*b"         "aabaab";
+    eq_match "aa\\|aaa"            "aaaa";
+    eq_match "aaa\\|aa"            "aaaa";
+  );
+
+  (* Group (or submatch) *)
+
+  (* TODO: infinite loop *)
+  expect_pass "group" (fun () ->
+    eq_match "\\(a\\)\\(a\\)?\\(b\\)"   "ab";
+  );
+
+  (* Character set *)
+
+  expect_pass "rg" (fun () ->
+    eq_match "[0-9]+"             "0123456789";
+    eq_match "[0-9]+"             "a";
+  );
+
+  expect_pass "compl" (fun () ->
+    eq_match "[^0-9a-z]+"         "A:Z+";
+    eq_match "[^0-9a-z]+"         "0";
+    eq_match "[^0-9a-z]+"         "a";
+  );
+
+  (* Case modifiers *)
+
+  expect_pass "no_case" (fun () ->
+    eq_match ~case:false "abc"    "abc";
+    eq_match ~case:false "abc"    "ABC";
+  );
+
+  expect_pass "global_replace" (fun () ->
+    global_replace "needle" "test" "needlehaystack";
+    global_replace "needle" "" "";
+    global_replace "needle" "" "needle";
+    global_replace "xxx" "yyy" "zzz";
+
+    global_replace "test\\([0-9]*\\)" "\\1-foo-\\1" "test100 test200 test";
+    global_replace "test\\([0-9]*\\)" "'\\-0'" "test100 test200 test";
+
+    (* Regrssion test for #129 *)
+    global_replace "\\(X+\\)" "A\\1YY" "XXXXXXZZZZ"
+  );
+
+  expect_pass "bounded_split, bounded_full_split" (fun () ->
+      List.iter (fun (re, s, n) ->
+          bounded_full_split re s n;
+          bounded_split re s n)
+        [ ",", "foo,bar,baz", 5
+        ; ",", "foo,bar,baz", 1
+        ; ",", "foo,bar,baz", 0
+        ; ",\\|",  "foo,bar|baz", 4 ]
+    );
+
+  expect_pass "split, full_split, split_delim" (fun () ->
+      List.iter (fun (re, s) ->
+          split re s;
+          full_split re s;
+          split_delim re s)
+        [ "re", ""
+        ; " ", "foo bar"
+        ; "\b", "one-two three"
+        ; "[0-9]", "One3TwoFive"]
+    );
+
+  run_test_suite "test_str"

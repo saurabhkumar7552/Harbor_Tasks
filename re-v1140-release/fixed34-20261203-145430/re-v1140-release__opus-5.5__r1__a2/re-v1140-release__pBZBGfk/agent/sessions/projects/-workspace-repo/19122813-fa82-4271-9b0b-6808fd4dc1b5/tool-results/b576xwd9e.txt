@@ -1,0 +1,2584 @@
+diff --git a/lib/ast.mli b/lib/ast.mli
+new file mode 100644
+index 0000000..04a89e9
+--- /dev/null
++++ b/lib/ast.mli
+@@ -0,0 +1,91 @@
++type ('a, _) ast = private
++  | Alternative : 'a list -> ('a, [> `Uncased ]) ast
++  | No_case : 'a -> ('a, [> `Cased ]) ast
++  | Case : 'a -> ('a, [> `Cased ]) ast
++
++type cset = private
++  | Cset of Cset.t
++  | Intersection of cset list
++  | Complement of cset list
++  | Difference of cset * cset
++  | Cast of (cset, [ `Cased | `Uncased ]) ast
++
++type ('a, 'case) gen = private
++  | Set of 'a
++  | Ast of (('a, 'case) gen, 'case) ast
++  | Sequence of ('a, 'case) gen list
++  | Repeat of ('a, 'case) gen * int * int option
++  | Beg_of_line
++  | End_of_line
++  | Beg_of_word
++  | End_of_word
++  | Not_bound
++  | Beg_of_str
++  | End_of_str
++  | Last_end_of_line
++  | Start
++  | Stop
++  | Group of string option * ('a, 'case) gen
++  | No_group of ('a, 'case) gen
++  | Nest of ('a, 'case) gen
++  | Pmark of Pmark.t * ('a, 'case) gen
++  | Sem of Automata.Sem.t * ('a, 'case) gen
++  | Sem_greedy of Automata.Rep_kind.t * ('a, 'case) gen
++
++type t = (cset, [ `Cased | `Uncased ]) gen
++type no_case = (Cset.t, [ `Uncased ]) gen
++
++val to_dyn : t -> Dyn.t
++val pp : t Fmt.t
++val merge_sequences : (Cset.t, [ `Uncased ]) gen list -> (Cset.t, [ `Uncased ]) gen list
++val handle_case : bool -> t -> (Cset.t, [ `Uncased ]) gen
++val anchored : t -> bool
++val colorize : Color_map.t -> (Cset.t, [ `Uncased ]) gen -> bool
++
++module Export : sig
++  type nonrec t = t
++
++  val empty : t
++  val epsilon : t
++  val str : string -> t
++  val no_case : t -> t
++  val case : t -> t
++  val diff : t -> t -> t
++  val compl : t list -> t
++  val repn : t -> int -> int option -> t
++  val inter : t list -> t
++  val char : char -> t
++  val any : t
++  val set : string -> t
++  val mark : t -> Pmark.t * t
++  val nest : t -> t
++  val no_group : t -> t
++  val whole_string : t -> t
++  val leol : t
++  val longest : t -> t
++  val greedy : t -> t
++  val non_greedy : t -> t
++  val stop : t
++  val not_boundary : t
++  val group : ?name:string -> t -> t
++  val word : t -> t
++  val first : t -> t
++  val bos : t
++  val bow : t
++  val eow : t
++  val eos : t
++  val bol : t
++  val start : t
++  val eol : t
++  val opt : t -> t
++  val rep : t -> t
++  val rep1 : t -> t
++  val alt : t list -> t
++  val shortest : t -> t
++  val seq : t list -> t
++  val pp : t Fmt.t
++  val witness : t -> string
++end
++
++val cset : Cset.t -> t
++val t_of_cset : cset -> t
+diff --git a/lib/automata.mli b/lib/automata.mli
+index 6844305..95b57c5 100644
+--- a/lib/automata.mli
++++ b/lib/automata.mli
+@@ -22,64 +22,90 @@
+ 
+ (* Regular expressions *)
+ 
+-type mark = int
++module Mark : sig
++  type t [@@immediate]
++
++  val compare : t -> t -> int
++  val start : t
++  val prev : t -> t
++  val next : t -> t
++  val next2 : t -> t
++  val group_count : t -> int
++end
++
++module Sem : sig
++  type t =
++    [ `Longest
++    | `Shortest
++    | `First
++    ]
+ 
+-type sem = [ `Longest | `Shortest | `First ]
+-type rep_kind = [ `Greedy | `Non_greedy ]
++  val to_dyn : t -> Dyn.t
++  val pp : t Fmt.t
++end
++
++module Rep_kind : sig
++  type t =
++    [ `Greedy
++    | `Non_greedy
++    ]
+ 
+-val pp_sem : Format.formatter -> sem -> unit
+-val pp_rep_kind : Format.formatter -> rep_kind -> unit
++  val to_dyn : t -> Dyn.t
++  val pp : t Fmt.t
++end
+ 
+ type expr
++
+ val is_eps : expr -> bool
+-val pp : Format.formatter -> expr -> unit
++val pp : expr Fmt.t
+ 
+-type ids
+-val create_ids : unit -> ids
++module Ids : sig
++  type t
+ 
+-val cst : ids -> Cset.t -> expr
+-val empty : ids -> expr
+-val alt : ids -> expr list -> expr
+-val seq : ids -> sem -> expr -> expr -> expr
+-val eps : ids -> expr
+-val rep : ids -> rep_kind -> sem -> expr -> expr
+-val mark : ids -> mark -> expr
+-val pmark : ids -> Pmark.t -> expr
+-val erase : ids -> mark -> mark -> expr
+-val before : ids -> Category.t -> expr
+-val after : ids -> Category.t -> expr
++  val create : unit -> t
++end
+ 
+-val rename : ids -> expr -> expr
++val cst : Ids.t -> Cset.t -> expr
++val empty : Ids.t -> expr
++val alt : Ids.t -> expr list -> expr
++val seq : Ids.t -> Sem.t -> expr -> expr -> expr
++val eps : Ids.t -> expr
++val rep : Ids.t -> Rep_kind.t -> Sem.t -> expr -> expr
++val mark : Ids.t -> Mark.t -> expr
++val pmark : Ids.t -> Pmark.t -> expr
++val erase : Ids.t -> Mark.t -> Mark.t -> expr
++val before : Ids.t -> Category.t -> expr
++val after : Ids.t -> Category.t -> expr
++val rename : Ids.t -> expr -> expr
+ 
+ (****)
+ 
+ (* States of the automata *)
+ 
+-type idx = int
+-module Marks : sig
+-  type t =
+-    { marks: (mark * idx) list
+-    ; pmarks: Pmark.Set.t }
+-end
+-
+-module E : sig
++module Idx : sig
+   type t
+-  val pp : Format.formatter -> t -> unit
++
++  val to_int : t -> int
+ end
+ 
+-type hash
+-type mark_infos = int array
+-type status = Failed | Match of mark_infos * Pmark.Set.t | Running
++module Status : sig
++  type t =
++    | Failed
++    | Match of Mark_infos.t * Pmark.Set.t
++    | Running
++end
+ 
+ module State : sig
+-  type t =
+-    { idx: idx
+-    ; category: Category.t
+-    ; desc: E.t list
+-    ; mutable status: status option
+-    ; hash: hash }
++  type t
++
++  val pp : t Fmt.t
+   val dummy : t
+   val create : Category.t -> expr -> t
++  val idx : t -> Idx.t
++  val status_no_mutex : t -> Status.t
++  val status : Mutex.t -> t -> Status.t
++  val to_dyn : t -> Dyn.t
++
+   module Table : Hashtbl.S with type key = t
+ end
+ 
+@@ -87,15 +113,11 @@ end
+ 
+ (* Computation of the states following a given state *)
+ 
+-type working_area
+-val create_working_area : unit -> working_area
+-val index_count : working_area -> int
+-
+-val delta : working_area -> Category.t -> Cset.c -> State.t -> State.t
+-val deriv :
+-  working_area -> Cset.t -> (Category.t * Cset.t) list -> State.t ->
+-  (Cset.t * State.t) list
++module Working_area : sig
++  type t
+ 
+-(****)
++  val create : unit -> t
++  val index_count : t -> int
++end
+ 
+-val status : State.t -> status
++val delta : Working_area.t -> Category.t -> Cset.c -> State.t -> State.t
+diff --git a/lib/bit_vector.mli b/lib/bit_vector.mli
+new file mode 100644
+index 0000000..8f07063
+--- /dev/null
++++ b/lib/bit_vector.mli
+@@ -0,0 +1,8 @@
++type t
++
++val length : t -> int
++val set : t -> int -> bool -> unit
++val create_zero : int -> t
++val get : t -> int -> bool
++val reset_zero : t -> unit
++val pp : t Fmt.t
+diff --git a/lib/category.mli b/lib/category.mli
+index c50deb3..6be2910 100644
+--- a/lib/category.mli
++++ b/lib/category.mli
+@@ -1,13 +1,12 @@
+ (** Categories represent the various kinds of characters that can be tested
+     by look-ahead and look-behind operations.
+ 
+-    This is more restricted than Cset, but faster.
+-*)
++    This is more restricted than Cset, but faster. *)
+ 
+-type t
+-val (++) : t -> t -> t
+-val from_char : char -> t
++type t [@@immediate]
+ 
++val ( ++ ) : t -> t -> t
++val from_char : char -> t
+ val dummy : t
+ val inexistant : t
+ val letter : t
+@@ -18,8 +17,6 @@ val search_boundary : t
+ val to_int : t -> int
+ val equal : t -> t -> bool
+ val compare : t -> t -> int
+-
+ val intersect : t -> t -> bool
+-
+-
+-val pp : Format.formatter -> t -> unit
++val pp : t Fmt.t
++val to_dyn : t -> Dyn.t
+diff --git a/lib/color_map.mli b/lib/color_map.mli
+index 4e64a11..98a41d6 100644
+--- a/lib/color_map.mli
++++ b/lib/color_map.mli
+@@ -7,8 +7,21 @@
+ *)
+ type t
+ 
+-val make : unit -> t
++module Repr : sig
++  type t
++
++  val repr : t -> Cset.c -> char
++  val length : t -> int
++end
+ 
+-val flatten : t -> string * string * int
++module Table : sig
++  type t
+ 
+-val split : Cset.t -> t -> unit
++  val get_char : t -> Cset.c -> char
++  val get : t -> char -> Cset.c
++  val translate_colors : t -> Cset.t -> Cset.t
++end
++
++val make : unit -> t
++val flatten : t -> Table.t * Repr.t
++val split : t -> Cset.t -> unit
+diff --git a/lib/compile.mli b/lib/compile.mli
+new file mode 100644
+index 0000000..5e1bde3
+--- /dev/null
++++ b/lib/compile.mli
+@@ -0,0 +1,59 @@
++type re
++
++module Stream : sig
++  type t
++
++  type 'a feed =
++    | Ok of 'a
++    | No_match
++
++  val create : re -> t
++  val feed : t -> string -> pos:int -> len:int -> t feed
++  val finalize : t -> string -> pos:int -> len:int -> bool
++
++  module Group : sig
++    type stream := t
++    type t
++
++    module Match : sig
++      type t
++
++      val get : t -> int -> string option
++      val test_mark : t -> Pmark.t -> bool
++    end
++
++    val create : stream -> t
++    val feed : t -> string -> pos:int -> len:int -> t feed
++    val finalize : t -> string -> pos:int -> len:int -> Match.t feed
++    val no_match_starts_before : t -> int
++  end
++end
++
++type match_info =
++  | Match of Group.t
++  | Failed
++  | Running of { no_match_starts_before : int }
++
++val match_str_no_bounds
++  :  groups:bool
++  -> partial:bool
++  -> re
++  -> string
++  -> pos:int
++  -> len:int
++  -> match_info
++
++val match_str
++  :  groups:bool
++  -> partial:bool
++  -> re
++  -> string
++  -> pos:int
++  -> len:int
++  -> match_info
++
++val match_str_p : re -> string -> pos:int -> len:int -> bool
++val compile : Ast.t -> re
++val group_count : re -> int
++val group_names : re -> (string * int) list
++val pp_re : re Fmt.t
+diff --git a/lib/core.mli b/lib/core.mli
+index 1b70356..a3d0929 100644
+--- a/lib/core.mli
++++ b/lib/core.mli
+@@ -21,70 +21,76 @@
+ *)
+ 
+ (** Module [Re]: code for creating and using regular expressions,
+-   independently of regular expression syntax. *)
++    independently of regular expression syntax. *)
+ 
+-type t
+ (** Regular expression *)
++type t = Ast.t
+ 
+-type re
+ (** Compiled regular expression *)
++type re = Compile.re
+ 
+ (** Manipulate matching groups. *)
+ module Group : sig
+-  type t
+   (** Information about groups in a match. As is conventional, every
+       match implicitly has a group 0 that covers the whole match, and
+       explicit groups are numbered from 1. *)
++  type t = Group.t
+ 
+-  val get : t -> int -> string
+   (** Raise [Not_found] if the group did not match *)
++  val get : t -> int -> string
+ 
+-  val get_opt : t -> int -> string option
+   (** Similar to {!get}, but returns an option instead of using an exception. *)
++  val get_opt : t -> int -> string option
+ 
+-  val offset : t -> int -> int * int
+   (** Raise [Not_found] if the group did not match *)
++  val offset : t -> int -> int * int
++
++  (** Similar to {!offset}, but returns an option instead of using an exception. *)
++  val offset_opt : t -> int -> (int * int) option
+ 
+-  val start : t -> int -> int
+   (** Return the start of the match. Raise [Not_found] if the group did not match. *)
++  val start : t -> int -> int
++
++  (** Similar to {!start_opt}, but returns an option instead of using an exception. *)
++  val start_opt : t -> int -> int option
+ 
+-  val stop : t -> int -> int
+   (** Return the end of the match. Raise [Not_found] if the group did not match. *)
++  val stop : t -> int -> int
++
++  (** Similar to {!stop_opt}, but returns an option instead of using an exception. *)
++  val stop_opt : t -> int -> int option
+ 
+-  val all : t -> string array
+   (** Return the empty string for each group which did not match *)
++  val all : t -> string array
+ 
+-  val all_offset : t -> (int * int) array
+   (** Return [(-1,-1)] for each group which did not match *)
++  val all_offset : t -> (int * int) array
+ 
+-  val test : t -> int -> bool
+   (** Test whether a group matched *)
++  val test : t -> int -> bool
+ 
+-  val nb_groups : t -> int
+   (** Returns the total number of groups defined - matched or not.
+       This function is experimental. *)
++  val nb_groups : t -> int
+ 
+   val pp : Format.formatter -> t -> unit
+ end
++
+ type groups = Group.t [@@ocaml.deprecated "Use Group.t"]
+ 
+ (** {2 Compilation and execution of a regular expression} *)
+ 
+-val compile : t -> re
+ (** Compile a regular expression into an executable version that can be
+     used to match strings, e.g. with {!exec}. *)
++val compile : t -> re
+ 
+-val group_count : re -> int
+ (** Return the number of capture groups (including the one
+     corresponding to the entire regexp). *)
++val group_count : re -> int
+ 
+-val group_names : re -> (string * int) list
+ (** Return named capture groups with their index. *)
++val group_names : re -> (string * int) list
+ 
+-val exec :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->    (** Default: -1 (until end of string) *)
+-  re -> string -> Group.t
+ (** [exec re str] searches [str] for a match of the compiled expression [re],
+     and returns the matched groups if any.
+ 
+@@ -95,354 +101,412 @@ val exec :
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+-        val regex : re = <abstr>
++      # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
++      val regex : re = <abstr>
+ 
+-        # Re.exec regex "// a C comment";;
+-        - : Re.substrings = <abstr>
++      # Re.exec regex "// a C comment";;
++      - : Re.Group.t = <abstr>
+ 
+-        # Re.exec regex "# a C comment?";;
+-        Exception: Not_found
++      # Re.exec regex "# a C comment?";;
++      Exception: Not_found
+ 
+-        # Re.exec ~pos:1 regex "// a C comment";;
+-        Exception: Not_found
++      # Re.exec ~pos:1 regex "// a C comment";;
++      Exception: Not_found
+     ]}
+ 
+-
+     @param pos optional beginning of the string (default 0)
+-    @param len length of the substring of [str] that can be matched (default [-1],
++    @param len
++      length of the substring of [str] that can be matched (default [-1],
+       meaning to the end of the string)
+-    @raise Not_found if the regular expression can't be found in [str]
+-*)
++    @raise Not_found if the regular expression can't be found in [str] *)
++val exec
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int (** Default: -1 (until end of string) *)
++  -> re
++  -> string
++  -> Group.t
+ 
+-val exec_opt :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->    (** Default: -1 (until end of string) *)
+-  re -> string -> Group.t option
+ (** Similar to {!exec}, but returns an option instead of using an exception.
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+-        val regex : re = <abstr>
++      # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
++      val regex : re = <abstr>
+ 
+-        # Re.exec_opt regex "// a C comment";;
+-        - : Re.substrings option = Some <abstr>
++      # Re.exec_opt regex "// a C comment";;
++      - : Re.Group.t option = Some <abstr>
+ 
+-        # Re.exec_opt regex "# a C comment?";;
+-        - : Re.substrings option = None
++      # Re.exec_opt regex "# a C comment?";;
++      - : Re.Group.t option = None
+ 
+-        # Re.exec_opt ~pos:1 regex "// a C comment";;
+-        - : Re.substrings option = None
+-    ]}
+-*)
++      # Re.exec_opt ~pos:1 regex "// a C comment";;
++      - : Re.Group.t option = None
++    ]} *)
++val exec_opt
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int (** Default: -1 (until end of string) *)
++  -> re
++  -> string
++  -> Group.t option
+ 
+-val execp :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->    (** Default: -1 (until end of string) *)
+-  re -> string -> bool
+ (** Similar to {!exec}, but returns [true] if the expression matches,
+     and [false] if it doesn't. This function is more efficient than
+     calling {!exec} or {!exec_opt} and ignoring the returned group.
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+-        val regex : re = <abstr>
+-
+-        # Re.execp regex "// a C comment";;
+-        - : bool = true
++      # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
++      val regex : re = <abstr>
++
++      # Re.execp regex "// a C comment";;
++      - : bool = true
++
++      # Re.execp ~pos:1 regex "// a C comment";;
++      - : bool = false
++    ]} *)
++val execp
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int (** Default: -1 (until end of string) *)
++  -> re
++  -> string
++  -> bool
+ 
+-        # Re.execp ~pos:1 regex "// a C comment";;
+-        - : bool = false
+-    ]}
+- *)
+-
+-val exec_partial :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->    (** Default: -1 (until end of string) *)
+-  re -> string -> [ `Full | `Partial | `Mismatch ]
+ (** More detailed version of {!execp}. [`Full] is equivalent to [true],
+-   while [`Mismatch] and [`Partial] are equivalent to [false], but [`Partial]
+-   indicates the input string could be extended to create a match.
++    while [`Mismatch] and [`Partial] are equivalent to [false], but [`Partial]
++    indicates the input string could be extended to create a match.
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [bos; str "// a C comment"]);;
+-        val regex : re = <abstr>
++      # let regex = Re.compile Re.(seq [bos; str "// a C comment"]);;
++      val regex : re = <abstr>
+ 
+-        # Re.exec_partial regex "// a C comment here.";;
+-        - : [ `Full | `Mismatch | `Partial ] = `Full
++      # Re.exec_partial regex "// a C comment here.";;
++      - : [ `Full | `Mismatch | `Partial ] = `Full
+ 
+-        # Re.exec_partial regex "// a C comment";;
+-        - : [ `Full | `Mismatch | `Partial ] = `Partial
++      # Re.exec_partial regex "// a C comment";;
++      - : [ `Full | `Mismatch | `Partial ] = `Partial
+ 
+-        # Re.exec_partial regex "//";;
+-        - : [ `Full | `Mismatch | `Partial ] = `Partial
++      # Re.exec_partial regex "//";;
++      - : [ `Full | `Mismatch | `Partial ] = `Partial
+ 
+-        # Re.exec_partial regex "# a C comment?";;
+-        - : [ `Full | `Mismatch | `Partial ] = `Mismatch
+-    ]}
+-*)
++      # Re.exec_partial regex "# a C comment?";;
++      - : [ `Full | `Mismatch | `Partial ] = `Mismatch
++    ]} *)
++val exec_partial
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int (** Default: -1 (until end of string) *)
++  -> re
++  -> string
++  -> [ `Full | `Partial | `Mismatch ]
+ 
+-val exec_partial_detailed :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->    (** Default: -1 (until end of string) *)
+-  re -> string -> [ `Full of Group.t | `Partial of int | `Mismatch ]
+ (** More detailed version of {!exec_opt}. [`Full group] is equivalent to [Some group],
+-   while [`Mismatch] and [`Partial _] are equivalent to [None], but [`Partial position]
+-   indicates that the input string could be extended to create a match, and no match could
+-   start in the input string before the given position.
+-   This could be used to not have to search the entirety of the input if more
+-   becomes available, and use the given position as the [?pos] argument.
+-*)
++    while [`Mismatch] and [`Partial _] are equivalent to [None], but [`Partial position]
++    indicates that the input string could be extended to create a match, and no match could
++    start in the input string before the given position.
++    This could be used to not have to search the entirety of the input if more
++    becomes available, and use the given position as the [?pos] argument. *)
++val exec_partial_detailed
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int (** Default: -1 (until end of string) *)
++  -> re
++  -> string
++  -> [ `Full of Group.t | `Partial of int | `Mismatch ]
+ 
+ (** Marks *)
+ module Mark : sig
+-
+-  type t
+   (** Mark id *)
++  type t = Pmark.t
+ 
+-  val test : Group.t -> t -> bool
+   (** Tell if a mark was matched. *)
++  val test : Group.t -> t -> bool
+ 
+   module Set : Set.S with type elt = t
+ 
+-  val all : Group.t -> Set.t
+   (** Return all the mark matched. *)
++  val all : Group.t -> Set.t
+ 
+   val equal : t -> t -> bool
+   val compare : t -> t -> int
+-
+ end
+ 
+ (** {2 High Level Operations} *)
+ 
+ type split_token =
+-  [ `Text of string  (** Text between delimiters *)
++  [ `Text of string (** Text between delimiters *)
+   | `Delim of Group.t (** Delimiter *)
+   ]
+ 
+-val all : ?pos:int -> ?len:int -> re -> string -> Group.t list
+ (** Repeatedly calls {!exec} on the given string, starting at given position and
+     length.
+-    
++
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
+-        val regex : re = <abstr>
++      # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
++      val regex : re = <abstr>
+ 
+-        # Re.all regex "my head, my shoulders, my knees, my toes ...";;
+-        - : Re.substrings list = [<abstr>; <abstr>; <abstr>; <abstr>]
++      # Re.all regex "my head, my shoulders, my knees, my toes ...";;
++      - : Re.Group.t list = [<abstr>; <abstr>; <abstr>; <abstr>]
+ 
+-        # Re.all regex "My head, My shoulders, My knees, My toes ...";;
+-        - : Re.substrings list = []
+-    ]}
+-*)
++      # Re.all regex "My head, My shoulders, My knees, My toes ...";;
++      - : Re.Group.t list = []
++    ]} *)
++val all : ?pos:int -> ?len:int -> re -> string -> Group.t list
+ 
+ type 'a gen = unit -> 'a option
+ 
++(** @deprecated Use {!module-Seq.all} instead. *)
+ val all_gen : ?pos:int -> ?len:int -> re -> string -> Group.t gen
+ [@@ocaml.deprecated "Use Seq.all"]
+-(** @deprecated Use {!module-Seq.all} instead. *)
+ 
++(** @deprecated Use {!module-Seq.all} instead. *)
+ val all_seq : ?pos:int -> ?len:int -> re -> string -> Group.t Seq.t
+ [@@ocaml.deprecated "Use Seq.all"]
+-(** @deprecated Use {!module-Seq.all} instead. *)
+ 
+-val matches : ?pos:int -> ?len:int -> re -> string -> string list
+ (** Same as {!all}, but extracts the matched substring rather than returning
+     the whole group. This basically iterates over matched strings.
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
+-        val regex : re = <abstr>
++      # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
++      val regex : re = <abstr>
+ 
+-        # Re.matches regex "my head, my shoulders, my knees, my toes ...";;
+-        - : string list = ["my head"; "my shoulders"; "my knees"; "my toes"]
++      # Re.matches regex "my head, my shoulders, my knees, my toes ...";;
++      - : string list = ["my head"; "my shoulders"; "my knees"; "my toes"]
+ 
+-        # Re.matches regex "My head, My shoulders, My knees, My toes ...";;
+-        - : string list = []
++      # Re.matches regex "My head, My shoulders, My knees, My toes ...";;
++      - : string list = []
+ 
+-        # Re.matches regex "my my my my head my 1 toe my ...";;
+-        - : string list = ["my my"; "my my"]
++      # Re.matches regex "my my my my head my 1 toe my ...";;
++      - : string list = ["my my"; "my my"]
+ 
+-        # Re.matches ~pos:2 regex "my my my my head my +1 toe my ...";;
+-        - : string list = ["my my"; "my head"]
+-    ]}
+-*)
++      # Re.matches ~pos:2 regex "my my my my head my +1 toe my ...";;
++      - : string list = ["my my"; "my head"]
++    ]} *)
++val matches : ?pos:int -> ?len:int -> re -> string -> string list
+ 
++(** @deprecated Use {!module-Seq.matches} instead. *)
+ val matches_gen : ?pos:int -> ?len:int -> re -> string -> string gen
+ [@@ocaml.deprecated "Use Seq.matches"]
+-(** @deprecated Use {!module-Seq.matches} instead. *)
+ 
++(** @deprecated Use {!module-Seq.matches} instead. *)
+ val matches_seq : ?pos:int -> ?len:int -> re -> string -> string Seq.t
+ [@@ocaml.deprecated "Use Seq.matches"]
+-(** @deprecated Use {!module-Seq.matches} instead. *)
+ 
++(** [split re s] splits [s] into chunks separated by [re]. It yields
++    the chunks themselves, not the separator. An occurence of the
++    separator at the beginning or the end of the string is ignoring.
++
++    {5 Examples:}
++    {[
++      # let regex = Re.compile (Re.char ',');;
++      val regex : re = <abstr>
++
++      # Re.split regex "Re,Ocaml,Jerome Vouillon";;
++      - : string list = ["Re"; "Ocaml"; "Jerome Vouillon"]
++
++      # Re.split regex "No commas in this sentence.";;
++      - : string list = ["No commas in this sentence."]
++
++      # Re.split regex ",1,2,";;
++      - : string list = ["1"; "2"]
++
++      # Re.split ~pos:3 regex "1,2,3,4. Commas go brrr.";;
++      - : string list = ["3"; "4. Commas go brrr."]
++    ]}
++
++    {6 Zero-length patterns:}
++
++    Be careful when using [split] with zero-length patterns like [eol], [bow],
++    and [eow].  Because they don't have any width, they will still be present in
++    the result. (Note the position of the [\n] and space characters in the
++    output.)
++
++    {[
++      # Re.split (Re.compile Re.eol) "a\nb";;
++      - : string list = ["a"; "\nb"]
++
++      # Re.split (Re.compile Re.bow) "a b";;
++      - : string list = ["a "; "b"]
++
++      # Re.split (Re.compile Re.eow) "a b";;
++      - : string list = ["a"; " b"]
++    ]}
++
++    Compare this to the behavior of splitting on the char itself. (Note that
++    the delimiters are not present in the output.)
++
++    {[
++      # Re.split (Re.compile (Re.char '\n')) "a\nb";;
++      - : string list = ["a"; "b"]
++
++      # Re.split (Re.compile (Re.char ' ')) "a b";;
++      - : string list = ["a"; "b"]
++    ]} *)
+ val split : ?pos:int -> ?len:int -> re -> string -> string list
+-(** [split re s] splits [s] into chunks separated by [re]. It yields the chunks
+-    themselves, not the separator.
++
++(** [split_delim re s] splits [s] into chunks separated by [re]. It
++    yields the chunks themselves, not the separator. Occurences of the
++    separator at the beginning or the end of the string will produce
++    empty chunks.
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile (Re.char ',');;
+-        val regex : re = <abstr>
++      # let regex = Re.compile (Re.char ',');;
++      val regex : re = <abstr>
+ 
+-        # Re.split regex "Re,Ocaml,Jerome Vouillon";;
+-        - : string list = ["Re"; "Ocaml"; "Jerome Vouillon"]
++      # Re.split regex "Re,Ocaml,Jerome Vouillon";;
++      - : string list = ["Re"; "Ocaml"; "Jerome Vouillon"]
+ 
+-        # Re.split regex "No commas in this sentence.";;
+-        - : string list = ["No commas in this sentence."]
++      # Re.split regex "No commas in this sentence.";;
++      - : string list = ["No commas in this sentence."]
+ 
+-        # Re.split ~pos:3 regex "1,2,3,4. Commas go brrr.";;
+-        - : string list = ["3"; "4. Commas go brrr."]
++      # Re.split regex ",1,2,";;
++      - : string list = [""; "1"; "2"; ""]
++
++      # Re.split ~pos:3 regex "1,2,3,4. Commas go brrr.";;
++      - : string list = ["3"; "4. Commas go brrr."]
+     ]}
+-*)
+ 
++    {6 Zero-length patterns:}
++
++    Be careful when using [split_delim] with zero-length patterns like [eol],
++    [bow], and [eow].  Because they don't have any width, they will still be
++    present in the result. (Note the position of the [\n] and space characters
++    in the output.)
++
++    {[
++      # Re.split_delim (Re.compile Re.eol) "a\nb";;
++      - : string list = ["a"; "\nb"; ""]
++
++      # Re.split_delim (Re.compile Re.bow) "a b";;
++      - : string list = [""; "a "; "b"]
++
++      # Re.split_delim (Re.compile Re.eow) "a b";;
++      - : string list = ["a"; " b"; ""]
++    ]}
++
++    Compare this to the behavior of splitting on the char itself. (Note that
++    the delimiters are not present in the output.)
++
++    {[
++      # Re.split_delim (Re.compile (Re.char '\n')) "a\nb";;
++      - : string list = ["a"; "b"]
++
++      # Re.split_delim (Re.compile (Re.char ' ')) "a b";;
++      - : string list = ["a"; "b"]
++    ]} *)
++val split_delim : ?pos:int -> ?len:int -> re -> string -> string list
++
++(** @deprecated Use {!module-Seq.split} instead. *)
+ val split_gen : ?pos:int -> ?len:int -> re -> string -> string gen
+ [@@ocaml.deprecated "Use Seq.split"]
+-(** @deprecated Use {!module-Seq.split} instead. *)
+ 
++(** @deprecated Use {!module-Seq.split} instead. *)
+ val split_seq : ?pos:int -> ?len:int -> re -> string -> string Seq.t
+ [@@ocaml.deprecated "Use Seq.split"]
+-(** @deprecated Use {!module-Seq.split} instead. *)
+ 
+-val split_full : ?pos:int -> ?len:int -> re -> string -> split_token list
+ (** [split re s] splits [s] into chunks separated by [re]. It yields the chunks
+     along with the separators. For instance this can be used with a
+     whitespace-matching re such as ["[\t ]+"].
+ 
+     {5 Examples:}
+     {[
+-        # let regex = Re.compile (Re.char ',');;
+-        val regex : re = <abstr>
++      # let regex = Re.compile (Re.char ',');;
++      val regex : re = <abstr>
+ 
+-        # Re.split_full regex "Re,Ocaml,Jerome Vouillon";;
+-        - : Re.split_token list =
+-          [`Text "Re"; `Delim <abstr>; `Text "Ocaml"; `Delim <abstr>;
+-          `Text "Jerome Vouillon"]
++      # Re.split_full regex "Re,Ocaml,Jerome Vouillon";;
++      - : Re.split_token list =
++        [`Text "Re"; `Delim <abstr>; `Text "Ocaml"; `Delim <abstr>;
++        `Text "Jerome Vouillon"]
+ 
+-        # Re.split_full regex "No commas in this sentence.";;
+-        - : Re.split_token list = [`Text "No commas in this sentence."]
++      # Re.split_full regex "No commas in this sentence.";;
++      - : Re.split_token list = [`Text "No commas in this sentence."]
+ 
+-        # Re.split_full ~pos:3 regex "1,2,3,4. Commas go brrr.";;
+-        - : Re.split_token list =
+-          [`Delim <abstr>; `Text "3"; `Delim <abstr>; `Text "4. Commas go brrr."]
+-    ]}
+-*)
++      # Re.split_full ~pos:3 regex "1,2,3,4. Commas go brrr.";;
++      - : Re.split_token list =
++        [`Delim <abstr>; `Text "3"; `Delim <abstr>; `Text "4. Commas go brrr."]
++    ]} *)
++val split_full : ?pos:int -> ?len:int -> re -> string -> split_token list
+ 
++(** @deprecated Use {!module-Seq.split_full} instead. *)
+ val split_full_gen : ?pos:int -> ?len:int -> re -> string -> split_token gen
+ [@@ocaml.deprecated "Use Seq.split_full"]
+-(** @deprecated Use {!module-Seq.split_full} instead. *)
+ 
++(** @deprecated Use {!module-Seq.split_full} instead. *)
+ val split_full_seq : ?pos:int -> ?len:int -> re -> string -> split_token Seq.t
+ [@@ocaml.deprecated "Use Seq.split_full"]
+-(** @deprecated Use {!module-Seq.split_full} instead. *)
+ 
+ module Seq : sig
+-  val all :
+-    ?pos:int ->    (** Default: 0 *)
+-    ?len:int ->
+-    re -> string -> Group.t Seq.t
+-    (** Same as {!module-Re.val-all} but returns an iterator.
++  (** Same as {!module-Re.val-all} but returns an iterator.
+ 
+-    {5 Examples:}
+-    {[
++      {5 Examples:}
++      {[
+         # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
+         val regex : re = <abstr>
+ 
+         # Re.Seq.all regex "my head, my shoulders, my knees, my toes ...";;
+-        - : Re.substrings Seq.t = <fun>
+-    ]}
+-        @since 1.10.0 *)
++        - : Re.Group.t Seq.t = <fun>
++      ]}
++      @since 1.10.0 *)
++  val all : ?pos:int (** Default: 0 *) -> ?len:int -> re -> string -> Group.t Seq.t
+ 
+-  val matches :
+-    ?pos:int ->    (** Default: 0 *)
+-    ?len:int ->
+-    re -> string -> string Seq.t
+-    (** Same as {!module-Re.val-matches}, but returns an iterator.
++  (** Same as {!module-Re.val-matches}, but returns an iterator.
+ 
+-    {5 Example:}
+-    {[
++      {5 Example:}
++      {[
+         # let regex = Re.compile Re.(seq [str "my"; blank; word(rep alpha)]);;
+         val regex : re = <abstr>
+ 
+         # Re.Seq.matches regex "my head, my shoulders, my knees, my toes ...";;
+         - : string Seq.t = <fun>
+-    ]}
+-        @since 1.10.0 *)
++      ]}
++      @since 1.10.0 *)
++  val matches : ?pos:int (** Default: 0 *) -> ?len:int -> re -> string -> string Seq.t
+ 
+-  val split :
+-    ?pos:int ->    (** Default: 0 *)
+-    ?len:int ->
+-    re -> string -> string Seq.t
+-    (** Same as {!module-Re.val-split} but returns an iterator.
++  (** Same as {!module-Re.val-split} but returns an iterator.
+ 
+-    {5 Example:}
+-    {[
++      {5 Example:}
++      {[
+         # let regex = Re.compile (Re.char ',');;
+         val regex : re = <abstr>
+ 
+         # Re.Seq.split regex "Re,Ocaml,Jerome Vouillon";;
+         - : string Seq.t = <fun>
+-    ]}
+-        @since 1.10.0 *)
++      ]}
++      @since 1.10.0 *)
++  val split : ?pos:int (** Default: 0 *) -> ?len:int -> re -> string -> string Seq.t
+ 
+-  val split_full :
+-    ?pos:int ->    (** Default: 0 *)
+-    ?len:int ->
+-    re -> string -> split_token Seq.t
+-    (** Same as {!module-Re.val-split_full} but returns an iterator.
++  (** Same as {!module-Re.val-split_delim} but returns an iterator.
+ 
+-    {5 Example:}
+-    {[
++      {5 Example:}
++      {[
+         # let regex = Re.compile (Re.char ',');;
+         val regex : re = <abstr>
+ 
+-        # Re.Seq.split_full regex "Re,Ocaml,Jerome Vouillon";;
+-        - : Re__Core.split_token Seq.t = <fun>
+-    ]}
+-        @since 1.10.0 *)
+-end
++        # Re.Seq.split regex "Re,Ocaml,Jerome Vouillon";;
++        - : string Seq.t = <fun>
++      ]}
++      @since 1.11.1 *)
++  val split_delim : ?pos:int (** Default: 0 *) -> ?len:int -> re -> string -> string Seq.t
+ 
+-val replace :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->
+-  ?all:bool ->   (** Default: true. Otherwise only replace first occurrence *)
+-  re ->          (** matched groups *)
+-  f:(Group.t -> string) ->  (** how to replace *)
+-  string ->     (** string to replace in *)
+-  string
+-(** [replace ~all re ~f s] iterates on [s], and replaces every occurrence
+-    of [re] with [f substring] where [substring] is the current match.
+-    If [all = false], then only the first occurrence of [re] is replaced. *)
+-
+-val replace_string :
+-  ?pos:int ->    (** Default: 0 *)
+-  ?len:int ->
+-  ?all:bool ->   (** Default: true. Otherwise only replace first occurrence *)
+-  re ->          (** matched groups *)
+-  by:string ->   (** replacement string *)
+-  string ->      (** string to replace in *)
+-  string
+-(** [replace_string ~all re ~by s] iterates on [s], and replaces every
+-    occurrence of [re] with [by]. If [all = false], then only the first
+-    occurrence of [re] is replaced. 
+-    
+-    {5 Examples:}
+-    {[
++  (** Same as {!module-Re.val-split_full} but returns an iterator.
++
++      {5 Example:}
++      {[
+         # let regex = Re.compile (Re.char ',');;
+         val regex : re = <abstr>
+ 
+-        # Re.replace_string regex ~by:";" "[1,2,3,4,5,6,7]";;
+-        - : string = "[1;2;3;4;5;6;7]"
+-
+-        # Re.replace_string regex ~all:false ~by:";" "[1,2,3,4,5,6,7]";;
+-        - : string = "[1;2,3,4,5,6,7]"
+-    ]}
+-*)
++        # Re.Seq.split_full regex "Re,Ocaml,Jerome Vouillon";;
++        - : Re.split_token Seq.t = <fun>
++      ]}
++      @since 1.10.0 *)
++  val split_full
++    :  ?pos:int (** Default: 0 *)
++    -> ?len:int
++    -> re
++    -> string
++    -> split_token Seq.t
++end
+ 
+ (** {2 String expressions (literal match)} *)
+ 
+@@ -451,149 +515,142 @@ val char : char -> t
+ 
+ (** {2 Basic operations on regular expressions} *)
+ 
+-val alt : t list -> t
+ (** Alternative.
+ 
+     [alt []] is equivalent to {!empty}.
+ 
+-    By default, the leftmost match is preferred (see match semantics below).
+-*)
++    By default, the leftmost match is preferred (see match semantics below). *)
++val alt : t list -> t
+ 
+-val seq : t list -> t
+ (** Sequence *)
++val seq : t list -> t
+ 
+-val empty : t
+ (** Match nothing *)
++val empty : t
+ 
+-val epsilon : t
+ (** Empty word *)
++val epsilon : t
+ 
+-val rep : t -> t
+ (** 0 or more matches *)
++val rep : t -> t
+ 
+-val rep1 : t -> t
+ (** 1 or more matches *)
++val rep1 : t -> t
+ 
+-val repn : t -> int -> int option -> t
+ (** [repn re i j] matches [re] at least [i] times
+     and at most [j] times, bounds included.
+-    [j = None] means no upper bound.
+-*)
++    [j = None] means no upper bound. *)
++val repn : t -> int -> int option -> t
+ 
+-val opt : t -> t
+ (** 0 or 1 matches *)
++val opt : t -> t
+ 
+ (** {2 String, line, word}
+ 
+-    We define a word as a sequence of latin1 letters, digits and underscore.
+-*)
++    We define a word as a sequence of latin1 letters, digits and underscore. *)
+ 
+-val bol : t
+ (** Beginning of line *)
++val bol : t
+ 
+-val eol : t
+ (** End of line *)
++val eol : t
+ 
+-val bow : t
+ (** Beginning of word *)
++val bow : t
+ 
+-val eow : t
+ (** End of word *)
++val eow : t
+ 
+-val bos : t
+ (** Beginning of string. This differs from {!start} because it matches
+     the beginning of the input string even when using [~pos] arguments:
+ 
+     {[
+       let b = execp (compile (seq [ bos; str "a" ])) "aa" ~pos:1 in
+       assert (not b)
+-    ]}
+-*)
++    ]} *)
++val bos : t
+ 
+-val eos : t
+ (** End of string. This is different from {!stop} in the way described
+     in {!bos}. *)
++val eos : t
+ 
+-val leol : t
+ (** Last end of line or end of string *)
++val leol : t
+ 
+-val start : t
+ (** Initial position. This differs from {!bos} because it takes into
+     account the [~pos] arguments:
+ 
+     {[
+       let b = execp (compile (seq [ start; str "a" ])) "aa" ~pos:1 in
+       assert b
+-    ]}
+-*)
++    ]} *)
++val start : t
+ 
+-val stop : t
+ (** Final position. This is different from {!eos} in the way described
+     in {!start}. *)
++val stop : t
+ 
+-val word : t -> t
+ (** Word *)
++val word : t -> t
+ 
+-val not_boundary : t
+ (** Not at a word boundary *)
++val not_boundary : t
+ 
++(** Only matches the whole string, i.e. [fun t -> seq [ bos; t; eos ]]. *)
+ val whole_string : t -> t
+-(** Only matches the whole string, i.e. [fun t -> seq [ eos; t; bos ]]. *)
+ 
+ (** {2 Match semantics}
+ 
+-   A regular expression frequently matches a string in multiple ways.  For
+-   instance [exec (compile (opt (str "a"))) "ab"] can match "" or "a". Match
+-   semantic can be modified with the functions below, allowing one to choose
+-   which of these is preferable.
++    A regular expression frequently matches a string in multiple ways.  For
++    instance [exec (compile (opt (str "a"))) "ab"] can match "" or "a". Match
++    semantic can be modified with the functions below, allowing one to choose
++    which of these is preferable.
+ 
+-   By default, the leftmost branch of alternations is preferred, and repetitions
+-   are greedy.
++    By default, the leftmost branch of alternations is preferred, and repetitions
++    are greedy.
+ 
+-   Note that the existence of matches cannot be changed by specifying match
+-   semantics.  [seq [ bos; str "a"; non_greedy (opt (str "b")); eos ]] will
+-   match when applied to "ab". However if [seq [ bos; str "a"; non_greedy (opt
++    Note that the existence of matches cannot be changed by specifying match
++    semantics.  [seq [ bos; str "a"; non_greedy (opt (str "b")); eos ]] will
++    match when applied to "ab". However if [seq [ bos; str "a"; non_greedy (opt
+    (str "b")) ]] is applied to "ab", it will match "a" rather than "ab".
+ 
+-   Also note that multiple match semantics can conflict. In this case, the one
+-   executed earlier takes precedence. For instance, any match of [shortest (seq
++    Also note that multiple match semantics can conflict. In this case, the one
++    executed earlier takes precedence. For instance, any match of [shortest (seq
+    [ bos; group (rep (str "a")); group (rep (str "a")); eos ])] will always have
+-   an empty first group. Conversely, if we use [longest] instead of [shortest],
+-   the second group will always be empty.
+-*)
++    an empty first group. Conversely, if we use [longest] instead of [shortest],
++    the second group will always be empty. *)
+ 
+-val longest : t -> t
+ (** Longest match semantics. That is, matches will match as many bytes as
+     possible. If multiple choices match the maximum amount of bytes, the one
+     respecting the inner match semantics is preferred. *)
++val longest : t -> t
+ 
+-val shortest : t -> t
+ (** Same as {!longest}, but matching the least number of bytes. *)
++val shortest : t -> t
+ 
+-val first : t -> t
+ (** First match semantics for alternations (not repetitions). That is, matches
+     will prefer the leftmost branch of the alternation that matches the text. *)
++val first : t -> t
+ 
+-val greedy : t -> t
+ (** Greedy matches for repetitions ({!opt}, {!rep}, {!rep1}, {!repn}): they will
+     match as many times as possible. *)
++val greedy : t -> t
+ 
+-val non_greedy : t -> t
+ (** Non-greedy matches for repetitions ({!opt}, {!rep}, {!rep1}, {!repn}): they
+     will match as few times as possible. *)
++val non_greedy : t -> t
+ 
+ (** {2 Groups (or submatches)} *)
+ 
+-val group : ?name:string -> t -> t
+ (** Delimit a group. The group is considered as matching if it is used at least
+-   once (it may be used multiple times if is nested inside {!rep} for
+-   instance). If it is used multiple times, the last match is what gets
+-   captured. *)
++    once (it may be used multiple times if is nested inside {!rep} for
++    instance). If it is used multiple times, the last match is what gets
++    captured. *)
++val group : ?name:string -> t -> t
+ 
+-val no_group : t -> t
+ (** Remove all groups *)
++val no_group : t -> t
+ 
+-val nest : t -> t
+ (** When matching against [nest e], only the group matching in the
+     last match of e will be considered as matching.
+ 
+@@ -602,43 +659,40 @@ val nest : t -> t
+       let re = compile (rep1 (nest (alt [ group (str "a"); str "b" ]))) in
+       let group = Re.exec re "ab" in
+       assert (Group.get_opt group 1 = None);
+-
+       (* same thing but without [nest] *)
+       let re = compile (rep1 (alt [ group (str "a"); str "b" ])) in
+       let group = Re.exec re "ab" in
+-      assert (Group.get_opt group 1 = Some "a");
+-    ]}
+-*)
+-
+-
++      assert (Group.get_opt group 1 = Some "a")
++    ]} *)
++val nest : t -> t
+ 
+-val mark : t -> Mark.t * t
+ (** Mark a regexp. the markid can then be used to know if this regexp was used. *)
++val mark : t -> Mark.t * t
+ 
+ (** {2 Character sets} *)
+ 
+-val set : string -> t
+ (** Any character of the string *)
++val set : string -> t
+ 
+-val rg : char -> char -> t
+ (** Character ranges *)
++val rg : char -> char -> t
+ 
+-val inter : t list -> t
+ (** Intersection of character sets *)
++val inter : t list -> t
+ 
+-val diff : t -> t -> t
+ (** Difference of character sets *)
++val diff : t -> t -> t
+ 
+-val compl : t list -> t
+ (** Complement of union *)
++val compl : t list -> t
+ 
+ (** {2 Predefined character sets} *)
+ 
+-val any : t
+ (** Any character *)
++val any : t
+ 
+-val notnl : t
+ (** Any character but a newline *)
++val notnl : t
+ 
+ val alnum : t
+ val wordc : t
+@@ -657,93 +711,103 @@ val xdigit : t
+ 
+ (** {2 Case modifiers} *)
+ 
+-val case : t -> t
+ (** Case sensitive matching. Note that this works on latin1, not ascii and not
+     utf8. *)
++val case : t -> t
+ 
+-val no_case : t -> t
+ (** Case insensitive matching. Note that this works on latin1, not ascii and not
+     utf8. *)
++val no_case : t -> t
+ 
+ (****)
+ 
+-(** {2 Internal debugging}  *)
++(** {2 Internal debugging} *)
+ 
+ val pp : Format.formatter -> t -> unit
+-
+ val pp_re : Format.formatter -> re -> unit
+ 
+ (** Alias for {!pp_re}. Deprecated *)
+ val print_re : Format.formatter -> re -> unit
+ 
+-module View : sig
+-  type outer
+-
+-  (** A view of the top-level of a regex. This type is unstable and may change *)
+-  type t =
+-      Set of Cset.t
+-    | Sequence of outer list
+-    | Alternative of outer list
+-    | Repeat of outer * int * int option
+-    | Beg_of_line | End_of_line
+-    | Beg_of_word | End_of_word | Not_bound
+-    | Beg_of_str | End_of_str
+-    | Last_end_of_line | Start | Stop
+-    | Sem of Automata.sem * outer
+-    | Sem_greedy of Automata.rep_kind * outer
+-    | Group of string option * outer | No_group of outer | Nest of outer
+-    | Case of outer | No_case of outer
+-    | Intersection of outer list
+-    | Complement of outer list
+-    | Difference of outer * outer
+-    | Pmark of Pmark.t * outer
+-
+-  val view : outer -> t
+-end with type outer := t
+-
+ (** {2 Experimental functions} *)
+ 
+-val witness : t -> string
+ (** [witness r] generates a string [s] such that [execp (compile r) s] is true.
+ 
+     Be warned that this function is buggy because it ignores zero-width
+     assertions like beginning of words. As a result it can generate incorrect
+     results. *)
++val witness : t -> string
+ 
+ (** {2 Deprecated functions} *)
+ 
+-type substrings = Group.t
+-[@@ocaml.deprecated "Use Group.t"]
+ (** Alias for {!Group.t}. Deprecated *)
++type substrings = Group.t [@@ocaml.deprecated "Use Group.t"]
+ 
++(** Same as {!Group.get}. Deprecated *)
+ val get : Group.t -> int -> string
+ [@@ocaml.deprecated "Use Group.get"]
+-(** Same as {!Group.get}. Deprecated *)
+ 
++(** Same as {!Group.offset}. Deprecated *)
+ val get_ofs : Group.t -> int -> int * int
+ [@@ocaml.deprecated "Use Group.offset"]
+-(** Same as {!Group.offset}. Deprecated *)
+ 
++(** Same as {!Group.all}. Deprecated *)
+ val get_all : Group.t -> string array
+ [@@ocaml.deprecated "Use Group.all"]
+-(** Same as {!Group.all}. Deprecated *)
+ 
++(** Same as {!Group.all_offset}. Deprecated *)
+ val get_all_ofs : Group.t -> (int * int) array
+ [@@ocaml.deprecated "Use Group.all_offset"]
+-(** Same as {!Group.all_offset}. Deprecated *)
+ 
++(** Same as {!Group.test}. Deprecated *)
+ val test : Group.t -> int -> bool
+ [@@ocaml.deprecated "Use Group.test"]
+-(** Same as {!Group.test}. Deprecated *)
+ 
+-type markid = Mark.t
+-[@@ocaml.deprecated "Use Mark."]
+ (** Alias for {!Mark.t}. Deprecated *)
++type markid = Mark.t [@@ocaml.deprecated "Use Mark."]
+ 
++(** Same as {!Mark.test}. Deprecated *)
+ val marked : Group.t -> Mark.t -> bool
+ [@@ocaml.deprecated "Use Mark.test"]
+-(** Same as {!Mark.test}. Deprecated *)
+ 
++(** Same as {!Mark.all}. Deprecated *)
+ val mark_set : Group.t -> Mark.Set.t
+ [@@ocaml.deprecated "Use Mark.all"]
+-(** Same as {!Mark.all}. Deprecated *)
++
++module Stream : sig
++  (** An experimental for matching a regular expression by feeding individual
++      string chunks.
++
++      This module is not covered by semver's stability guarantee. *)
++
++  type t
++
++  type 'a feed =
++    | Ok of 'a
++    | No_match
++
++  val create : re -> t
++  val feed : t -> string -> pos:int -> len:int -> t feed
++
++  (** [finalize s ~pos ~len] feed [s] from [pos] to [len] and return whether
++      the regular expression matched. *)
++  val finalize : t -> string -> pos:int -> len:int -> bool
++
++  module Group : sig
++    (** Match a string against a regular expression with capture groups *)
++
++    type stream := t
++    type t
++
++    module Match : sig
++      type t
++
++      val get : t -> int -> string option
++      val test_mark : t -> Pmark.t -> bool
++    end
++
++    val create : stream -> t
++    val feed : t -> string -> pos:int -> len:int -> t feed
++    val finalize : t -> string -> pos:int -> len:int -> Match.t feed
++  end
++end
+diff --git a/lib/cset.mli b/lib/cset.mli
+index 9c6b78d..e875d07 100644
+--- a/lib/cset.mli
++++ b/lib/cset.mli
+@@ -22,42 +22,63 @@
+ 
+ (* Character sets, represented as sorted list of intervals *)
+ 
+-type c = int
++type c [@@immediate]
++
++val equal_c : c -> c -> bool
++val to_int : c -> int
++val of_int : int -> c
++val to_char : c -> char
++val of_char : char -> c
++
+ type t
+ 
+-val iter : t -> f:(c -> c -> unit) -> unit
++(** special characters which isn't present in any set (not even in [cany]) *)
++val null_char : c
+ 
++val equal : t -> t -> bool
++val iter : t -> f:(c -> c -> unit) -> unit
+ val union : t -> t -> t
++val union_all : t list -> t
++val intersect_all : t list -> t
+ val inter : t -> t -> t
+ val diff : t -> t -> t
+-val offset : int -> t -> t
+-
+ val empty : t
+ val single : c -> t
+-val seq : c -> c -> t
+ val add : c -> t -> t
+-
+ val mem : c -> t -> bool
+-
+-type hash
+-val hash : t -> hash
+-
+-val pp : Format.formatter -> t -> unit
+-
++val case_insens : t -> t
++val cdigit : t
++val calpha : t
++val cword : t
++val notnl : t
++val ascii : t
++val nl : t
++val cseq : char -> char -> t
++val set : string -> t
++val blank : t
++val space : t
++val xdigit : t
++val lower : t
++val upper : t
++val alpha : t
++val alnum : t
++val wordc : t
++val cntrl : t
++val graph : t
++val print : t
++val punct : t
++val pp : t Fmt.t
+ val one_char : t -> c option
+-
+-val fold_right : t -> init:'acc -> f:(c * c -> 'acc ->  'acc) -> 'acc
+-
+-val hash_rec : t -> int
++val fold_right : t -> init:'acc -> f:(c -> c -> 'acc -> 'acc) -> 'acc
++val hash : t -> int
++val compare : t -> t -> int
+ 
+ module CSetMap : Map.S with type key = int * t
+ 
+ val cany : t
+-
+ val csingle : char -> t
+-
+ val is_empty : t -> bool
+-
+ val prepend : t -> 'a list -> (t * 'a list) list -> (t * 'a list) list
+-
+ val pick : t -> c
++val offset : int -> t -> t
++val to_dyn : t -> Dyn.t
+diff --git a/lib/dense_map.mli b/lib/dense_map.mli
+new file mode 100644
+index 0000000..f83f663
+--- /dev/null
++++ b/lib/dense_map.mli
+@@ -0,0 +1 @@
++val make : size:int -> f:(int -> 'a) -> int -> 'a
+diff --git a/lib/emacs.mli b/lib/emacs.mli
+index e8b774d..5092a20 100644
+--- a/lib/emacs.mli
++++ b/lib/emacs.mli
+@@ -23,15 +23,19 @@
+ (** Emacs-style regular expressions *)
+ 
+ exception Parse_error
+-exception Not_supported
++
+ (** Errors that can be raised during the parsing of the regular expression *)
++exception Not_supported
+ 
+-val re : ?case:bool -> string -> Core.t
+ (** Parsing of an Emacs-style regular expression *)
++val re : ?case:bool -> string -> Core.t
++
++val re_result : ?case:bool -> string -> (Core.t, [ `Not_supported | `Parse_error ]) result
+ 
+-val compile : Core.t -> Core.re
+ (** Regular expression compilation *)
++val compile : Core.t -> Core.re
+ 
+-val compile_pat : ?case:bool -> string -> Core.re
+ (** Same as [Core.compile] *)
++val compile_pat : ?case:bool -> string -> Core.re
+ 
++val re_no_emacs : case:bool -> string -> Core.t
+diff --git a/lib/fmt.mli b/lib/fmt.mli
+new file mode 100644
+index 0000000..3dbadf4
+--- /dev/null
++++ b/lib/fmt.mli
+@@ -0,0 +1,18 @@
++type formatter := Format.formatter
++type 'a t = formatter -> 'a -> unit
++
++val sexp : formatter -> string -> 'a t -> 'a -> unit
++val str : string t
++val optint : int option t
++val opt : 'a t -> 'a option t
++val char : char t
++val bool : bool t
++val int : int t
++val pair : 'a t -> 'b t -> ('a * 'b) t
++val triple : 'a t -> 'b t -> 'c t -> ('a * 'b * 'c) t
++val list : ?pp_sep:unit t -> 'a t -> 'a list t
++val bytes : Bytes.t t
++val array : ?pp_sep:unit t -> 'a t -> 'a array t
++val lit : string -> unit t
++val to_to_string : 'a t -> 'a -> string
++val quoted_string : string t
+diff --git a/lib/glob.mli b/lib/glob.mli
+index 6a23ed1..0496806 100644
+--- a/lib/glob.mli
++++ b/lib/glob.mli
+@@ -24,15 +24,6 @@
+ 
+ exception Parse_error
+ 
+-val glob :
+-  ?anchored:bool ->
+-  ?pathname:bool ->
+-  ?match_backslashes:bool ->
+-  ?period:bool ->
+-  ?expand_braces:bool ->
+-  ?double_asterisk:bool ->
+-  string ->
+-  Core.t
+ (** Implements the semantics of shells patterns. The returned regular
+     expression is unanchored by default.
+ 
+@@ -67,22 +58,38 @@ val glob :
+     [double_asterisk]: If this flag is set, double asterisks ('**') will match slash
+     characters, even if [pathname] is set. The [period] flag still applies. Default to
+     true. *)
++val glob
++  :  ?anchored:bool
++  -> ?pathname:bool
++  -> ?match_backslashes:bool
++  -> ?period:bool
++  -> ?expand_braces:bool
++  -> ?double_asterisk:bool
++  -> string
++  -> Core.t
++
++val glob_result
++  :  ?anchored:bool
++  -> ?pathname:bool
++  -> ?match_backslashes:bool
++  -> ?period:bool
++  -> ?expand_braces:bool
++  -> ?double_asterisk:bool
++  -> string
++  -> (Core.t, [ `Parse_error ]) result
+ 
+-val glob' : ?anchored:bool -> bool -> string -> Core.t
+ (** Same, but allows to choose whether dots at the beginning of a
+     file name need to be explicitly matched (true) or not (false)
+ 
+-    @deprecated Use [glob ~period].
+-*)
++    @deprecated Use [glob ~period]. *)
++val glob' : ?anchored:bool -> bool -> string -> Core.t
+ 
+-val globx : ?anchored:bool -> string -> Core.t
+ (** This version of [glob] also recognizes the pattern \{..,..\}
+ 
+-    @deprecated Prefer [glob ~expand_braces:true].
+-*)
++    @deprecated Prefer [glob ~expand_braces:true]. *)
++val globx : ?anchored:bool -> string -> Core.t
+ 
+-val globx' : ?anchored:bool -> bool -> string -> Core.t
+ (** This version of [glob'] also recognizes the pattern \{..,..\}
+ 
+-    @deprecated Prefer [glob ~expand_braces:true ~period].
+-*)
++    @deprecated Prefer [glob ~expand_braces:true ~period]. *)
++val globx' : ?anchored:bool -> bool -> string -> Core.t
+diff --git a/lib/group.mli b/lib/group.mli
+index 3671d76..2e0263a 100644
+--- a/lib/group.mli
++++ b/lib/group.mli
+@@ -1,55 +1,54 @@
+-(* Result of a successful match. *)
+-type t =
+-  { s : string
+-  (* Input string. Matched strings are substrings of s *)
+-
+-  ; marks : Automata.mark_infos
+-  (* Mapping from group indices to positions in gpos. group i has positions 2*i
+-     - 1, 2*i + 1 in gpos. If the group wasn't matched, then its corresponding
+-     values in marks will be -1,-1 *)
+-
+-  ; pmarks : Pmark.Set.t
+-  (* Marks positions. i.e. those marks created with Re.marks *)
+-
+-  ; gpos : int array
+-  (* Group positions. Adjacent elements are (start, stop) of group match.
+-     indexed by the values in marks. So group i in an re would be the substring:
+-
+-     start = t.gpos.(marks.(2*i)) - 1
+-     stop = t.gpos.(marks.(2*i + 1)) - 1 *)
++(** Information about groups in a match. *)
+ 
+-  ; gcount : int
+-  (* Number of groups the regular expression contains. Matched or not *)
+-  }
++(** Result of a successful match. *)
++type t
+ 
+-(** Information about groups in a match. *)
++val create : string -> gcount:int -> gpos:int array -> Mark_infos.t -> Pmark.Set.t -> t
+ 
+-val get : t -> int -> string
+ (** Raise [Not_found] if the group did not match *)
++val get : t -> int -> string
+ 
+-val get_opt : t -> int -> string option
+ (** Similar to {!get}, but returns an option instead of using an exception. *)
++val get_opt : t -> int -> string option
+ 
+-val offset : t -> int -> int * int
+ (** Raise [Not_found] if the group did not match *)
++val offset : t -> int -> int * int
++
++val offset_opt : t -> int -> (int * int) option
+ 
+-val start : t -> int -> int
+ (** Return the start of the match. Raise [Not_found] if the group did not match. *)
++val start : t -> int -> int
++
++val start_opt : t -> int -> int option
+ 
+-val stop : t -> int -> int
+ (** Return the end of the match. Raise [Not_found] if the group did not match. *)
++val stop : t -> int -> int
++
++val stop_opt : t -> int -> int option
+ 
+-val all : t -> string array
+ (** Return the empty string for each group which did not match *)
++val all : t -> string array
+ 
+-val all_offset : t -> (int * int) array
+ (** Return [(-1,-1)] for each group which did not match *)
++val all_offset : t -> (int * int) array
+ 
+-val test : t -> int -> bool
+ (** Test whether a group matched *)
++val test : t -> int -> bool
++
++val pmarks : t -> Pmark.Set.t
+ 
+-val nb_groups : t -> int
+ (** Returns the total number of groups defined - matched or not.
+     This function is experimental. *)
++val nb_groups : t -> int
++
++val pp : t Fmt.t
++
++module Offset : sig
++  type t
++
++  val is_present : t -> bool
++  val get_no_check : t -> int
++end
+ 
+-val pp : Format.formatter -> t -> unit
++val start_offset : t -> int -> Offset.t
++val stop_offset : t -> int -> Offset.t
+diff --git a/lib/hash_set.mli b/lib/hash_set.mli
+new file mode 100644
+index 0000000..f2f8221
+--- /dev/null
++++ b/lib/hash_set.mli
+@@ -0,0 +1,8 @@
++type t
++
++val create : unit -> t
++val is_empty : t -> bool
++val add : t -> int -> unit
++val mem : t -> int -> bool
++val clear : t -> unit
++val pp : t Fmt.t
+diff --git a/lib/mark_infos.mli b/lib/mark_infos.mli
+new file mode 100644
+index 0000000..f729058
+--- /dev/null
++++ b/lib/mark_infos.mli
+@@ -0,0 +1,17 @@
++(** store mark information for groups in an array *)
++type t
++
++val make : (int * int) list -> t
++val offset : t -> int -> (int * int) option
++val test : t -> int -> bool
++val iteri : t -> f:(int -> int -> int -> unit) -> unit
++
++module Offset : sig
++  type t
++
++  val is_present : t -> bool
++  val get_no_check : t -> int
++end
++
++val start_offset : t -> int -> Offset.t
++val stop_offset : t -> int -> Offset.t
+diff --git a/lib/parse_buffer.mli b/lib/parse_buffer.mli
+new file mode 100644
+index 0000000..202b54f
+--- /dev/null
++++ b/lib/parse_buffer.mli
+@@ -0,0 +1,14 @@
++type t
++
++exception Parse_error
++
++val create : string -> t
++val junk : t -> unit
++val unget : t -> unit
++val eos : t -> bool
++val test : t -> char -> bool
++val test2 : t -> char -> char -> bool
++val get : t -> char
++val accept : t -> char -> bool
++val accept_s : t -> string -> bool
++val integer : t -> int option
+diff --git a/lib/pcre.mli b/lib/pcre.mli
+index 1424783..0591211 100644
+--- a/lib/pcre.mli
++++ b/lib/pcre.mli
+@@ -1,52 +1,65 @@
++(** NOTE: Only a subset of the PCRE spec is supported *)
++
+ exception Parse_error
+ exception Not_supported
+ 
+ type regexp = Core.re
+ 
+-type flag = [ `CASELESS | `MULTILINE | `ANCHORED | `DOTALL ]
++type flag =
++  [ `CASELESS
++  | `MULTILINE
++  | `ANCHORED
++  | `DOTALL
++  ]
+ 
+ type groups = Core.Group.t
+ 
+ (** Result of a {!Pcre.full_split} *)
+ type split_result =
+-  | Text  of string       (** Text part of splitted string *)
+-  | Delim of string       (** Delimiter part of splitted string *)
++  | Text of string (** Text part of splitted string *)
++  | Delim of string (** Delimiter part of splitted string *)
+   | Group of int * string (** Subgroup of matched delimiter (subgroup_nr, subgroup_str) *)
+-  | NoGroup               (** Unmatched subgroup *)
++  | NoGroup (** Unmatched subgroup *)
+ 
+-val re : ?flags:(flag list) -> string -> Core.t
+ (** [re ~flags s] creates the regexp [s] using the pcre syntax. *)
++val re : ?flags:flag list -> string -> Core.t
++
++val re_result
++  :  ?flags:flag list
++  -> string
++  -> (Core.t, [ `Not_supported | `Parse_error ]) result
+ 
+-val regexp : ?flags:(flag list) -> string -> regexp
+ (** [re ~flags s] compiles the regexp [s] using the pcre syntax. *)
++val regexp : ?flags:flag list -> string -> regexp
+ 
+-val extract : rex:regexp -> string -> string array
+ (** [extract ~rex s] executes [rex] on [s] and returns the matching groups. *)
++val extract : rex:regexp -> string -> string array
+ 
+-val exec : rex:regexp -> ?pos:int -> string -> groups
+ (** Equivalent to {!Core.exec}. *)
++val exec : rex:regexp -> ?pos:int -> string -> groups
+ 
+-val get_substring : groups -> int -> string
+ (** Equivalent to {!Core.Group.get}. *)
++val get_substring : groups -> int -> string
+ 
+-val names : regexp -> string array
+ (** Return the names of named groups. *)
++val names : regexp -> string array
+ 
++(** Return the first matched named group, or raise [Not_found]. Prefer to use
++    the non-raising version [get_named_substring_opt] *)
+ val get_named_substring : regexp -> string -> groups -> string
++
+ (** Return the first matched named group, or raise [Not_found]. *)
++val get_named_substring_opt : regexp -> string -> groups -> string option
+ 
+-val get_substring_ofs : groups -> int -> int * int
+ (** Equivalent to {!Core.Group.offset}. *)
++val get_substring_ofs : groups -> int -> int * int
+ 
+-val pmatch : rex:regexp -> string -> bool
+ (** Equivalent to {!Core.execp}. *)
++val pmatch : rex:regexp -> string -> bool
+ 
+ val substitute : rex:Core.re -> subst:(string -> string) -> string -> string
+-
+ val full_split : ?max:int -> rex:regexp -> string -> split_result list
+-
+ val split : rex:regexp -> string -> string list
+-
+ val quote : string -> string
+ 
+ (** {2 Deprecated} *)
+diff --git a/lib/perl.mli b/lib/perl.mli
+index 08b1c6b..1044812 100644
+--- a/lib/perl.mli
++++ b/lib/perl.mli
+@@ -23,19 +23,29 @@
+ (** Perl-style regular expressions *)
+ 
+ exception Parse_error
+-exception Not_supported
+-(** Errors that can be raised during the parsing of the regular expression *)
+ 
++(** Errors that can be raised during the parsing of the regular expression *)
++exception Not_supported
+ 
+ type opt =
+-  [ `Ungreedy | `Dotall | `Dollar_endonly
+-  | `Multiline | `Anchored | `Caseless ]
++  [ `Ungreedy
++  | `Dotall
++  | `Dollar_endonly
++  | `Multiline
++  | `Anchored
++  | `Caseless
++  ]
+ 
+-val re : ?opts:opt list -> string -> Core.t
+ (** Parsing of a Perl-style regular expression *)
++val re : ?opts:opt list -> string -> Core.t
++
++val re_result
++  :  ?opts:opt list
++  -> string
++  -> (Core.t, [ `Not_supported | `Parse_error ]) result
+ 
+-val compile : Core.t -> Core.re
+ (** (Same as [Re.compile]) *)
++val compile : Core.t -> Core.re
+ 
+-val compile_pat : ?opts:opt list -> string -> Core.re
+ (** Regular expression compilation *)
++val compile_pat : ?opts:opt list -> string -> Core.re
+diff --git a/lib/pmark.mli b/lib/pmark.mli
+index 8c5e55f..100ee4c 100644
+--- a/lib/pmark.mli
++++ b/lib/pmark.mli
+@@ -1,8 +1,13 @@
+-
+ type t = private int
++
+ val equal : t -> t -> bool
+ val compare : t -> t -> int
+ val gen : unit -> t
+-val pp : Format.formatter -> t -> unit
++val pp : t Fmt.t
++val to_dyn : t -> Dyn.t
++
++module Set : sig
++  include Set.S with type elt = t
+ 
+-module Set : Set.S with type elt = t
++  val to_list : t -> elt list
++end
+diff --git a/lib/posix.mli b/lib/posix.mli
+index 0334cf3..a2213b0 100644
+--- a/lib/posix.mli
++++ b/lib/posix.mli
+@@ -20,79 +20,88 @@
+    Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+ *)
+ 
+-(**
+-References:
+-  - {{: http://www.opengroup.org/onlinepubs/007908799/xbd/re.html} re}
+-  - {{: http://www.opengroup.org/onlinepubs/007908799/xsh/regcomp.html} regcomp}
+-
+-Example of how to use this module (to parse some IRC logs):
+-
+-{[
+-type msg = {
+-  time:string;
+-  author:string;
+-  content:string;
+-}
+-
+-let re = Core.compile (Re_posix.re "([^:].*:[^:]*:[^:]{2})<.([^>]+)> (.+)$")
+-
+-(* parse a line *)
+-let match_line line =
+-  try
+-    let substrings = Core.exec re line in
+-    let groups = Core.get_all substrings in
+-    (* groups can be obtained directly by index within [substrings] *)
+-    Some {time=groups.(1); author=groups.(2); content=groups.(3)}
+-  with Not_found ->
+-    None (* regex didn't match *)
+-]}
+-*)
++(** References:
++    - {{:http://www.opengroup.org/onlinepubs/007908799/xbd/re.html} re}
++    - {{:http://www.opengroup.org/onlinepubs/007908799/xsh/regcomp.html} regcomp}
++
++    Example of how to use this module (to parse some IRC logs):
++
++    {[
++      type msg =
++        { time : string
++        ; author : string
++        ; content : string
++        }
++
++      let re = Core.compile (Re_posix.re "([^:].*:[^:]*:[^:]{2})<.([^>]+)> (.+)$")
++
++      (* parse a line *)
++      let match_line line =
++        try
++          let substrings = Core.exec re line in
++          let groups = Core.get_all substrings in
++          (* groups can be obtained directly by index within [substrings] *)
++          Some { time = groups.(1); author = groups.(2); content = groups.(3) }
++        with
++        | Not_found -> None (* regex didn't match *)
++      ;;
++    ]} *)
+ 
+ (* XXX Character classes *)
+ 
+ exception Parse_error
+-exception Not_supported
++
+ (** Errors that can be raised during the parsing of the regular expression *)
++exception Not_supported
+ 
+-type opt = [`ICase | `NoSub | `Newline]
++type opt =
++  [ `ICase
++  | `NoSub
++  | `Newline
++  ]
+ 
+-val re : ?opts:(opt list) -> string -> Core.t
+ (** Parsing of a Posix extended regular expression *)
++val re : ?opts:opt list -> string -> Core.t
++
++val re_result
++  :  ?opts:opt list
++  -> string
++  -> (Core.t, [ `Not_supported | `Parse_error ]) result
+ 
+-val compile : Core.t -> Core.re
+ (** [compile r] is defined as [Core.compile (Core.longest r)] *)
++val compile : Core.t -> Core.re
+ 
+-val compile_pat : ?opts:(opt list) -> string -> Core.re
+ (** [compile_pat ?opts regex] compiles the Posix extended regular expression [regexp] *)
++val compile_pat : ?opts:opt list -> string -> Core.re
+ 
+ (*
+-Deviation from the standard / ambiguities in the standard
+----------------------------------------------------------
+-We tested the behavior of the Linux library (glibc) and the Solaris
+-library.
+-
+-(1) An expression [efg] should be parsed as [(ef)g].
+-    All implementations parse it as [e(fg)].
+-(2) When matching the pattern "((a)|b)*" against the string "ab",
+-    the sub-expression "((a)|b)" should match "b", and the
+-    sub-expression "(a)" should not match anything.
+-    In both implementation, the sub-expression "(a)" matches "a".
+-(3) When matching the pattern "(aa?)*" against the string "aaa", it is
+-    not clear whether the final match of the sub-expression "(aa?)"  is
+-    the last "a" (all matches of the sub-expression are successively
+-    maximized), or "aa" (the final match is maximized).
+-    Both implementations implements the first case.
+-(4) When matching the pattern "((a?)|b)*" against the string "ab",
+-    the sub-expression "((a?)|b)" should match the empty string at the
+-    end of the string (it is better to match the empty string than to
+-    match nothing).
+-    In both implementations, this sub-expression matches "b".
+-    (Strangely, in the Linux implementation, the sub-expression "(a?)"
+-     correctly matches the empty string at the end of the string)
+-
+-This library behaves the same way as the other libraries for all
+-points, except for (2) and (4) where it follows the standard.
+-
+-The behavior of this library in theses four cases may change in future
+-releases.
++   Deviation from the standard / ambiguities in the standard
++   ---------------------------------------------------------
++   We tested the behavior of the Linux library (glibc) and the Solaris
++   library.
++
++   (1) An expression [efg] should be parsed as [(ef)g].
++   All implementations parse it as [e(fg)].
++   (2) When matching the pattern "((a)|b)*" against the string "ab",
++   the sub-expression "((a)|b)" should match "b", and the
++   sub-expression "(a)" should not match anything.
++   In both implementation, the sub-expression "(a)" matches "a".
++   (3) When matching the pattern "(aa?)*" against the string "aaa", it is
++   not clear whether the final match of the sub-expression "(aa?)"  is
++   the last "a" (all matches of the sub-expression are successively
++   maximized), or "aa" (the final match is maximized).
++   Both implementations implements the first case.
++   (4) When matching the pattern "((a?)|b)*" against the string "ab",
++   the sub-expression "((a?)|b)" should match the empty string at the
++   end of the string (it is better to match the empty string than to
++   match nothing).
++   In both implementations, this sub-expression matches "b".
++   (Strangely, in the Linux implementation, the sub-expression "(a?)"
++   correctly matches the empty string at the end of the string)
++
++   This library behaves the same way as the other libraries for all
++   points, except for (2) and (4) where it follows the standard.
++
++   The behavior of this library in theses four cases may change in future
++   releases.
+ *)
+diff --git a/lib/posix_class.mli b/lib/posix_class.mli
+new file mode 100644
+index 0000000..a06c4f7
+--- /dev/null
++++ b/lib/posix_class.mli
+@@ -0,0 +1,3 @@
++val names : string list
++val of_name : string -> Core.t
++val parse : Parse_buffer.t -> Core.t option
+diff --git a/lib/replace.mli b/lib/replace.mli
+new file mode 100644
+index 0000000..387ee95
+--- /dev/null
++++ b/lib/replace.mli
+@@ -0,0 +1,35 @@
++(** [replace ~all re ~f s] iterates on [s], and replaces every occurrence
++    of [re] with [f substring] where [substring] is the current match.
++    If [all = false], then only the first occurrence of [re] is replaced. *)
++val replace
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int
++  -> ?all:bool (** Default: true. Otherwise only replace first occurrence *)
++  -> Compile.re (** matched groups *)
++  -> f:(Group.t -> string) (** how to replace *)
++  -> string (** string to replace in *)
++  -> string
++
++(** [replace_string ~all re ~by s] iterates on [s], and replaces every
++    occurrence of [re] with [by]. If [all = false], then only the first
++    occurrence of [re] is replaced.
++
++    {5 Examples:}
++    {[
++      # let regex = Re.compile (Re.char ',');;
++      val regex : re = <abstr>
++
++      # Re.replace_string regex ~by:";" "[1,2,3,4,5,6,7]";;
++      - : string = "[1;2;3;4;5;6;7]"
++
++      # Re.replace_string regex ~all:false ~by:";" "[1,2,3,4,5,6,7]";;
++      - : string = "[1;2,3,4,5,6,7]"
++    ]} *)
++val replace_string
++  :  ?pos:int (** Default: 0 *)
++  -> ?len:int
++  -> ?all:bool (** Default: true. Otherwise only replace first occurrence *)
++  -> Compile.re (** matched groups *)
++  -> by:string (** replacement string *)
++  -> string (** string to replace in *)
++  -> string
+diff --git a/lib/slice.mli b/lib/slice.mli
+new file mode 100644
+index 0000000..67d9ec2
+--- /dev/null
++++ b/lib/slice.mli
+@@ -0,0 +1,12 @@
++type t =
++  { s : string
++  ; pos : int
++  ; len : int
++  }
++
++module L : sig
++  type nonrec t = t list
++
++  val get_substring : t -> start:int -> stop:int -> string
++  val drop_rev : t -> int -> t
++end
+diff --git a/lib/str.mli b/lib/str.mli
+index e6df83f..70bcd90 100644
+--- a/lib/str.mli
++++ b/lib/str.mli
+@@ -17,88 +17,87 @@
+ 
+ (** {2 Regular expressions} *)
+ 
+-type regexp
+ (** The type of compiled regular expressions. *)
++type regexp
+ 
+-val regexp: string -> regexp
+ (** Compile a regular expression. The syntax for regular expressions
+-           is the same as in Gnu Emacs. The special characters are
+-           [$^.*+?[]]. The following constructs are recognized:
+-    -          [.     ] matches any character except newline
+-    -          [*     ] (postfix) matches the previous expression zero, one or
+-                    several times
+-    -          [+     ] (postfix) matches the previous expression one or
+-                    several times
+-    -          [?     ] (postfix) matches the previous expression once or
+-                    not at all
+-    -          [[..]  ] character set; ranges are denoted with [-], as in [[a-z]];
+-                    an initial [^], as in [[^0-9]], complements the set
+-    -          [^     ] matches at beginning of line
+-    -          [$     ] matches at end of line
+-    -          [\|    ] (infix) alternative between two expressions
+-    -          [\(..\)] grouping and naming of the enclosed expression
+-    -          [\1    ] the text matched by the first [\(...\)] expression
+-                    ([\2] for the second expression, etc)
+-    -          [\b    ] matches word boundaries
+-    -          [\     ] quotes special characters. *)
+-
+-val regexp_case_fold: string -> regexp
++    is the same as in Gnu Emacs. The special characters are
++    [$^.*+?[]]. The following constructs are recognized:
++    - [.     ] matches any character except newline
++    - [*     ] (postfix) matches the previous expression zero, one or
++      several times
++    - [+     ] (postfix) matches the previous expression one or
++      several times
++    - [?     ] (postfix) matches the previous expression once or
++      not at all
++    - [[..]  ] character set; ranges are denoted with [-], as in [[a-z]];
++      an initial [^], as in [[^0-9]], complements the set
++    - [^     ] matches at beginning of line
++    - [$     ] matches at end of line
++    - [\|    ] (infix) alternative between two expressions
++    - [\(..\)] grouping and naming of the enclosed expression
++    - [\1    ] the text matched by the first [\(...\)] expression
++      ([\2] for the second expression, etc)
++    - [\b    ] matches word boundaries
++    - [\     ] quotes special characters. *)
++val regexp : string -> regexp
++
+ (** Same as [regexp], but the compiled expression will match text
+-           in a case-insensitive way: uppercase and lowercase letters will
+-           be considered equivalent. *)
++    in a case-insensitive way: uppercase and lowercase letters will
++    be considered equivalent. *)
++val regexp_case_fold : string -> regexp
+ 
+-val quote: string -> string
+ (** [Str.quote s] returns a regexp string that matches exactly
+     [s] and nothing else. *)
++val quote : string -> string
+ 
+-val regexp_string: string -> regexp
+ (** [Str.regexp_string s] returns a regular expression
+     that matches exactly [s] and nothing else. *)
++val regexp_string : string -> regexp
+ 
+-val regexp_string_case_fold: string -> regexp
+ (** [Str.regexp_string_case_fold] is similar to [Str.regexp_string], but the regexp
+     matches in a case-insensitive way. *)
++val regexp_string_case_fold : string -> regexp
+ 
+ (** {2 String matching and searching} *)
+ 
+-val string_match: regexp -> string -> int -> bool
+ (** [string_match r s start] tests whether the characters in [s]
+-           starting at position [start] match the regular expression [r].
+-           The first character of a string has position [0], as usual. *)
++    starting at position [start] match the regular expression [r].
++    The first character of a string has position [0], as usual. *)
++val string_match : regexp -> string -> int -> bool
+ 
+-val search_forward: regexp -> string -> int -> int
+ (** [search_forward r s start] searches the string [s] for a substring
+-           matching the regular expression [r]. The search starts at position
+-           [start] and proceeds towards the end of the string.
+-           Return the position of the first character of the matched
+-           substring, or raise [Not_found] if no substring matches. *)
++    matching the regular expression [r]. The search starts at position
++    [start] and proceeds towards the end of the string.
++    Return the position of the first character of the matched
++    substring, or raise [Not_found] if no substring matches. *)
++val search_forward : regexp -> string -> int -> int
+ 
+-val search_backward: regexp -> string -> int -> int
+ (** Same as [search_forward], but the search proceeds towards the
+-           beginning of the string. *)
++    beginning of the string. *)
++val search_backward : regexp -> string -> int -> int
+ 
+-val string_partial_match: regexp -> string -> int -> bool
+ (** Similar to [string_match], but succeeds whenever the argument
+-           string is a prefix of a string that matches.  This includes
+-           the case of a true complete match. *)
++    string is a prefix of a string that matches.  This includes
++    the case of a true complete match. *)
++val string_partial_match : regexp -> string -> int -> bool
+ 
+-val matched_string: string -> string
+ (** [matched_string s] returns the substring of [s] that was matched
+-           by the latest [string_match], [search_forward] or [search_backward].
+-           The user must make sure that the parameter [s] is the same string
+-           that was passed to the matching or searching function. *)
++    by the latest [string_match], [search_forward] or [search_backward].
++    The user must make sure that the parameter [s] is the same string
++    that was passed to the matching or searching function. *)
++val matched_string : string -> string
+ 
+-val match_beginning: unit -> int
+ (** [match_beginning ()] returns the position of the first character
+     of the substring that was matched by [string_match],
+     [search_forward] or [search_backward]. *)
++val match_beginning : unit -> int
+ 
+-val match_end: unit -> int
+ (** [match_end ()] returns the position of the character following the
+     last character of the substring that was matched by [string_match],
+     [search_forward] or [search_backward]. *)
++val match_end : unit -> int
+ 
+-val matched_group: int -> string -> string
+ (** [matched_group n s] returns the substring of [s] that was matched
+     by the [n]th group [\(...\)] of the regular expression during
+     the latest [string_match], [search_forward] or [search_backward].
+@@ -110,109 +109,112 @@ val matched_group: int -> string -> string
+     or repetitions [*].  For instance, the empty string will match
+     [\(a\)*], but [matched_group 1 ""] will raise [Not_found]
+     because the first group itself was not matched. *)
++val matched_group : int -> string -> string
+ 
+-val group_beginning: int -> int
+ (** [group_beginning n] returns the position of the first character
+     of the substring that was matched by the [n]th group of the regular expression.
+     Raises [Not_found] if the [n]th group of the regular expression was not matched. *)
++val group_beginning : int -> int
+ 
+-val group_end: int -> int
+ (** [group_end n] returns the position of the character following
+     the last character of the matched substring.
+     Raises [Not_found] if the [n]th group of the regular expression was not matched. *)
++val group_end : int -> int
+ 
+ (** {2 Replacement} *)
+ 
+-val global_replace: regexp -> string -> string -> string
+ (** [global_replace regexp templ s] returns a string identical to [s],
+     except that all substrings of [s] that match [regexp] have been
+     replaced by [templ]. The replacement template [templ] can contain
+     [\1], [\2], etc; these sequences will be replaced by the text
+     matched by the corresponding group in the regular expression.
+     [\0] stands for the text matched by the whole regular expression. *)
++val global_replace : regexp -> string -> string -> string
+ 
+-val replace_first: regexp -> string -> string -> string
+ (** Same as [global_replace], except that only the first substring
+-   matching the regular expression is replaced. *)
++    matching the regular expression is replaced. *)
++val replace_first : regexp -> string -> string -> string
+ 
+-val global_substitute: regexp -> (string -> string) -> string -> string
+ (** [global_substitute regexp subst s] returns a string identical
+-           to [s], except that all substrings of [s] that match [regexp]
+-           have been replaced by the result of function [subst]. The
+-           function [subst] is called once for each matching substring,
+-           and receives [s] (the whole text) as argument. *)
++    to [s], except that all substrings of [s] that match [regexp]
++    have been replaced by the result of function [subst]. The
++    function [subst] is called once for each matching substring,
++    and receives [s] (the whole text) as argument. *)
++val global_substitute : regexp -> (string -> string) -> string -> string
+ 
+-val substitute_first: regexp -> (string -> string) -> string -> string
+ (** Same as [global_substitute], except that only the first substring
+-           matching the regular expression is replaced. *)
++    matching the regular expression is replaced. *)
++val substitute_first : regexp -> (string -> string) -> string -> string
+ 
+-val replace_matched : string -> string -> string
+ (** [replace_matched repl s] returns the replacement text [repl]
+     in which [\1], [\2], etc. have been replaced by the text
+     matched by the corresponding groups in the most recent matching
+     operation.  [s] must be the same string that was matched during
+     this matching operation. *)
++val replace_matched : string -> string -> string
+ 
+ (** {2 Splitting} *)
+ 
+-val split: regexp -> string -> string list
+ (** [split r s] splits [s] into substrings, taking as delimiters
+     the substrings that match [r], and returns the list of substrings.
+     For instance, [split (regexp "[ \t]+") s] splits [s] into
+     blank-separated words.  An occurrence of the delimiter at the
+     beginning and at the end of the string is ignored. *)
++val split : regexp -> string -> string list
+ 
+-val bounded_split: regexp -> string -> int -> string list
+ (** Same as [split], but splits into at most [n] substrings,
+     where [n] is the extra integer parameter. *)
++val bounded_split : regexp -> string -> int -> string list
+ 
+-val split_delim: regexp -> string -> string list
+ (** Same as [split], but occurrences of the delimiter at the beginning
+     and at the end of the string are recognized and returned as empty strings
+     in the result.
+     For instance, [split_delim (regexp " ") " abc "] returns [[""; "abc"; ""]],
+     while [split] with the same arguments returns [["abc"]]. *)
++val split_delim : regexp -> string -> string list
+ 
+-val bounded_split_delim: regexp -> string -> int -> string list
+ (** Same as [bounded_split] and [split_delim], but occurrences of
+     the delimiter at the beginning and at the end of the string are recognized
+     and returned as empty strings in the result.
+     For instance, [split_delim (regexp " ") " abc "] returns [[""; "abc"; ""]],
+     while [split] with the same arguments returns [["abc"]]. *)
++val bounded_split_delim : regexp -> string -> int -> string list
+ 
+-type split_result = Text of string | Delim of string
++type split_result =
++  | Text of string
++  | Delim of string
+ 
+-val full_split: regexp -> string -> split_result list
+ (** Same as [split_delim], but returns the delimiters
+     as well as the substrings contained between delimiters.
+     The former are tagged [Delim] in the result list;
+     the latter are tagged [Text].
+     For instance, [full_split (regexp "[{}]") "{ab}"] returns
+     [[Delim "{"; Text "ab"; Delim "}"]]. *)
++val full_split : regexp -> string -> split_result list
+ 
+-val bounded_full_split: regexp -> string -> int -> split_result list
+ (** Same as [split_delim] and [bounded_split_delim], but returns
+     the delimiters as well as the substrings contained between delimiters.
+     The former are tagged [Delim] in the result list;
+     the latter are tagged [Text].
+     For instance, [full_split (regexp "[{}]") "{ab}"] returns
+     [[Delim "{"; Text "ab"; Delim "}"]]. *)
++val bounded_full_split : regexp -> string -> int -> split_result list
+ 
+ (** {2 Extracting substrings} *)
+ 
+-val string_before: string -> int -> string
+ (** [string_before s n] returns the substring of all characters of [s]
+-   that precede position [n] (excluding the character at
+-   position [n]). *)
++    that precede position [n] (excluding the character at
++    position [n]). *)
++val string_before : string -> int -> string
+ 
+-val string_after: string -> int -> string
+ (** [string_after s n] returns the substring of all characters of [s]
+     that follow position [n] (including the character at
+     position [n]). *)
++val string_after : string -> int -> string
+ 
+-val first_chars: string -> int -> string
+ (** [first_chars s n] returns the first [n] characters of [s].
+     This is the same function as [string_before]. *)
++val first_chars : string -> int -> string
+ 
+-val last_chars: string -> int -> string
+ (** [last_chars s n] returns the last [n] characters of [s]. *)
++val last_chars : string -> int -> string
+diff --git a/lib/view.mli b/lib/view.mli
+new file mode 100644
+index 0000000..d069f8c
+--- /dev/null
++++ b/lib/view.mli
+@@ -0,0 +1,58 @@
++(** A view of the top-level of a regex. This type is unstable and may change *)
++
++module Cset : sig
++  type t = Cset.t
++
++  module Range : sig
++    type t
++
++    val first : t -> Char.t
++    val last : t -> Char.t
++  end
++
++  val view : t -> Range.t list
++end
++
++module Sem : sig
++  type t =
++    [ `Longest
++    | `Shortest
++    | `First
++    ]
++end
++
++module Rep_kind : sig
++  type t =
++    [ `Greedy
++    | `Non_greedy
++    ]
++end
++
++type t =
++  | Set of Cset.t
++  | Sequence of Ast.t list
++  | Alternative of Ast.t list
++  | Repeat of Ast.t * int * int option
++  | Beg_of_line
++  | End_of_line
++  | Beg_of_word
++  | End_of_word
++  | Not_bound
++  | Beg_of_str
++  | End_of_str
++  | Last_end_of_line
++  | Start
++  | Stop
++  | Sem of Sem.t * Ast.t
++  | Sem_greedy of Rep_kind.t * Ast.t
++  | Group of string option * Ast.t
++  | No_group of Ast.t
++  | Nest of Ast.t
++  | Case of Ast.t
++  | No_case of Ast.t
++  | Intersection of Ast.t list
++  | Complement of Ast.t list
++  | Difference of Ast.t * Ast.t
++  | Pmark of Pmark.t * Ast.t
++
++val view : Ast.t -> t

@@ -1,0 +1,325 @@
+
+module Pmark = struct
+  type t = int
+  let equal (x : int) (y : int) = x = y
+  let compare (x : int) (y : int) = compare x y
+  let r = ref 0
+  let gen () = incr r ; !r
+
+  let pp = Format.pp_print_int
+end
+
+include Pmark
+module Set = Set.Make(Pmark)
+
+type t = int
+let equal (x : int) (y : int) = x = y
+let compare (x : int) (y : int) = compare x y
+let to_int x = x
+let pp = Format.pp_print_int
+
+let intersect x y = x land y <> 0
+let (++) x y = x lor y
+
+let dummy = -1
+let inexistant = 1
+let letter = 2
+let not_letter = 4
+let newline = 8
+let lastnewline = 16
+let search_boundary = 32
+
+let from_char = function
+  (* Should match [cword] definition *)
+  | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\170' | '\181' | '\186'
+  | '\192'..'\214' | '\216'..'\246' | '\248'..'\255' ->
+    letter
+  | '\n' ->
+    not_letter ++ newline
+  | _ ->
+    not_letter
+(* In reality, this can really be represented as a bool array.
+
+   The representation is best thought of as a list of all chars along with a
+   flag:
+
+   (a, 0), (b, 1), (c, 0), (d, 0), ...
+
+   characters belonging to the same color are represented by sequnces of
+   characters with the flag set to 0.
+*)
+
+type t = Bytes.t
+
+let make () = Bytes.make 257 '\000'
+
+let flatten cm =
+  let c = Bytes.create 256 in
+  let color_repr = Bytes.create 256 in
+  let v = ref 0 in
+  Bytes.set c 0 '\000';
+  Bytes.set color_repr 0 '\000';
+  for i = 1 to 255 do
+    if Bytes.get cm i <> '\000' then incr v;
+    Bytes.set c i (Char.chr !v);
+    Bytes.set color_repr !v (Char.chr i)
+  done;
+  (Bytes.unsafe_to_string c, Bytes.sub_string color_repr 0 (!v + 1), !v + 1)
+
+(* mark all the endpoints of the intervals of the char set with the 1 byte *)
+let split s cm =
+  Cset.iter s ~f:(fun i j ->
+      Bytes.set cm i '\001';
+      Bytes.set cm (j + 1) '\001';
+    )
+  incr ids;
+  { id = !ids; def = def }
+
+let empty ids = mk_expr ids (Alt [])
+
+let cst ids s =
+  if Cset.is_empty s
+  then empty ids
+  else mk_expr ids (Cst s)
+
+let alt ids = function
+  | []  -> empty ids
+  | [c] -> c
+  | l   -> mk_expr ids (Alt l)
+
+let seq ids kind x y =
+  match x.def, y.def with
+    Alt [], _                 -> x
+  | _, Alt []                 -> y
+  | Eps, _                    -> y
+  | _, Eps when kind = `First -> x
+  | _                         -> mk_expr ids (Seq (kind, x, y))
+
+let is_eps expr =
+  match expr.def with
+  | Eps -> true
+  | _ -> false
+
+let eps ids = mk_expr ids Eps
+
+let rep ids kind sem x = mk_expr ids (Rep (kind, sem, x))
+
+let mark ids m = mk_expr ids (Mark m)
+
+let pmark ids i = mk_expr ids (Pmark i)
+
+let erase ids m m' = mk_expr ids (Erase (m, m'))
+
+let before ids c = mk_expr ids (Before c)
+
+let after ids c = mk_expr ids (After c)
+
+(****)
+
+let rec rename ids x =
+  match x.def with
+    Cst _ | Eps | Mark _ | Pmark _ | Erase _ | Before _ | After _ ->
+    mk_expr ids x.def
+  | Alt l ->
+    mk_expr ids (Alt (List.map (rename ids) l))
+  | Seq (k, y, z) ->
+    mk_expr ids (Seq (k, rename ids y, rename ids z))
+  | Rep (g, k, y) ->
+    mk_expr ids (Rep (g, k, rename ids y))
+
+(****)
+
+type hash = int
+type mark_infos = int array
+type status = Failed | Match of mark_infos * Pmark.Set.t | Running
+
+module E = struct
+  type t =
+    | TSeq of t list * expr * sem
+    | TExp of Marks.t * expr
+    | TMatch of Marks.t
+
+  let rec equal l1 l2 =
+    match l1, l2 with
+    | [], [] ->
+      true
+    | TSeq (l1', e1, _) :: r1, TSeq (l2', e2, _) :: r2 ->
+      e1.id = e2.id && equal l1' l2' && equal r1 r2
+    | TExp (marks1, e1) :: r1, TExp (marks2, e2) :: r2 ->
+      e1.id = e2.id && marks1 = marks2 && equal r1 r2
+    | TMatch marks1 :: r1, TMatch marks2 :: r2 ->
+      marks1 = marks2 && equal r1 r2
+    | _ ->
+      false
+
+  let rec hash l accu =
+    match l with
+    | [] ->
+      accu
+    | TSeq (l', e, _) :: r ->
+      hash r (hash_combine 0x172a1bce (hash_combine e.id (hash l' accu)))
+    | TExp (marks, e) :: r ->
+      hash r
+        (hash_combine 0x2b4c0d77 (hash_combine e.id (Marks.hash marks accu)))
+    | TMatch marks :: r ->
+      hash r (hash_combine 0x1c205ad5 (Marks.hash marks accu))
+
+  let texp marks x = TExp (marks, x)
+
+  let tseq kind x y rem =
+    match x with
+      []                              -> rem
+    | [TExp (marks, {def = Eps ; _})] -> TExp (marks, y) :: rem
+    | _                               -> TSeq (x, y, kind) :: rem
+
+  let rec print_state_rec ch e y =
+    match e with
+    | TMatch marks ->
+      Format.fprintf ch "@[<2>(Match@ %a)@]" Marks.pp_marks marks
+    | TSeq (l', x, _kind) ->
+      Format.fprintf ch "@[<2>(Seq@ ";
+      print_state_lst ch l' x;
+      Format.fprintf ch "@ %a)@]" pp x
+    | TExp (marks, {def = Eps; _}) ->
+      Format.fprintf ch "@[<2>(Exp@ %d@ (%a)@ (eps))@]" y.id Marks.pp_marks marks
+    | TExp (marks, x) ->
+      Format.fprintf ch "@[<2>(Exp@ %d@ (%a)@ %a)@]" x.id Marks.pp_marks marks pp x
+
+  and print_state_lst ch l y =
+    match l with
+      [] ->
+      Format.fprintf ch "()"
+    | e :: rem ->
+      print_state_rec ch e y;
+      List.iter
+        (fun e ->
+           Format.fprintf ch "@ | ";
+           print_state_rec ch e y)
+        rem
+
+  let pp ch t = print_state_lst ch [t] { id = 0; def = Eps }
+end
+
+module State = struct
+  type t =
+    { idx: idx
+    ; category: Category.t
+    ; desc: E.t list
+    ; mutable status: status option
+    ; hash: hash }
+
+  let dummy =
+    { idx = -1
+    ; category = Category.dummy
+    ; desc = []
+    ; status = None
+    ; hash = -1 }
+
+  let hash idx cat desc =
+    E.hash desc (hash_combine idx (hash_combine (Category.to_int cat) 0)) land 0x3FFFFFFF
+
+  let mk idx cat desc =
+    { idx
+    ; category = cat
+    ; desc
+    ; status = None
+    ; hash = hash idx cat desc}
+
+  let create cat e = mk 0 cat [E.TExp (Marks.empty, e)]
+
+  let equal x y =
+    (x.hash : int) = y.hash && (x.idx : int) = y.idx &&
+    Category.equal x.category y.category && E.equal x.desc y.desc
+
+  let compare x y =
+    let c = compare (x.hash : int) y.hash in
+    if c <> 0 then c else
+      let c = Category.compare x.category y.category in
+      if c <> 0 then c else
+        compare x.desc y.desc
+
+  type t' = t
+  module Table = Hashtbl.Make(
+    struct
+      type t = t'
+      let equal = equal
+      let hash t = t.hash
+    end)
+end
+
+(**** Find a free index ****)
+
+type working_area = bool array ref
+
+let create_working_area () = ref [| false |]
+
+let index_count w = Array.length !w
+
+let reset_table a = Array.fill a 0 (Array.length a) false
+
+let rec mark_used_indices tbl =
+  List.iter (function
+      | E.TSeq (l, _, _) -> mark_used_indices tbl l
+      | E.TExp (marks, _)
+      | E.TMatch marks ->
+        List.iter (fun (_, i) -> if i >= 0 then tbl.(i) <- true)
+          marks.Marks.marks)
+
+let rec find_free tbl idx len =
+  if idx = len || not tbl.(idx) then idx else find_free tbl (idx + 1) len
+
+let free_index tbl_ref l =
+  let tbl = !tbl_ref in
+  reset_table tbl;
+  mark_used_indices tbl l;
+  let len = Array.length tbl in
+  let idx = find_free tbl 0 len in
+  if idx = len then tbl_ref := Array.make (2 * len) false;
+  idx
+
+(**** Computation of the next state ****)
+
+let remove_matches = List.filter (function E.TMatch _ -> false | _ -> true)
+
+let rec split_at_match_rec l' = function
+  | []            -> assert false
+  | E.TMatch _ :: r -> (List.rev l', remove_matches r)
+  | x :: r        -> split_at_match_rec (x :: l') r
+
+let split_at_match l = split_at_match_rec [] l
+
+let rec remove_duplicates prev l y =
+  match l with
+    [] ->
+    ([], prev)
+  | E.TMatch _ as x :: _ -> (* Truncate after first match *)
+    ([x], prev)
+  | E.TSeq (l', x, kind) :: r ->
+    let (l'', prev') = remove_duplicates prev l' x in
+    let (r', prev'') = remove_duplicates prev' r y in
+    (E.tseq kind l'' x r', prev'')
+  | E.TExp (_marks, {def = Eps; _}) as e :: r ->
+    if List.memq y.id prev then
+      remove_duplicates prev r y
+    else
+      let (r', prev') = remove_duplicates (y.id :: prev) r y in
+      (e :: r', prev')
+  | E.TExp (_marks, x) as e :: r ->
+    if List.memq x.id prev then
+      remove_duplicates prev r y
+    else
+      let (r', prev') = remove_duplicates (x.id :: prev) r y in
+      (e :: r', prev')
+
+let rec set_idx idx = function
+  | [] ->
+    []
+  | E.TMatch marks :: r ->
+    E.TMatch (Marks.marks_set_idx marks idx) :: set_idx idx r
+  | E.TSeq (l', x, kind) :: r ->
+    E.TSeq (set_idx idx l', x, kind) :: set_idx idx r
+  | E.TExp (marks, x) :: r ->
+    E.TExp ((Marks.marks_set_idx marks idx), x) :: set_idx idx r
+
+let filter_marks b e marks =
+  {marks with Marks.marks = List.filter (fun (i, _) -> i < b || i > e) marks.Marks.marks }

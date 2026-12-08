@@ -1,0 +1,330 @@
+(* Result of a successful match. *)
+type t =
+  { s : string
+  ; marks : Automata.mark_infos
+  ; pmarks : Pmark.Set.t
+  ; gpos : int array
+  ; gcount : int
+  }
+
+let offset t i =
+  if 2 * i + 1 >= Array.length t.marks then raise Not_found;
+  let m1 = t.marks.(2 * i) in
+  if m1 = -1 then raise Not_found;
+  let p1 = t.gpos.(m1) in
+  let p2 = t.gpos.(t.marks.(2 * i + 1)) in
+  (p1, p2)
+
+let get t i =
+  let (p1, p2) = offset t i in
+  String.sub t.s p1 (p2 - p1)
+
+let start subs i = fst (offset subs i)
+
+let stop subs i = snd (offset subs i)
+
+let test t i =
+  if 2 * i >= Array.length t.marks then
+    false
+  else
+    let idx = t.marks.(2 * i) in
+    idx <> -1
+
+let get_opt t i =
+  if test t i
+  then Some (get t i)
+  else None
+
+let dummy_offset = (-1, -1)
+
+let all_offset t =
+  let res = Array.make t.gcount dummy_offset in
+  for i = 0 to Array.length t.marks / 2 - 1 do
+    let m1 = t.marks.(2 * i) in
+    if m1 <> -1 then begin
+      let p1 = t.gpos.(m1) in
+      let p2 = t.gpos.(t.marks.(2 * i + 1)) in
+      res.(i) <- (p1, p2)
+    end
+  done;
+  res
+
+let dummy_string = ""
+
+let all t =
+  let res = Array.make t.gcount dummy_string in
+  for i = 0 to Array.length t.marks / 2 - 1 do
+    let m1 = t.marks.(2 * i) in
+    if m1 <> -1 then begin
+      let p1 = t.gpos.(m1) in
+      let p2 = t.gpos.(t.marks.(2 * i + 1)) in
+      res.(i) <- String.sub t.s p1 (p2 - p1)
+    end
+  done;
+  res
+
+let pp fmt t =
+  let matches =
+    let offsets = all_offset t in
+    let strs = all t in
+    Array.to_list (
+      Array.init (Array.length strs) (fun i -> strs.(i), offsets.(i))
+    ) in
+  let open Fmt in
+  let pp_match fmt (str, (start, stop)) =
+    fprintf fmt "@[(%s (%d %d))@]" str start stop in
+  sexp fmt "Group" (list pp_match) matches
+
+let nb_groups t = t.gcount
+===MLI===
+(* Result of a successful match. *)
+type t =
+  { s : string
+  (* Input string. Matched strings are substrings of s *)
+
+  ; marks : Automata.mark_infos
+  (* Mapping from group indices to positions in gpos. group i has positions 2*i
+     - 1, 2*i + 1 in gpos. If the group wasn't matched, then its corresponding
+     values in marks will be -1,-1 *)
+
+  ; pmarks : Pmark.Set.t
+  (* Marks positions. i.e. those marks created with Re.marks *)
+
+  ; gpos : int array
+  (* Group positions. Adjacent elements are (start, stop) of group match.
+     indexed by the values in marks. So group i in an re would be the substring:
+
+     start = t.gpos.(marks.(2*i)) - 1
+     stop = t.gpos.(marks.(2*i + 1)) - 1 *)
+
+  ; gcount : int
+  (* Number of groups the regular expression contains. Matched or not *)
+  }
+
+(** Information about groups in a match. *)
+
+val get : t -> int -> string
+(** Raise [Not_found] if the group did not match *)
+
+val get_opt : t -> int -> string option
+(** Similar to {!get}, but returns an option instead of using an exception. *)
+
+val offset : t -> int -> int * int
+(** Raise [Not_found] if the group did not match *)
+
+val start : t -> int -> int
+(** Return the start of the match. Raise [Not_found] if the group did not match. *)
+
+val stop : t -> int -> int
+(** Return the end of the match. Raise [Not_found] if the group did not match. *)
+
+val all : t -> string array
+(** Return the empty string for each group which did not match *)
+
+val all_offset : t -> (int * int) array
+(** Return [(-1,-1)] for each group which did not match *)
+
+val test : t -> int -> bool
+(** Test whether a group matched *)
+
+val nb_groups : t -> int
+(** Returns the total number of groups defined - matched or not.
+    This function is experimental. *)
+
+val pp : Format.formatter -> t -> unit
+===
+module Re = Core
+
+exception Parse_error = Perl.Parse_error
+exception Not_supported = Perl.Not_supported
+
+type regexp = Re.re
+
+type flag = [ `CASELESS | `MULTILINE | `ANCHORED | `DOTALL ]
+
+type split_result =
+  | Text  of string
+  | Delim of string
+  | Group of int * string
+  | NoGroup
+
+type groups = Core.Group.t
+
+let re ?(flags = []) pat =
+  let opts = List.map (function
+    | `CASELESS -> `Caseless
+    | `MULTILINE -> `Multiline
+    | `ANCHORED -> `Anchored
+    | `DOTALL -> `Dotall
+  ) flags in
+  Perl.re ~opts pat
+
+let regexp ?flags pat = Re.compile (re ?flags pat)
+
+let extract ~rex s =
+  Re.Group.all (Re.exec rex s)
+
+let exec ~rex ?pos s =
+  Re.exec rex ?pos s
+
+let get_substring s i =
+  Re.Group.get s i
+
+let names rex =
+  Re.group_names rex
+  |> List.map fst
+  |> Array.of_list
+
+let get_named_substring rex name s =
+  let rec loop = function
+    | [] -> raise Not_found
+    | (n, i) :: rem when n = name ->
+       begin
+         try get_substring s i
+         with Not_found -> loop rem
+       end
+    | _ :: rem -> loop rem
+  in
+  loop (Re.group_names rex)
+
+let get_substring_ofs s i =
+  Re.Group.offset s i
+
+let pmatch ~rex s =
+  Re.execp rex s
+
+let substitute ~rex ~subst str =
+  let b = Buffer.create 1024 in
+  let rec loop pos =
+    if pos >= String.length str then
+      Buffer.contents b
+    else if Re.execp ~pos rex str then (
+      let ss = Re.exec ~pos rex str in
+      let start, fin = Re.Group.offset ss 0 in
+      let pat = Re.Group.get ss 0 in
+      Buffer.add_substring b str pos (start - pos);
+      Buffer.add_string b (subst pat);
+      loop fin
+    ) else (
+      Buffer.add_substring b str pos (String.length str - pos);
+      loop (String.length str)
+    )
+  in
+  loop 0
+
+let split ~rex str =
+  let rec loop accu pos =
+    if pos >= String.length str then
+      List.rev accu
+    else if Re.execp ~pos rex str then (
+      let ss = Re.exec ~pos rex str in
+      let start, fin = Re.Group.offset ss 0 in
+      let s = String.sub str pos (start - pos) in
+      loop (s :: accu) fin
+    ) else (
+      let s = String.sub str pos (String.length str - pos) in
+      loop (s :: accu) (String.length str)
+    ) in
+  loop [] 0
+
+(* From PCRE *)
+let string_unsafe_sub s ofs len =
+  let r = Bytes.create len in
+  Bytes.unsafe_blit s ofs r 0 len;
+  Bytes.unsafe_to_string r
+
+let quote s =
+  let len = String.length s in
+  let buf = Bytes.create (len lsl 1) in
+  let pos = ref 0 in
+  for i = 0 to len - 1 do
+    match String.unsafe_get s i with
+    | '\\' | '^' | '$' | '.' | '[' | '|'
+    | '('  | ')' | '?' | '*' | '+' | '{' as c ->
+      Bytes.unsafe_set buf !pos '\\';
+      incr pos;
+      Bytes.unsafe_set buf !pos c; incr pos
+    | c -> Bytes.unsafe_set buf !pos c; incr pos
+  done;
+  string_unsafe_sub buf 0 !pos
+
+let full_split ?(max=0) ~rex s =
+  if String.length s = 0 then []
+  else if max = 1 then [Text s]
+  else
+    let results = Re.split_full rex s in
+    let matches =
+      List.map (function
+        | `Text s -> [Text s]
+        | `Delim d ->
+          let matches = Re.Group.all_offset d in
+          let delim = Re.Group.get d 0 in
+          (Delim delim)::(
+            let l = ref [] in
+            for i = 1 to Array.length matches - 1 do
+              l :=
+                (if matches.(i) = (-1, -1)
+                 then NoGroup
+                 else Group (i, Re.Group.get d i))
+                ::(!l)
+            done;
+            List.rev !l)) results in
+    List.concat matches
+
+
+type substrings = Group.t
+===MLI===
+exception Parse_error
+exception Not_supported
+
+type regexp = Core.re
+
+type flag = [ `CASELESS | `MULTILINE | `ANCHORED | `DOTALL ]
+
+type groups = Core.Group.t
+
+(** Result of a {!Pcre.full_split} *)
+type split_result =
+  | Text  of string       (** Text part of splitted string *)
+  | Delim of string       (** Delimiter part of splitted string *)
+  | Group of int * string (** Subgroup of matched delimiter (subgroup_nr, subgroup_str) *)
+  | NoGroup               (** Unmatched subgroup *)
+
+val re : ?flags:(flag list) -> string -> Core.t
+(** [re ~flags s] creates the regexp [s] using the pcre syntax. *)
+
+val regexp : ?flags:(flag list) -> string -> regexp
+(** [re ~flags s] compiles the regexp [s] using the pcre syntax. *)
+
+val extract : rex:regexp -> string -> string array
+(** [extract ~rex s] executes [rex] on [s] and returns the matching groups. *)
+
+val exec : rex:regexp -> ?pos:int -> string -> groups
+(** Equivalent to {!Core.exec}. *)
+
+val get_substring : groups -> int -> string
+(** Equivalent to {!Core.Group.get}. *)
+
+val names : regexp -> string array
+(** Return the names of named groups. *)
+
+val get_named_substring : regexp -> string -> groups -> string
+(** Return the first matched named group, or raise [Not_found]. *)
+
+val get_substring_ofs : groups -> int -> int * int
+(** Equivalent to {!Core.Group.offset}. *)
+
+val pmatch : rex:regexp -> string -> bool
+(** Equivalent to {!Core.execp}. *)
+
+val substitute : rex:Core.re -> subst:(string -> string) -> string -> string
+
+val full_split : ?max:int -> rex:regexp -> string -> split_result list
+
+val split : rex:regexp -> string -> string list
+
+val quote : string -> string
+
+(** {2 Deprecated} *)
+
+type substrings = Group.t

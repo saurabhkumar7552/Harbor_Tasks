@@ -1,0 +1,65 @@
+
+  let all ?(pos=0) ?len re s : _ Seq.t =
+    let limit = limit_of_len ~pos ?len s in
+    (* [last_end] is the end of the last non-empty match reported so far
+       (-1 when none). An empty match that starts right where a non-empty
+       match ended is skipped; an empty match at the end of the text is
+       always reported. *)
+    let rec aux pos last_end () =
+      if pos > limit then
+        Seq.Nil (* no more matches *)
+      else
+        match match_str ~groups:true ~partial:false re s
+                ~pos ~len:(limit - pos) with
+        | Match substr ->
+          let p1, p2 = Group.offset substr 0 in
+          if p1 = p2 && p1 = last_end && pos < limit then
+            aux (pos + 1) last_end ()
+          else begin
+            let next, last_end =
+              if p1 = p2 then p2 + 1, last_end else p2, p2 in
+            Seq.Cons (substr, aux next last_end)
+          end
+        | Running _
+        | Failed -> Seq.Nil
+    in
+    aux pos (-1)
+
+  let matches ?pos ?len re s : _ Seq.t =
+    all ?pos ?len re s
+    |> Seq.map (fun sub -> Group.get sub 0)
+
+  let split_full ?(pos=0) ?len re s : _ Seq.t =
+    let limit = limit_of_len ~pos ?len s in
+    (* i: start of the pending text chunk
+       pos: position where the search for the next match starts
+       last_end: end of the last non-empty match (see [all]) *)
+    let rec aux i pos last_end () =
+      if pos > limit then
+        if i < limit then
+          let sub = String.sub s i (limit - i) in
+          Seq.Cons (`Text sub, fun () -> Seq.Nil)
+        else Seq.Nil
+      else
+        match match_str ~groups:true ~partial:false re s ~pos
+                      ~len:(limit - pos) with
+        | Match substr ->
+          let p1, p2 = Group.offset substr 0 in
+          if p1 = p2 && p1 = last_end && pos < limit then
+            (* Empty match right after a non-empty match: skip it. *)
+            aux i (pos + 1) last_end ()
+          else begin
+            let next, last_end =
+              if p1 = p2 then p2 + 1, last_end else p2, p2 in
+            let tail = aux p2 next last_end in
+            if p1 > i then
+              let text = String.sub s i (p1 - i) in
+              Seq.Cons (`Text text, fun () -> Seq.Cons (`Delim substr, tail))
+            else
+              Seq.Cons (`Delim substr, tail)
+          end
+        | Running _
+        | Failed ->
+          if i < limit
+          then (
+            let text = String.sub s i (limit - i) in

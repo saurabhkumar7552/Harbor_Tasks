@@ -1,0 +1,215 @@
+include Core
+
+module Emacs = Emacs
+module Glob = Glob
+module Perl = Perl
+module Pcre = Pcre
+module Posix = Posix
+module Str = Str
+---
+(library
+ (name re)
+ (synopsis "Pure OCaml regular expression library")
+ (libraries seq)
+ (public_name re))
+---
+(*
+   RE - A regular expression library
+
+   Copyright (C) 2001 Jerome Vouillon
+   email: Jerome.Vouillon@pps.jussieu.fr
+
+   This library is free software; you can redistribute it and/or
+   modify it under the terms of the GNU Lesser General Public
+   License as published by the Free Software Foundation, with
+   linking exception; either version 2.1 of the License, or (at
+   your option) any later version.
+
+   This library is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+   Lesser General Public License for more details.
+
+   You should have received a copy of the GNU Lesser General Public
+   License along with this library; if not, write to the Free Software
+   Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+*)
+
+(** Module [Re]: code for creating and using regular expressions,
+   independently of regular expression syntax. *)
+
+type t
+(** Regular expression *)
+
+type re
+(** Compiled regular expression *)
+
+(** Manipulate matching groups. *)
+module Group : sig
+  type t
+  (** Information about groups in a match. As is conventional, every
+      match implicitly has a group 0 that covers the whole match, and
+      explicit groups are numbered from 1. *)
+
+  val get : t -> int -> string
+  (** Raise [Not_found] if the group did not match *)
+
+  val get_opt : t -> int -> string option
+  (** Similar to {!get}, but returns an option instead of using an exception. *)
+
+  val offset : t -> int -> int * int
+  (** Raise [Not_found] if the group did not match *)
+
+  val start : t -> int -> int
+  (** Return the start of the match. Raise [Not_found] if the group did not match. *)
+
+  val stop : t -> int -> int
+  (** Return the end of the match. Raise [Not_found] if the group did not match. *)
+
+  val all : t -> string array
+  (** Return the empty string for each group which did not match *)
+
+  val all_offset : t -> (int * int) array
+  (** Return [(-1,-1)] for each group which did not match *)
+
+  val test : t -> int -> bool
+  (** Test whether a group matched *)
+
+  val nb_groups : t -> int
+  (** Returns the total number of groups defined - matched or not.
+      This function is experimental. *)
+
+  val pp : Format.formatter -> t -> unit
+end
+type groups = Group.t [@@ocaml.deprecated "Use Group.t"]
+
+(** {2 Compilation and execution of a regular expression} *)
+
+val compile : t -> re
+(** Compile a regular expression into an executable version that can be
+    used to match strings, e.g. with {!exec}. *)
+
+val group_count : re -> int
+(** Return the number of capture groups (including the one
+    corresponding to the entire regexp). *)
+
+val group_names : re -> (string * int) list
+(** Return named capture groups with their index. *)
+
+val exec :
+  ?pos:int ->    (** Default: 0 *)
+  ?len:int ->    (** Default: -1 (until end of string) *)
+  re -> string -> Group.t
+(** [exec re str] searches [str] for a match of the compiled expression [re],
+    and returns the matched groups if any.
+
+    More specifically, when a match exists, [exec] returns a match that
+    starts at the earliest position possible. If multiple such matches are
+    possible, the one specified by the match semantics described below is
+    returned.
+
+    {5 Examples:}
+    {[
+        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+        val regex : re = <abstr>
+
+        # Re.exec regex "// a C comment";;
+        - : Re.substrings = <abstr>
+
+        # Re.exec regex "# a C comment?";;
+        Exception: Not_found
+
+        # Re.exec ~pos:1 regex "// a C comment";;
+        Exception: Not_found
+    ]}
+
+
+    @param pos optional beginning of the string (default 0)
+    @param len length of the substring of [str] that can be matched (default [-1],
+      meaning to the end of the string)
+    @raise Not_found if the regular expression can't be found in [str]
+*)
+
+val exec_opt :
+  ?pos:int ->    (** Default: 0 *)
+  ?len:int ->    (** Default: -1 (until end of string) *)
+  re -> string -> Group.t option
+(** Similar to {!exec}, but returns an option instead of using an exception.
+
+    {5 Examples:}
+    {[
+        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+        val regex : re = <abstr>
+
+        # Re.exec_opt regex "// a C comment";;
+        - : Re.substrings option = Some <abstr>
+
+        # Re.exec_opt regex "# a C comment?";;
+        - : Re.substrings option = None
+
+        # Re.exec_opt ~pos:1 regex "// a C comment";;
+        - : Re.substrings option = None
+    ]}
+*)
+
+val execp :
+  ?pos:int ->    (** Default: 0 *)
+  ?len:int ->    (** Default: -1 (until end of string) *)
+  re -> string -> bool
+(** Similar to {!exec}, but returns [true] if the expression matches,
+    and [false] if it doesn't. This function is more efficient than
+    calling {!exec} or {!exec_opt} and ignoring the returned group.
+
+    {5 Examples:}
+    {[
+        # let regex = Re.compile Re.(seq [str "//"; rep print ]);;
+        val regex : re = <abstr>
+
+        # Re.execp regex "// a C comment";;
+        - : bool = true
+
+        # Re.execp ~pos:1 regex "// a C comment";;
+        - : bool = false
+    ]}
+ *)
+
+val exec_partial :
+  ?pos:int ->    (** Default: 0 *)
+  ?len:int ->    (** Default: -1 (until end of string) *)
+  re -> string -> [ `Full | `Partial | `Mismatch ]
+(** More detailed version of {!execp}. [`Full] is equivalent to [true],
+   while [`Mismatch] and [`Partial] are equivalent to [false], but [`Partial]
+   indicates the input string could be extended to create a match.
+
+    {5 Examples:}
+    {[
+        # let regex = Re.compile Re.(seq [bos; str "// a C comment"]);;
+        val regex : re = <abstr>
+
+        # Re.exec_partial regex "// a C comment here.";;
+        - : [ `Full | `Mismatch | `Partial ] = `Full
+
+        # Re.exec_partial regex "// a C comment";;
+        - : [ `Full | `Mismatch | `Partial ] = `Partial
+
+        # Re.exec_partial regex "//";;
+        - : [ `Full | `Mismatch | `Partial ] = `Partial
+
+        # Re.exec_partial regex "# a C comment?";;
+        - : [ `Full | `Mismatch | `Partial ] = `Mismatch
+    ]}
+*)
+
+val exec_partial_detailed :
+  ?pos:int ->    (** Default: 0 *)
+  ?len:int ->    (** Default: -1 (until end of string) *)
+  re -> string -> [ `Full of Group.t | `Partial of int | `Mismatch ]
+(** More detailed version of {!exec_opt}. [`Full group] is equivalent to [Some group],
+   while [`Mismatch] and [`Partial _] are equivalent to [None], but [`Partial position]
+   indicates that the input string could be extended to create a match, and no match could
+   start in the input string before the given position.
+   This could be used to not have to search the entirety of the input if more
+   becomes available, and use the given position as the [?pos] argument.
+*)
+
+(** Marks *)

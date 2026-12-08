@@ -1,0 +1,428 @@
+  {marks with Marks.marks = List.filter (fun (i, _) -> i < b || i > e) marks.Marks.marks }
+
+let rec delta_1 marks c ~next_cat ~prev_cat x rem =
+  (*Format.eprintf "%d@." x.id;*)
+  match x.def with
+    Cst s ->
+    if Cset.mem c s then E.texp marks eps_expr :: rem else rem
+  | Alt l ->
+    delta_2 marks c ~next_cat ~prev_cat l rem
+  | Seq (kind, y, z) ->
+    let y' = delta_1 marks c ~next_cat ~prev_cat y [] in
+    delta_seq c ~next_cat ~prev_cat kind y' z rem
+  | Rep (rep_kind, kind, y) ->
+    let y' = delta_1 marks c ~next_cat ~prev_cat y [] in
+    let (y'', marks') =
+      match
+        first
+          (function E.TMatch marks -> Some marks | _ -> None) y'
+      with
+        None        -> (y', marks)
+      | Some marks' -> (remove_matches y', marks')
+    in
+    begin match rep_kind with
+        `Greedy     -> E.tseq kind y'' x (E.TMatch marks' :: rem)
+      | `Non_greedy -> E.TMatch marks :: E.tseq kind y'' x rem
+    end
+  | Eps ->
+    E.TMatch marks :: rem
+  | Mark i ->
+    let marks = { marks with Marks.marks = (i, -1) :: List.remove_assq i marks.Marks.marks } in
+    E.TMatch marks :: rem
+  | Pmark i ->
+    let marks = { marks with Marks.pmarks = Pmark.Set.add i marks.Marks.pmarks } in
+    E.TMatch marks :: rem
+  | Erase (b, e) ->
+    E.TMatch (filter_marks b e marks) :: rem
+  | Before cat'' ->
+    if Category.intersect next_cat cat'' then E.TMatch marks :: rem else rem
+  | After cat'' ->
+    if Category.intersect prev_cat cat'' then E.TMatch marks :: rem else rem
+
+and delta_2 marks c ~next_cat ~prev_cat l rem =
+  match l with
+    []     -> rem
+  | y :: r ->
+    delta_1 marks c ~next_cat ~prev_cat y
+      (delta_2 marks c ~next_cat ~prev_cat r rem)
+
+and delta_seq c ~next_cat ~prev_cat kind y z rem =
+  match
+    first (function E.TMatch marks -> Some marks | _ -> None) y
+  with
+    None ->
+    E.tseq kind y z rem
+  | Some marks ->
+    match kind with
+      `Longest ->
+      E.tseq kind (remove_matches y) z
+        (delta_1 marks c ~next_cat ~prev_cat z rem)
+    | `Shortest ->
+      delta_1 marks c ~next_cat ~prev_cat z
+        (E.tseq kind (remove_matches y) z rem)
+    | `First ->
+      let (y', y'') = split_at_match y in
+      E.tseq kind y' z
+        (delta_1 marks c ~next_cat ~prev_cat z (E.tseq kind y'' z rem))
+
+let rec delta_3 c ~next_cat ~prev_cat x rem =
+  match x with
+    E.TSeq (y, z, kind) ->
+    let y' = delta_4 c ~next_cat ~prev_cat y [] in
+    delta_seq c ~next_cat ~prev_cat kind y' z rem
+  | E.TExp (marks, e) ->
+    delta_1 marks c ~next_cat ~prev_cat e rem
+  | E.TMatch _ ->
+    x :: rem
+
+and delta_4 c ~next_cat ~prev_cat l rem =
+  match l with
+    []     -> rem
+  | y :: r ->
+    delta_3 c ~next_cat ~prev_cat y
+      (delta_4 c ~next_cat ~prev_cat r rem)
+
+let delta tbl_ref next_cat char st =
+  let prev_cat = st.State.category in
+  let (expr', _) =
+    remove_duplicates []
+      (delta_4 char ~next_cat ~prev_cat st.State.desc [])
+      eps_expr in
+  let idx = free_index tbl_ref expr' in
+  let expr'' = set_idx idx expr' in
+  State.mk idx next_cat expr''
+
+(****)
+
+let rec red_tr = function
+  | [] | [_] as l ->
+    l
+  | ((s1, st1) as tr1) :: ((s2, st2) as tr2) :: rem ->
+    if State.equal st1 st2 then
+      red_tr ((Cset.union s1 s2, st1) :: rem)
+    else
+      tr1 :: red_tr (tr2 :: rem)
+
+let simpl_tr l =
+  List.sort
+    (fun (s1, _) (s2, _) -> compare s1 s2)
+    (red_tr (List.sort (fun (_, st1) (_, st2) -> State.compare st1 st2) l))
+
+(****)
+
+let prepend_deriv = List.fold_right (fun (s, x) l -> Cset.prepend s x l)
+
+let rec restrict s = function
+  | [] -> []
+  | (s', x') :: rem ->
+    let s'' = Cset.inter s s' in
+    if Cset.is_empty s''
+    then restrict s rem
+    else (s'', x') :: restrict s rem
+
+let rec remove_marks b e rem =
+  if b > e then rem else remove_marks b (e - 1) ((e, -2) :: rem)
+
+let rec prepend_marks_expr m = function
+  | E.TSeq (l, e', s) -> E.TSeq (prepend_marks_expr_lst m l, e', s)
+  | E.TExp (m', e')   -> E.TExp (Marks.merge m m', e')
+  | E.TMatch m'       -> E.TMatch (Marks.merge m m')
+
+and prepend_marks_expr_lst m l =
+  List.map (prepend_marks_expr m) l
+
+let prepend_marks m =
+  List.map (fun (s, x) -> (s, prepend_marks_expr_lst m x))
+
+let rec deriv_1 all_chars categories marks cat x rem =
+  match x.def with
+  | Cst s ->
+    Cset.prepend s [E.texp marks eps_expr] rem
+  | Alt l ->
+    deriv_2 all_chars categories marks cat l rem
+  | Seq (kind, y, z) ->
+    let y' = deriv_1 all_chars categories marks cat y [(all_chars, [])] in
+    deriv_seq all_chars categories cat kind y' z rem
+  | Rep (rep_kind, kind, y) ->
+    let y' = deriv_1 all_chars categories marks cat y [(all_chars, [])] in
+    List.fold_right
+      (fun (s, z) rem ->
+         let (z', marks') =
+           match
+             first
+               (function E.TMatch marks -> Some marks | _ -> None)
+               z
+           with
+             None        -> (z, marks)
+           | Some marks' -> (remove_matches z, marks')
+         in
+         Cset.prepend s
+           (match rep_kind with
+              `Greedy     -> E.tseq kind z' x [E.TMatch marks']
+            | `Non_greedy -> E.TMatch marks :: E.tseq kind z' x [])
+           rem)
+      y' rem
+  | Eps ->
+    Cset.prepend all_chars [E.TMatch marks] rem
+  | Mark i ->
+    Cset.prepend all_chars [E.TMatch {marks with Marks.marks = ((i, -1) :: List.remove_assq i marks.Marks.marks)}] rem
+  | Pmark _ ->
+    Cset.prepend all_chars [E.TMatch marks] rem
+  | Erase (b, e) ->
+    Cset.prepend all_chars
+      [E.TMatch {marks with Marks.marks = (remove_marks b e (filter_marks b e marks).Marks.marks)}] rem
+  | Before cat' ->
+    Cset.prepend (List.assq cat' categories) [E.TMatch marks] rem
+  | After cat' ->
+    if Category.intersect cat cat' then Cset.prepend all_chars [E.TMatch marks] rem else rem
+
+and deriv_2 all_chars categories marks cat l rem =
+  match l with
+    []     -> rem
+  | y :: r -> deriv_1 all_chars categories marks cat y
+                (deriv_2 all_chars categories marks cat r rem)
+
+and deriv_seq all_chars categories cat kind y z rem =
+  if
+    List.exists
+      (fun (_s, xl) ->
+         List.exists (function E.TMatch _ -> true | _ -> false) xl)
+      y
+  then
+    let z' = deriv_1 all_chars categories Marks.empty cat z [(all_chars, [])] in
+    List.fold_right
+      (fun (s, y) rem ->
+         match
+           first (function E.TMatch marks -> Some marks | _ -> None)
+             y
+         with
+           None ->
+           Cset.prepend s (E.tseq kind y z []) rem
+         | Some marks ->
+           let z'' = prepend_marks marks z' in
+           match kind with
+             `Longest ->
+             Cset.prepend s (E.tseq kind (remove_matches y) z []) (
+               prepend_deriv (restrict s z'') rem)
+           | `Shortest ->
+             prepend_deriv (restrict s z'') (
+               Cset.prepend s (E.tseq kind (remove_matches y) z []) rem)
+           | `First ->
+             let (y', y'') = split_at_match y in
+             Cset.prepend s (E.tseq kind y' z []) (
+               prepend_deriv (restrict s z'') (
+                 Cset.prepend s (E.tseq kind y'' z []) rem)))
+      y rem
+  else
+    List.fold_right
+      (fun (s, xl) rem -> Cset.prepend s (E.tseq kind xl z []) rem) y rem
+
+let rec deriv_3 all_chars categories cat x rem =
+  match x with
+    E.TSeq (y, z, kind) ->
+    let y' = deriv_4 all_chars categories cat y [(all_chars, [])] in
+    deriv_seq all_chars categories cat kind y' z rem
+  | E.TExp (marks, e) ->
+    deriv_1 all_chars categories marks cat e rem
+  | E.TMatch _ ->
+    Cset.prepend all_chars [x] rem
+
+and deriv_4 all_chars categories cat l rem =
+  match l with
+    []     -> rem
+  | y :: r -> deriv_3 all_chars categories cat y
+                (deriv_4 all_chars categories cat r rem)
+
+let deriv tbl_ref all_chars categories st =
+  let der = deriv_4 all_chars categories st.State.category st.State.desc
+      [(all_chars, [])] in
+  simpl_tr (
+    List.fold_right (fun (s, expr) rem ->
+        let (expr', _) = remove_duplicates [] expr eps_expr in
+(*
+Format.eprintf "@[<3>@[%a@]: %a / %a@]@." Cset.print s print_state expr print_state expr';
+*)
+        let idx = free_index tbl_ref expr' in
+        let expr'' = set_idx idx expr' in
+        List.fold_right (fun (cat', s') rem ->
+            let s'' = Cset.inter s s' in
+            if Cset.is_empty s''
+            then rem
+            else (s'', State.mk idx cat' expr'') :: rem)
+          categories rem) der [])
+
+(****)
+
+let flatten_match m =
+  let ma = List.fold_left (fun ma (i, _) -> max ma i) (-1) m in
+  let res = Array.make (ma + 1) (-1) in
+  List.iter (fun (i, v) -> res.(i) <- v) m;
+  res
+
+let status s =
+  match s.State.status with
+    Some st ->
+    st
+  | None ->
+    let st =
+      match s.State.desc with
+        []              -> Failed
+      | E.TMatch m :: _ -> Match (flatten_match m.Marks.marks, m.Marks.pmarks)
+      | _               -> Running
+    in
+    s.State.status <- Some st;
+    st
+====GLOB
+      if explicit_period then [Re.char '.'] else [];
+    ]
+  )
+
+let enclosed enclosed =
+  match enclosed with
+  | Char c -> Re.char c
+  | Range (low, high) -> Re.rg low high
+
+let enclosed_set ~explicit_slash ~slashes ~explicit_period kind set =
+  let set = List.map enclosed set in
+  let enclosure =
+    match kind with
+    | `Any_of -> Re.alt set
+    | `Any_but -> Re.compl set
+  in
+  Re.inter [enclosure; one ~explicit_slash ~slashes ~explicit_period]
+
+let exactly state c =
+  let slashes = State.slashes state in
+  let am_at_start_of_component = List.mem c slashes in
+  let chars = if am_at_start_of_component then slashes else [c] in
+  State.append state (Re.alt (List.map Re.char chars)) ~am_at_start_of_component
+
+let many_many state =
+  let explicit_period = state.State.period && state.State.pathname in
+  let first_explicit_period = State.explicit_period state in
+  let slashes = State.slashes state in
+  let match_component ~explicit_period =
+    Re.seq [
+      one         ~explicit_slash:true ~slashes ~explicit_period;
+      Re.rep (one ~explicit_slash:true ~slashes ~explicit_period:false);
+    ]
+  in
+  (* We must match components individually when [period] flag is set,
+     making sure to not match ["foo/.bar"]. *)
+  State.append state (
+    Re.seq [
+      Re.opt (match_component ~explicit_period:first_explicit_period);
+      Re.rep (
+        Re.seq [
+          Re.alt (List.map Re.char slashes);
+          Re.opt (match_component ~explicit_period);
+        ]
+      );
+    ])
+
+let many (state : State.t) =
+  let explicit_slash = State.explicit_slash state in
+  let explicit_period = State.explicit_period state in
+  let slashes = State.slashes state in
+  (* Whether we must explicitly match period depends on the surrounding characters, but
+     slashes are easy to explicit match. This conditional splits out some simple cases.
+  *)
+  if not explicit_period then begin
+    State.append state (Re.rep (one ~explicit_slash ~slashes ~explicit_period))
+  end else if not explicit_slash then begin
+    (* In this state, we explicitly match periods only at the very beginning *)
+    State.append state (Re.opt (
+      Re.seq [
+        one         ~explicit_slash:false ~slashes ~explicit_period;
+        Re.rep (one ~explicit_slash:false ~slashes ~explicit_period:false);
+      ]
+    ))
+  end else begin
+    let not_empty =
+      Re.seq [
+        one         ~explicit_slash:true ~slashes ~explicit_period:true;
+        Re.rep (one ~explicit_slash:true ~slashes ~explicit_period:false);
+      ]
+    in
+    (* [maybe_empty] is the default translation of Many, except in some special cases.
+    *)
+    let maybe_empty = Re.opt not_empty in
+    let enclosed_set state kind set =
+      State.append state (Re.alt [
+        enclosed_set kind set ~explicit_slash:true ~slashes ~explicit_period:true;
+        Re.seq [
+          not_empty;
+          (* Since [not_empty] matched, subsequent dots are not leading. *)
+          enclosed_set kind set ~explicit_slash:true ~slashes ~explicit_period:false;
+        ];
+      ])
+    in
+    let rec lookahead state =
+      match State.next state with
+      | None -> State.append state maybe_empty
+      (* glob ** === glob * . *)
+      | Some (Many, state) -> lookahead state
+      | Some (Exactly c, state) ->
+        let state =
+          State.append state
+            (if c = '.'
+             then not_empty
+             else maybe_empty)
+        in
+        exactly state c
+      (* glob *? === glob ?* *)
+      | Some (One, state) -> State.append state not_empty
+      | Some (Any_of enclosed, state) -> enclosed_set state `Any_of enclosed
+      | Some (Any_but enclosed, state) -> enclosed_set state `Any_but enclosed
+      (* * then ** === ** *)
+      | Some (ManyMany, state) -> many_many state
+    in
+    lookahead state
+  end
+
+let piece state piece =
+  let explicit_slash = State.explicit_slash state in
+  let explicit_period = State.explicit_period state in
+  let slashes = State.slashes state in
+  match piece with
+  | One -> State.append state (one ~explicit_slash ~slashes ~explicit_period)
+  | Many -> many state
+  | Any_of enclosed ->
+    State.append state (enclosed_set `Any_of ~explicit_slash ~slashes ~explicit_period enclosed)
+  | Any_but enclosed ->
+    State.append state (enclosed_set `Any_but ~explicit_slash ~slashes ~explicit_period enclosed)
+  | Exactly c -> exactly state c
+  | ManyMany -> many_many state
+
+let glob ~pathname ~match_backslashes ~period glob =
+  let rec loop state =
+    match State.next state with
+    | None -> State.to_re state
+    | Some (p, state) -> loop (piece state p)
+  in
+  loop (State.create ~pathname ~match_backslashes ~period glob)
+
+let glob
+      ?(anchored = false)
+      ?(pathname = true)
+      ?(match_backslashes = false)
+      ?(period = true)
+      ?(expand_braces = false)
+      ?(double_asterisk = true)
+      s
+  =
+  let to_re s =
+    let re = glob ~pathname ~match_backslashes ~period (of_string ~double_asterisk s) in
+    if anchored
+    then Re.whole_string re
+    else re
+  in
+  if expand_braces
+  then Re.alt (List.map to_re (explode s))
+  else to_re s
+
+let glob' ?anchored period s = glob ?anchored ~period s
+
+let globx ?anchored s = glob ?anchored ~expand_braces:true s
+
+let globx' ?anchored period s = glob ?anchored ~expand_braces:true ~period s
