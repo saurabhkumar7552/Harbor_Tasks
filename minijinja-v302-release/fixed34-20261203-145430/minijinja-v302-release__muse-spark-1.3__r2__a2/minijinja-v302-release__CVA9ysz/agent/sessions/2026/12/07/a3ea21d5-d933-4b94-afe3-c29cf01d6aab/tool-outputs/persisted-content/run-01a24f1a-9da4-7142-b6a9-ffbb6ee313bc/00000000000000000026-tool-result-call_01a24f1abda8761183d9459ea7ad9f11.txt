@@ -1,0 +1,202 @@
+Read text file `/workspace/repo/minijinja/src/vm/state.rs`.
+1|use std::borrow::Cow;
+2|use std::cell::Cell;
+3|use std::collections::{BTreeMap, BTreeSet};
+4|use std::fmt;
+5|use std::sync::{Arc, Mutex};
+6|
+7|use crate::compiler::instructions::Instructions;
+8|use crate::environment::Environment;
+9|use crate::error::{Error, ErrorKind};
+10|use crate::output::Output;
+11|use crate::template::Template;
+12|use crate::utils::{AutoEscape, UndefinedBehavior};
+13|use crate::value::{ArgType, Object, Value};
+14|use crate::vm::context::Context;
+15|
+16|#[cfg(feature = "fuel")]
+17|use crate::vm::fuel::FuelTracker;
+18|
+19|/// When macros are used, the state carries an `id` counter.  Whenever a state is
+20|/// created, the counter is incremented.  This exists because macros can keep a reference
+21|/// to instructions from another state by index.  Without this counter it would
+22|/// be possible for a macro to be called with a different state (different id)
+23|/// which mean we likely panic.
+24|#[cfg(feature = "macros")]
+25|static STATE_ID: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+26|
+27|/// Provides access to the current execution state of the engine.
+28|///
+29|/// A read only reference is passed to filter functions and similar objects to
+30|/// allow limited interfacing with the engine.  The state is useful to look up
+31|/// information about the engine in filter, test or global functions.  It not
+32|/// only provides access to the template environment but also the context
+33|/// variables of the engine, the current auto escaping behavior as well as the
+34|/// auto escape flag.
+35|///
+36|/// In some testing scenarios or more advanced use cases you might need to get
+37|/// a [`State`].  The state is managed as part of the template execution but the
+38|/// initial state can be retrieved via [`Template::new_state`](crate::Template::new_state).
+39|/// The most common way to get hold of the state however is via functions of filters.
+40|///
+41|/// **Notes on lifetimes:** the state object exposes some of the internal
+42|/// lifetimes through the type.  You should always elide these lifetimes
+43|/// as there might be lifetimes added or removed between releases.
+44|pub struct State<'template, 'env> {
+45|    pub(crate) ctx: Context<'env>,
+46|    pub(crate) current_block: Option<&'env str>,
+47|    pub(crate) auto_escape: Cell<AutoEscape>,
+48|    pub(crate) instructions: &'template Instructions<'env>,
+49|    pub(crate) temps: Arc<Mutex<BTreeMap<Box<str>, Value>>>,
+50|    pub(crate) blocks: BTreeMap<&'env str, BlockStack<'template, 'env>>,
+51|    #[allow(unused)]
+52|    pub(crate) loaded_templates: BTreeSet<&'env str>,
+53|    #[cfg(feature = "macros")]
+54|    pub(crate) id: isize,
+55|    #[cfg(feature = "macros")]
+56|    pub(crate) macros: std::sync::Arc<Vec<(&'template Instructions<'env>, u32)>>,
+57|    #[cfg(feature = "macros")]
+58|    pub(crate) closure_tracker: std::sync::Arc<crate::vm::closure_object::ClosureTracker>,
+59|    #[cfg(feature = "fuel")]
+60|    pub(crate) fuel_tracker: Option<std::sync::Arc<FuelTracker>>,
+61|}
+62|
+63|impl fmt::Debug for State<'_, '_> {
+64|    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+65|        let mut ds = f.debug_struct("State");
+66|        ds.field("name", &self.instructions.name());
+67|        ds.field("current_block", &self.current_block);
+68|        ds.field("auto_escape", &self.auto_escape.get());
+69|        ds.field("ctx", &self.ctx);
+70|        ds.field("env", &self.env());
+71|        ds.finish()
+72|    }
+73|}
+74|
+75|impl<'template, 'env> State<'template, 'env> {
+76|    /// Creates a new state.
+77|    pub(crate) fn new(
+78|        ctx: Context<'env>,
+79|        auto_escape: AutoEscape,
+80|        instructions: &'template Instructions<'env>,
+81|        blocks: BTreeMap<&'env str, BlockStack<'template, 'env>>,
+82|    ) -> State<'template, 'env> {
+83|        State {
+84|            #[cfg(feature = "macros")]
+85|            id: STATE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+86|            current_block: None,
+87|            auto_escape: Cell::new(auto_escape),
+88|            instructions,
+89|            blocks,
+90|            temps: Default::default(),
+91|            loaded_templates: BTreeSet::new(),
+92|            #[cfg(feature = "macros")]
+93|            macros: Default::default(),
+94|            #[cfg(feature = "macros")]
+95|            closure_tracker: Default::default(),
+96|            #[cfg(feature = "fuel")]
+97|            fuel_tracker: ctx.env().fuel().map(FuelTracker::new),
+98|            ctx,
+99|        }
+100|    }
+101|
+102|    /// Creates an empty state for an environment.
+103|    pub(crate) fn new_for_env(env: &'env Environment) -> State<'env, 'env> {
+104|        State::new(
+105|            Context::new(env),
+106|            AutoEscape::None,
+107|            &crate::compiler::instructions::EMPTY_INSTRUCTIONS,
+108|            BTreeMap::new(),
+109|        )
+110|    }
+111|
+112|    /// Returns a reference to the current environment.
+113|    #[inline(always)]
+114|    pub fn env(&self) -> &'env Environment<'env> {
+115|        self.ctx.env()
+116|    }
+117|
+118|    /// Returns the name of the current template.
+119|    pub fn name(&self) -> &str {
+120|        self.instructions.name()
+121|    }
+122|
+123|    /// Returns the current value of the auto escape flag.
+124|    #[inline(always)]
+125|    pub fn auto_escape(&self) -> AutoEscape {
+126|        self.auto_escape.get()
+127|    }
+128|
+129|    pub(crate) fn with_auto_escape<R>(
+130|        &self,
+131|        auto_escape: AutoEscape,
+132|        f: impl FnOnce(&State<'template, 'env>) -> R,
+133|    ) -> R {
+134|        if self.auto_escape.get() == auto_escape {
+135|            return f(self);
+136|        }
+137|
+138|        let old = self.auto_escape.replace(auto_escape);
+139|        let rv = f(self);
+140|        self.auto_escape.set(old);
+141|        rv
+142|    }
+143|
+144|    /// Returns the current undefined behavior.
+145|    #[inline(always)]
+146|    pub fn undefined_behavior(&self) -> UndefinedBehavior {
+147|        self.env().undefined_behavior()
+148|    }
+149|
+150|    /// Returns the name of the innermost block.
+151|    #[inline(always)]
+152|    pub fn current_block(&self) -> Option<&str> {
+153|        self.current_block
+154|    }
+155|
+156|    /// Looks up a variable by name in the context.
+157|    ///
+158|    /// # Note on Closures
+159|    ///
+160|    /// Macros and call blocks analyze which variables are referenced and
+161|    /// create closures for them.  This means that unless a variable is defined
+162|    /// as a [global](Environment::add_global) in the environment, was passed in the
+163|    /// initial render context, or was referenced by a macro, this method won't be
+164|    /// able to find it.
+165|    #[inline(always)]
+166|    pub fn lookup(&self, name: &str) -> Option<Value> {
+167|        self.ctx.load(name)
+168|    }
+169|
+170|    /// Looks up a global macro and calls it.
+171|    ///
+172|    /// This looks up a value as [`lookup`](Self::lookup) does and calls it
+173|    /// with the passed args.
+174|    #[cfg(feature = "macros")]
+175|    #[cfg_attr(docsrs, doc(cfg(feature = "macros")))]
+176|    pub fn call_macro(&self, name: &str, args: &[Value]) -> Result<String, Error> {
+177|        let f = ok!(self.lookup(name).ok_or_else(|| Error::new(
+178|            crate::error::ErrorKind::UnknownFunction,
+179|            "macro not found"
+180|        )));
+181|        f.call(self, args).map(Into::into)
+182|    }
+183|
+184|    /// Renders a block with the given name into a string.
+185|    ///
+186|    /// This method works like [`Template::render`](crate::Template::render) but
+187|    /// it only renders a specific block in the template.  The first argument is
+188|    /// the name of the block.
+189|    ///
+190|    /// This renders only the block `hi` in the template:
+191|    ///
+192|    /// ```
+193|    /// # use minijinja::{Environment, context};
+194|    /// # fn test() -> Result<(), minijinja::Error> {
+195|    /// # let mut env = Environment::new();
+196|    /// # env.add_template("hello", "{% block hi %}Hello {{ name }}!{% endblock %}")?;
+197|    /// let tmpl = env.get_template("hello")?;
+198|    /// let mut rendered = tmpl
+199|    ///     .render_captured(context!(name => "John"))?;
+200|    /// let rv = rendered.with_state_mut(|state| state.render_block("hi"))?;
+(more lines below)

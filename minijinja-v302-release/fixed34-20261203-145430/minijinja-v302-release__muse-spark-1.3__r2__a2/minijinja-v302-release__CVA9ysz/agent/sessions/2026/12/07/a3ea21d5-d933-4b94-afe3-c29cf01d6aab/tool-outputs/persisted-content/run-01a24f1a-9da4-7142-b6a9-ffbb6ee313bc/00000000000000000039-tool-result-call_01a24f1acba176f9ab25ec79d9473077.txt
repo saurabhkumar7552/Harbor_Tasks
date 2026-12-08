@@ -1,0 +1,253 @@
+Read text file `/workspace/repo/minijinja/src/vm/state.rs`.
+(199 line(s) above)
+200|    /// let rv = rendered.with_state_mut(|state| state.render_block("hi"))?;
+201|    /// println!("{}", rv);
+202|    /// # Ok(()) }
+203|    /// ```
+204|    ///
+205|    /// Note that rendering a block is a stateful operation.  If an error
+206|    /// is returned the module has to be re-created as the internal state
+207|    /// can end up corrupted.  This also means you can only render blocks
+208|    /// if you have a mutable reference to the state which is not possible
+209|    /// from within filters or similar.
+210|    #[cfg(feature = "multi_template")]
+211|    #[cfg_attr(docsrs, doc(cfg(feature = "multi_template")))]
+212|    pub fn render_block(&mut self, block: &str) -> Result<String, Error> {
+213|        let mut buf = String::new();
+214|        crate::vm::Vm::new(self.env())
+215|            .call_block(block, self, &mut Output::new(&mut buf))
+216|            .map(|_| buf)
+217|    }
+218|
+219|    /// Renders a block with the given name into an [`io::Write`](std::io::Write).
+220|    ///
+221|    /// For details see [`render_block`](Self::render_block).
+222|    #[cfg(feature = "multi_template")]
+223|    #[cfg_attr(docsrs, doc(cfg(feature = "multi_template")))]
+224|    pub fn render_block_to_write<W>(&mut self, block: &str, w: W) -> Result<(), Error>
+225|    where
+226|        W: std::io::Write,
+227|    {
+228|        let mut wrapper = crate::output::WriteWrapper { w, err: None };
+229|        crate::vm::Vm::new(self.env())
+230|            .call_block(block, self, &mut Output::new(&mut wrapper))
+231|            .map(|_| ())
+232|            .map_err(|err| wrapper.take_err(err))
+233|    }
+234|
+235|    /// Returns a list of the names of all exports (top-level variables).
+236|    pub fn exports(&self) -> Vec<&str> {
+237|        self.ctx.exports().keys().copied().collect()
+238|    }
+239|
+240|    /// Returns a list of all known variables.
+241|    ///
+242|    /// This list contains all variables that are currently known to the state.
+243|    /// To retrieve the values you can use [`lookup`](Self::lookup).  This will
+244|    /// include all the globals of the environment.  Note that if the context
+245|    /// has been initialized with an object that lies about variables (eg: it
+246|    /// does not correctly implement enumeration), the returned list might not
+247|    /// be complete.
+248|    pub fn known_variables(&self) -> Vec<Cow<'_, str>> {
+249|        Vec::from_iter(self.ctx.known_variables(true))
+250|    }
+251|
+252|    /// Fetches a template by name with path joining.
+253|    ///
+254|    /// This works like [`Environment::get_template`] with the difference that the lookup
+255|    /// undergoes path joining.  If the environment has a configured path joining callback,
+256|    /// it will be invoked with the name of the current template as parent template.
+257|    ///
+258|    /// For more information see [`Environment::set_path_join_callback`].
+259|    pub fn get_template(&self, name: &str) -> Result<Template<'env, 'env>, Error> {
+260|        self.env()
+261|            .get_template(&self.env().join_template_path(name, self.name()))
+262|    }
+263|
+264|    /// Invokes a filter with some arguments.
+265|    ///
+266|    /// ```
+267|    /// # use minijinja::Environment;
+268|    /// # let mut env = Environment::new();
+269|    /// # env.add_filter("upper", |x: &str| x.to_uppercase());
+270|    /// # let tmpl = env.template_from_str("").unwrap();
+271|    /// # let state = tmpl.new_state();
+272|    /// let rv = state.apply_filter("upper", &["hello world".into()]).unwrap();
+273|    /// assert_eq!(rv.as_str(), Some("HELLO WORLD"));
+274|    /// ```
+275|    pub fn apply_filter(&self, filter: &str, args: &[Value]) -> Result<Value, Error> {
+276|        match self.env().get_filter(filter) {
+277|            Some(filter) => filter.call(self, args),
+278|            None => Err(Error::from(ErrorKind::UnknownFilter)),
+279|        }
+280|    }
+281|
+282|    /// Invokes a test function on a value.
+283|    ///
+284|    /// ```
+285|    /// # use minijinja::Environment;
+286|    /// # let mut env = Environment::new();
+287|    /// # env.add_test("even", |x: i32| x % 2 == 0);
+288|    /// # let tmpl = env.template_from_str("").unwrap();
+289|    /// # let state = tmpl.new_state();
+290|    /// let rv = state.perform_test("even", &[42i32.into()]).unwrap();
+291|    /// assert!(rv);
+292|    /// ```
+293|    pub fn perform_test(&self, test: &str, args: &[Value]) -> Result<bool, Error> {
+294|        match self.env().get_test(test) {
+295|            Some(test) => test.call(self, args).map(|x| x.is_true()),
+296|            None => Err(Error::from(ErrorKind::UnknownTest)),
+297|        }
+298|    }
+299|
+300|    /// Formats a value to a string using the formatter on the environment.
+301|    ///
+302|    /// ```
+303|    /// # use minijinja::{value::Value, Environment};
+304|    /// # let mut env = Environment::new();
+305|    /// # let tmpl = env.template_from_str("").unwrap();
+306|    /// # let state = tmpl.new_state();
+307|    /// let rv = state.format(Value::from(42)).unwrap();
+308|    /// assert_eq!(rv, "42");
+309|    /// ```
+310|    pub fn format(&self, value: Value) -> Result<String, Error> {
+311|        let mut rv = String::new();
+312|        let mut out = Output::new(&mut rv);
+313|        self.env().format(&value, self, &mut out).map(|_| rv)
+314|    }
+315|
+316|    /// Returns the fuel levels.
+317|    ///
+318|    /// When the fuel feature is enabled, during evaluation the template will keep
+319|    /// track of how much fuel it has consumed.  If the fuel tracker is turned on
+320|    /// the returned value will be `Some((consumed, remaining))`.  If fuel tracking
+321|    /// is not enabled, `None` is returned instead.
+322|    #[cfg(feature = "fuel")]
+323|    #[cfg_attr(docsrs, doc(cfg(feature = "fuel")))]
+324|    pub fn fuel_levels(&self) -> Option<(u64, u64)> {
+325|        self.fuel_tracker
+326|            .as_ref()
+327|            .map(|x| (x.consumed(), x.remaining()))
+328|    }
+329|
+330|    /// Looks up a temp and returns it.
+331|    ///
+332|    /// Temps are similar to context values but the engine never looks them up
+333|    /// on their own and they are not scoped.  The lifetime of temps is limited
+334|    /// to the rendering process of a template.  Temps are useful so that
+335|    /// filters and other things can temporarily stash away state without having
+336|    /// to resort to thread locals which are hard to manage.  Unlike context
+337|    /// variables, temps can also be modified during evaluation by filters and
+338|    /// functions.
+339|    ///
+340|    /// Temps are values but if you want to hold complex state you can store a
+341|    /// custom object there.
+342|    ///
+343|    /// # Example
+344|    ///
+345|    /// ```
+346|    /// use minijinja::{Value, State};
+347|    ///
+348|    /// fn inc(state: &State) -> Value {
+349|    ///     let old = state
+350|    ///         .get_temp("my_counter")
+351|    ///         .unwrap_or_else(|| Value::from(0i64));
+352|    ///     let new = Value::from(i64::try_from(old).unwrap() + 1);
+353|    ///     state.set_temp("my_counter", new.clone());
+354|    ///     new
+355|    /// }
+356|    /// ```
+357|    pub fn get_temp(&self, name: &str) -> Option<Value> {
+358|        self.temps.lock().unwrap().get(name).cloned()
+359|    }
+360|
+361|    /// Inserts a temp and returns the old temp.
+362|    ///
+363|    /// For more information see [`get_temp`](Self::get_temp).
+364|    pub fn set_temp(&self, name: &str, value: Value) -> Option<Value> {
+365|        self.temps
+366|            .lock()
+367|            .unwrap()
+368|            .insert(name.to_owned().into(), value)
+369|    }
+370|
+371|    /// Shortcut for registering an object as a temp.
+372|    ///
+373|    /// If the value is already there, it's returned as an object. If it's
+374|    /// not there yet, the function is invoked to create it.
+375|    ///
+376|    /// # Example
+377|    ///
+378|    /// ```
+379|    /// use std::sync::atomic::{AtomicUsize, Ordering};
+380|    /// use minijinja::{Value, State};
+381|    /// use minijinja::value::Object;
+382|    ///
+383|    /// #[derive(Debug, Default)]
+384|    /// struct MyObject(AtomicUsize);
+385|    ///
+386|    /// impl Object for MyObject {}
+387|    ///
+388|    /// fn inc(state: &State) -> Value {
+389|    ///     let obj = state.get_or_set_temp_object("my_counter", MyObject::default);
+390|    ///     let old = obj.0.fetch_add(1, Ordering::AcqRel);
+391|    ///     Value::from(old + 1)
+392|    /// }
+393|    /// ```
+394|    ///
+395|    /// # Panics
+396|    ///
+397|    /// This will panic if the value registered under that name is not
+398|    /// the object expected.
+399|    pub fn get_or_set_temp_object<O, F>(&self, name: &str, f: F) -> Arc<O>
+400|    where
+401|        O: Object + 'static,
+402|        F: FnOnce() -> O,
+403|    {
+404|        self.get_temp(name)
+405|            .unwrap_or_else(|| {
+406|                let rv = Value::from_object(f());
+407|                self.set_temp(name, rv.clone());
+408|                rv
+409|            })
+410|            .downcast_object()
+411|            .expect("downcast unexpectedly failed. Name conflict?")
+412|    }
+413|
+414|    #[cfg(feature = "debug")]
+415|    pub(crate) fn make_debug_info(
+416|        &self,
+417|        pc: u32,
+418|        instructions: &Instructions<'_>,
+419|    ) -> crate::debug::DebugInfo {
+420|        crate::debug::DebugInfo {
+421|            template_source: Some(instructions.source().to_string()),
+422|            referenced_locals: instructions
+423|                .get_referenced_names(pc)
+424|                .into_iter()
+425|                .filter_map(|n| Some((n.to_string(), some!(self.lookup(n)))))
+426|                .collect(),
+427|        }
+428|    }
+429|}
+430|
+431|impl<'a> ArgType<'a> for &State<'_, '_> {
+432|    type Output = &'a State<'a, 'a>;
+433|
+434|    fn from_value(_value: Option<&'a Value>) -> Result<Self::Output, Error> {
+435|        Err(Error::new(
+436|            ErrorKind::InvalidOperation,
+437|            "cannot use state type in this position",
+438|        ))
+439|    }
+440|
+441|    fn from_state_and_value(
+442|        state: Option<&'a State>,
+443|        _value: Option<&'a Value>,
+444|    ) -> Result<(Self::Output, usize), Error> {
+445|        match state {
+446|            None => Err(Error::new(ErrorKind::InvalidOperation, "state unavailable")),
+447|            Some(state) => Ok((state, 0)),
+448|        }
+449|    }
+(more lines below)

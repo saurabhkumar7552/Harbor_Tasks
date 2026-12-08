@@ -1,0 +1,172 @@
+edited
+changed lines: lines 766-790
+--- original
++++ updated
+@@
+-    /// Round the number to a given precision.
+-    ///
+-    /// Round the number to a given precision. The first parameter specifies the
+-    /// precision (default is 0).
+-    ///
+-    /// ```jinja
+-    /// {{ 42.55|round }}
+-    ///   -> 43.0
+-    /// ```
+-    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+-    pub fn round(value: Value, precision: Option<i32>) -> Result<Value, Error> {
+-        match value.0 {
+-            ValueRepr::I64(_) | ValueRepr::I128(_) | ValueRepr::U64(_) | ValueRepr::U128(_) => {
+-                Ok(value)
+-            }
+-            ValueRepr::F64(val) => {
+-                let x = 10f64.powi(precision.unwrap_or(0));
+-                Ok(Value::from((x * val).round() / x))
+-            }
+-            _ => Err(Error::new(
+-                ErrorKind::InvalidOperation,
+-                format!("cannot round value ({})", value.kind()),
+-            )),
+-        }
+-    }
++    /// Round the number to a given precision.
++    ///
++    /// Round the number to a given precision. The first parameter specifies the
++    /// precision (default is 0).  The second parameter selects the rounding
++    /// method: `common` (the default) rounds half to even, `ceil` always
++    /// rounds up and `floor` always rounds down.  Both parameters can also be
++    /// passed as keyword arguments.
++    ///
++    /// ```jinja
++    /// {{ 42.55|round }}
++    ///   -> 43.0
++    /// ```
++    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
++    pub fn round(
++        value: Value,
++        precision: Option<i32>,
++        method: Option<String>,
++        kwargs: Kwargs,
++    ) -> Result<Value, Error> {
++        #[derive(Copy, Clone, PartialEq)]
++        enum Method {
++            Common,
++            Ceil,
++            Floor,
++        }
++
++        fn round_half_even(x: f64) -> f64 {
++            let base = x.floor();
++            let diff = x - base;
++            if diff < 0.5 {
++                base
++            } else if diff > 0.5 {
++                base + 1.0
++            } else if base % 2.0 == 0.0 {
++                base
++            } else {
++                base + 1.0
++            }
++        }
++
++        let precision = match precision {
++            Some(precision) => precision,
++            None => ok!(kwargs.get::<Option<i32>>("precision")).unwrap_or(0),
++        };
++        let method = match method {
++            Some(method) => Some(method),
++            None => ok!(kwargs.get::<Option<String>>("method")),
++        };
++        let method = match method.as_deref() {
++            None | Some("common") => Method::Common,
++            Some("ceil") => Method::Ceil,
++            Some("floor") => Method::Floor,
++            Some(_) => {
++                return Err(Error::new(
++                    ErrorKind::InvalidOperation,
++                    "method must be common, ceil or floor",
++                ))
++            }
++        };
++        ok!(kwargs.assert_all_used());
++
++        if precision >= 0 {
++            if matches!(
++                value.0,
++                ValueRepr::Bool(_)
++                    | ValueRepr::I64(_)
++                    | ValueRepr::I128(_)
++                    | ValueRepr::U64(_)
++                    | ValueRepr::U128(_)
++            ) {
++                return Ok(value);
++            }
++        }
++        match value.0 {
++            ValueRepr::Bool(_) | ValueRepr::I64(_) | ValueRepr::U64(_) => {
++                let val = i128::try_from(value.clone())
++                    .map_err(|_| Error::new(ErrorKind::InvalidOperation, "cannot round value"))?;
++                return round_int(val, precision, method);
++            }
++            ValueRepr::I128(val) => return round_int(val.0, precision, method),
++            ValueRepr::U128(val) => {
++                return match i128::try_from(val.0) {
++                    Ok(val) => round_int(val, precision, method),
++                    Err(_) => round_float(val.0 as f64, precision, method),
++                }
++            }
++            ValueRepr::F64(val) => round_float(val, precision, method),
++            _ => Err(Error::new(
++                ErrorKind::InvalidOperation,
++                format!("cannot round value ({})", value.kind()),
++            )),
++        }
++
++        fn round_float(val: f64, precision: i32, method: Method) -> Result<Value, Error> {
++            let scale = 10f64.powi(precision);
++            if !scale.is_finite() {
++                // The precision is so large that scaling would overflow.  The
++                // value is already rounded at that precision.
++                return Ok(Value::from(val));
++            }
++            if scale == 0.0 {
++                // The precision is so negative that everything rounds to zero.
++                return Ok(Value::from(if val.is_finite() { 0.0 } else { val }));
++            }
++            let scaled = match method {
++                Method::Common => round_half_even(val * scale),
++                Method::Ceil => (val * scale).ceil(),
++                Method::Floor => (val * scale).floor(),
++            };
++            Ok(Value::from(scaled / scale))
++        }
++
++        fn round_int(val: i128, precision: i32, method: Method) -> Result<Value, Error> {
++            if precision >= 0 {
++                return Ok(Value::from(val));
++            }
++            let Some(divisor) = 10i128.checked_pow(precision.unsigned_abs()) else {
++                // The divisor does not fit, the value is tiny in comparison.
++                return Ok(Value::from(0));
++            };
++            let quotient = val / divisor;
++            let remainder = (val % divisor).abs();
++            let half = divisor / 2;
++            let rounded = match method {
++                Method::Ceil if remainder != 0 && val >= 0 => quotient + 1,
++                Method::Ceil => quotient,
++                Method::Floor if remainder != 0 && val < 0 => quotient - 1,
++                Method::Floor => quotient,
++                Method::Common => {
++                    if remainder > half || (remainder == half && quotient % 2 != 0) {
++                        quotient + val.signum()
++                    } else {
++                        quotient
++                    }
++                }
++            };
++            match rounded.checked_mul(divisor) {
++                Some(rv) => Ok(Value::from(rv)),
++                None => Ok(Value::from(0)),
++            }
++        }
++    }

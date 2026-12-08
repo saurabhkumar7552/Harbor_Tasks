@@ -1,0 +1,202 @@
+Read text file `/workspace/repo/minijinja/src/value/argtypes.rs`.
+1|use std::borrow::Cow;
+2|use std::cell::RefCell;
+3|use std::collections::HashSet;
+4|use std::ops::{Deref, DerefMut};
+5|use std::sync::Arc;
+6|
+7|use crate::error::{Error, ErrorKind};
+8|use crate::value::{
+9|    DynObject, ObjectExt, ObjectRepr, Packed, SmallStr, StringType, Value, ValueKind, ValueMap,
+10|    ValueRepr,
+11|};
+12|use crate::vm::State;
+13|
+14|use super::{Enumerator, Object};
+15|
+16|/// A utility trait that represents the return value of functions, filters and tests.
+17|///
+18|/// It's implemented for the following types:
+19|///
+20|/// * `Rv` where `Rv` implements `Into<AnyMapObject>`
+21|/// * `Result<Rv, Error>` where `Rv` implements `Into<Value>`
+22|pub trait FunctionResult {
+23|    #[doc(hidden)]
+24|    fn into_result(self) -> Result<Value, Error>;
+25|}
+26|
+27|impl<I: Into<Value>> FunctionResult for Result<I, Error> {
+28|    fn into_result(self) -> Result<Value, Error> {
+29|        self.map(Into::into)
+30|    }
+31|}
+32|
+33|impl<I: Into<Value>> FunctionResult for I {
+34|    fn into_result(self) -> Result<Value, Error> {
+35|        Ok(self.into())
+36|    }
+37|}
+38|
+39|/// Helper trait representing valid filter, test and function arguments.
+40|///
+41|/// Since it's more convenient to write filters and tests with concrete
+42|/// types instead of values, this helper trait exists to automatically
+43|/// perform this conversion.  It is implemented for functions up to an
+44|/// arity of 5 parameters.
+45|///
+46|/// For each argument the conversion is performed via the [`ArgType`]
+47|/// trait which is implemented for many common types.  For manual
+48|/// conversions the [`from_args`] utility should be used.
+49|pub trait FunctionArgs<'a> {
+50|    /// The output type of the function arguments.
+51|    type Output;
+52|
+53|    /// Converts to function arguments from a slice of values.
+54|    #[doc(hidden)]
+55|    fn from_values(state: Option<&'a State>, values: &'a [Value]) -> Result<Self::Output, Error>;
+56|}
+57|
+58|/// Utility function to convert a slice of values into arguments.
+59|///
+60|/// This performs the same conversion that [`Function`](crate::functions::Function)
+61|/// performs.  It exists so that you one can leverage the same functionality when
+62|/// implementing [`Object::call_method`](crate::value::Object::call_method).
+63|///
+64|/// ```
+65|/// # use minijinja::value::from_args;
+66|/// # use minijinja::value::Value;
+67|/// # fn foo() -> Result<(), minijinja::Error> {
+68|/// # let args = vec![Value::from("foo"), Value::from(42i64)]; let args = &args[..];
+69|/// // args is &[Value]
+70|/// let (string, num): (&str, i64) = from_args(args)?;
+71|/// # Ok(()) } fn main() { foo().unwrap(); }
+72|/// ```
+73|///
+74|/// Note that only value conversions are supported which means that `&State` is not
+75|/// a valid conversion type.
+76|///
+77|/// You can also use this function to split positional and keyword arguments ([`Kwargs`]):
+78|///
+79|/// ```
+80|/// # use minijinja::value::{Value, Rest, Kwargs, from_args};
+81|/// # use minijinja::Error;
+82|/// # fn foo() -> Result<(), minijinja::Error> {
+83|/// # let args = vec![Value::from("foo"), Value::from(42i64)]; let args = &args[..];
+84|/// // args is &[Value], kwargs is Kwargs
+85|/// let (args, kwargs): (&[Value], Kwargs) = from_args(args)?;
+86|/// # Ok(())
+87|/// # } fn main() { foo().unwrap(); }
+88|/// ```
+89|#[inline(always)]
+90|pub fn from_args<'a, Args>(values: &'a [Value]) -> Result<Args, Error>
+91|where
+92|    Args: FunctionArgs<'a, Output = Args>,
+93|{
+94|    Args::from_values(None, values)
+95|}
+96|
+97|/// A trait implemented by all filter/test argument types.
+98|///
+99|/// This trait is used by [`FunctionArgs`].  It's implemented for many common
+100|/// types that are typically passed to filters, tests or functions.  It's
+101|/// implemented for the following types:
+102|///
+103|/// * eval state: [`&State`](crate::State) (see below for notes)
+104|/// * unsigned integers: [`u8`], [`u16`], [`u32`], [`u64`], [`u128`], [`usize`]
+105|/// * signed integers: [`i8`], [`i16`], [`i32`], [`i64`], [`i128`]
+106|/// * floats: [`f32`], [`f64`]
+107|/// * bool: [`bool`]
+108|/// * string: [`String`], [`&str`], `Cow<'_, str>`, [`StringInput`], [`char`]
+109|/// * bytes: [`&[u8]`][`slice`]
+110|/// * values: [`Value`], `&Value`
+111|/// * vectors: [`Vec<T>`]
+112|/// * objects: [`DynObject`], [`Arc<T>`], `&T` (where `T` is an [`Object`])
+113|/// * serde deserializable: [`ViaDeserialize<T>`](crate::value::deserialize::ViaDeserialize)
+114|/// * keyword arguments: [`Kwargs`]
+115|/// * leftover arguments: [`Rest<T>`]
+116|///
+117|/// The type is also implemented for optional values (`Option<T>`) which is used
+118|/// to encode optional parameters to filters, functions or tests.  Additionally
+119|/// it's implemented for [`Rest<T>`] which is used to encode the remaining arguments
+120|/// of a function call.
+121|///
+122|/// ## Notes on Borrowing
+123|///
+124|/// Note on that there is an important difference between `String` and `&str`:
+125|/// the former will be valid for all values and an implicit conversion to string
+126|/// via [`ToString`] will take place, for the latter only values which are already
+127|/// strings will be passed.  A compromise between the two is `Cow<'_, str>` which
+128|/// will behave like `String` but borrows when possible.
+129|///
+130|/// Byte slices will borrow out of values carrying bytes or strings.  In the latter
+131|/// case the utf-8 bytes are returned.
+132|///
+133|/// There are also further restrictions imposed on borrowing in some situations.
+134|/// For instance you cannot implicitly borrow out of sequences which means that
+135|/// for instance `Vec<&str>` is not a legal argument.
+136|///
+137|/// ## Notes on State
+138|///
+139|/// When `&State` is used, it does not consume a passed parameter.  This means that
+140|/// a filter that takes `(&State, String)` actually only has one argument.  The
+141|/// state is passed implicitly.
+142|pub trait ArgType<'a> {
+143|    /// The output type of this argument.
+144|    type Output;
+145|
+146|    #[doc(hidden)]
+147|    fn from_value(value: Option<&'a Value>) -> Result<Self::Output, Error>;
+148|
+149|    #[doc(hidden)]
+150|    fn from_value_owned(_value: Value) -> Result<Self::Output, Error> {
+151|        Err(Error::new(
+152|            ErrorKind::InvalidOperation,
+153|            "type conversion is not legal in this situation (implicit borrow)",
+154|        ))
+155|    }
+156|
+157|    #[doc(hidden)]
+158|    fn from_state_and_value_owned(
+159|        _state: Option<&'a State>,
+160|        value: Value,
+161|    ) -> Result<Self::Output, Error> {
+162|        Self::from_value_owned(value)
+163|    }
+164|
+165|    #[doc(hidden)]
+166|    fn from_state_and_value(
+167|        _state: Option<&'a State>,
+168|        value: Option<&'a Value>,
+169|    ) -> Result<(Self::Output, usize), Error> {
+170|        Ok((ok!(Self::from_value(value)), 1))
+171|    }
+172|
+173|    #[doc(hidden)]
+174|    #[inline(always)]
+175|    fn from_state_and_values(
+176|        state: Option<&'a State>,
+177|        values: &'a [Value],
+178|        offset: usize,
+179|    ) -> Result<(Self::Output, usize), Error> {
+180|        Self::from_state_and_value(state, values.get(offset))
+181|    }
+182|
+183|    #[doc(hidden)]
+184|    #[inline(always)]
+185|    fn is_trailing() -> bool {
+186|        false
+187|    }
+188|}
+189|
+190|macro_rules! tuple_impls {
+191|    ( $( $name:ident )* * $rest_name:ident ) => {
+192|        impl<'a, $($name,)* $rest_name> FunctionArgs<'a> for ($($name,)* $rest_name,)
+193|            where $($name: ArgType<'a>,)* $rest_name: ArgType<'a>
+194|        {
+195|            type Output = ($($name::Output,)* $rest_name::Output ,);
+196|
+197|            fn from_values(state: Option<&'a State>, mut values: &'a [Value]) -> Result<Self::Output, Error> {
+198|                #![allow(non_snake_case, unused)]
+199|                $( let $name; )*
+200|                let mut $rest_name = None;
+(more lines below)

@@ -1,0 +1,132 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+1|use std::borrow::Cow;
+2|use std::ops::ControlFlow;
+3|
+4|use crate::compiler::tokens::{Span, Token};
+5|use crate::error::{Error, ErrorKind};
+6|use crate::syntax::SyntaxConfig;
+7|use crate::utils::{memchr, memstr, unescape};
+8|
+9|/// Internal config struct to control whitespace in the engine.
+10|#[derive(Copy, Clone, Debug, Default)]
+11|pub struct WhitespaceConfig {
+12|    pub keep_trailing_newline: bool,
+13|    pub lstrip_blocks: bool,
+14|    pub trim_blocks: bool,
+15|}
+16|
+17|/// Tokenizes jinja templates.
+18|pub struct Tokenizer<'s> {
+19|    stack: Vec<LexerState>,
+20|    source: &'s str,
+21|    filename: &'s str,
+22|    current_line: u16,
+23|    current_col: u16,
+24|    current_offset: usize,
+25|    trim_leading_whitespace: bool,
+26|    pending_start_marker: Option<(StartMarker, usize)>,
+27|    paren_balance: isize,
+28|    syntax_config: SyntaxConfig,
+29|    ws_config: WhitespaceConfig,
+30|}
+31|
+32|enum LexerState {
+33|    Template,
+34|    Variable,
+35|    Block,
+36|    #[cfg(feature = "custom_syntax")]
+37|    LineStatement,
+38|}
+39|
+40|/// Utility enum that defines a marker.
+41|#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+42|pub enum StartMarker {
+43|    Variable,
+44|    Block,
+45|    Comment,
+46|    #[cfg(feature = "custom_syntax")]
+47|    LineStatement,
+48|    #[cfg(feature = "custom_syntax")]
+49|    LineComment,
+50|}
+51|
+52|/// What ends this block tokenization?
+53|#[derive(Debug, Copy, Clone)]
+54|enum BlockSentinel {
+55|    Variable,
+56|    Block,
+57|    #[cfg(feature = "custom_syntax")]
+58|    LineStatement,
+59|}
+60|
+61|#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+62|enum Whitespace {
+63|    Default,
+64|    Preserve,
+65|    Remove,
+66|}
+67|
+68|impl Whitespace {
+69|    fn from_byte(b: Option<u8>) -> Whitespace {
+70|        match b {
+71|            Some(b'-') => Whitespace::Remove,
+72|            Some(b'+') => Whitespace::Preserve,
+73|            _ => Whitespace::Default,
+74|        }
+75|    }
+76|
+77|    fn len(&self) -> usize {
+78|        match self {
+79|            Whitespace::Default => 0,
+80|            Whitespace::Preserve | Whitespace::Remove => 1,
+81|        }
+82|    }
+83|}
+84|
+85|fn find_start_marker_memchr(a: &str) -> Option<(usize, StartMarker, usize, Whitespace)> {
+86|    let bytes = a.as_bytes();
+87|    let mut offset = 0;
+88|    loop {
+89|        let idx = some!(memchr(&bytes[offset..], b'{'));
+90|        let marker = match bytes.get(offset + idx + 1).copied() {
+91|            Some(b'{') => StartMarker::Variable,
+92|            Some(b'%') => StartMarker::Block,
+93|            Some(b'#') => StartMarker::Comment,
+94|            _ => {
+95|                offset += idx + 1;
+96|                continue;
+97|            }
+98|        };
+99|        let ws = Whitespace::from_byte(bytes.get(offset + idx + 2).copied());
+100|        return Some((offset + idx, marker, 2 + ws.len(), ws));
+101|    }
+102|}
+103|
+104|#[cfg(feature = "custom_syntax")]
+105|fn find_start_marker(
+106|    a: &str,
+107|    offset: usize,
+108|    syntax_config: &SyntaxConfig,
+109|) -> Option<(usize, StartMarker, usize, Whitespace)> {
+110|    // If we have a custom delimiter we need to use the aho-corasick
+111|    // otherwise we can use internal memchr.
+112|    let Some(ref ac) = syntax_config.aho_corasick else {
+113|        return find_start_marker_memchr(&a[offset..]);
+114|    };
+115|
+116|    let bytes = &a.as_bytes()[offset..];
+117|    let mut state = aho_corasick::automaton::OverlappingState::start();
+118|    let mut longest_match = None::<(usize, StartMarker, usize, Whitespace)>;
+119|
+120|    loop {
+121|        ac.find_overlapping(bytes, &mut state);
+122|        let m = match state.get_match() {
+123|            None => break,
+124|            Some(m) => m,
+125|        };
+126|
+127|        let marker = syntax_config.pattern_to_marker(m.pattern());
+128|        let ws = if matches!(marker, StartMarker::LineStatement) {
+129|            let prefix = &a.as_bytes()[..offset + m.start()];
+130|            if matches!(
+(more lines below)

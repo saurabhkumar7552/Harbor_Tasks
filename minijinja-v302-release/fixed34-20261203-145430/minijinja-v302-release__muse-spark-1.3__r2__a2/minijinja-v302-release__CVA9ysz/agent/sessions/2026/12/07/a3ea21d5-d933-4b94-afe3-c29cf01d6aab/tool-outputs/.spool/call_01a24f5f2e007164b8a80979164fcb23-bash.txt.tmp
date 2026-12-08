@@ -1,0 +1,80 @@
+src/value/ops.rs:539:pub fn pow(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
+src/value/ops.rs-540-    match coerce(lhs, rhs, true) {
+src/value/ops.rs-541-        Some(CoerceResult::I128(a, b)) => {
+src/value/ops.rs-542-            match TryFrom::try_from(b).ok().and_then(|b| a.checked_pow(b)) {
+src/value/ops.rs-543-                Some(val) => Ok(int_as_value(val)),
+src/value/ops.rs-544-                None => Err(failed_op("**", lhs, rhs)),
+src/value/ops.rs-545-            }
+src/value/ops.rs-546-        }
+src/value/ops.rs-547-        Some(CoerceResult::F64(a, b)) => Ok((a.powf(b)).into()),
+src/value/ops.rs-548-        _ => Err(impossible_op("**", lhs, rhs)),
+src/value/ops.rs-549-    }
+src/value/ops.rs-550-}
+src/value/ops.rs-551-
+src/value/ops.rs-552-/// Implements an unary `neg` operation on value.
+src/value/ops.rs:553:pub fn neg(val: &Value) -> Result<Value, Error> {
+src/value/ops.rs-554-    if val.kind() == ValueKind::Number {
+src/value/ops.rs-555-        match val.0 {
+src/value/ops.rs-556-            ValueRepr::F64(x) => Ok((-x).into()),
+src/value/ops.rs-557-            // special case for the largest i128 that can still be
+src/value/ops.rs-558-            // represented.
+src/value/ops.rs-559-            ValueRepr::U128(x) if x.0 == MIN_I128_AS_POS_U128 => {
+src/value/ops.rs-560-                Ok(Value::from(MIN_I128_AS_POS_U128))
+src/value/ops.rs-561-            }
+src/value/ops.rs-562-            _ => {
+src/value/ops.rs-563-                if let Ok(x) = i128::try_from(val.clone()) {
+src/value/ops.rs-564-                    x.checked_mul(-1)
+src/value/ops.rs-565-                        .ok_or_else(|| Error::new(ErrorKind::InvalidOperation, "overflow"))
+src/value/ops.rs-566-                        .map(int_as_value)
+src/value/ops.rs-567-                } else {
+src/value/ops.rs-568-                    Err(Error::from(ErrorKind::InvalidOperation))
+src/value/ops.rs-569-                }
+src/value/ops.rs-570-            }
+src/value/ops.rs-571-        }
+src/value/ops.rs-572-    } else {
+src/value/ops.rs-573-        Err(Error::from(ErrorKind::InvalidOperation))
+src/value/ops.rs-574-    }
+src/value/ops.rs-575-}
+src/value/ops.rs-576-
+src/value/ops.rs-577-/// Attempts a string concatenation.
+src/value/ops.rs:578:pub fn string_concat(left: Value, right: &Value) -> Value {
+src/value/ops.rs-579-    Value::from(format!("{left}{right}"))
+src/value/ops.rs-580-}
+src/value/ops.rs-581-
+src/value/ops.rs-582-/// Implements a containment operation on values.
+src/value/ops.rs-583-pub fn contains(container: &Value, value: &Value) -> Result<Value, Error> {
+src/value/ops.rs-584-    // Special case where if the container is undefined, it cannot hold
+src/value/ops.rs-585-    // values.  For strict containment checks the vm has a special case.
+src/value/ops.rs-586-    if container.is_undefined() {
+src/value/ops.rs-587-        return Ok(Value::from(false));
+src/value/ops.rs-588-    }
+src/value/ops.rs-589-    let rv = if let Some(s) = container.as_str() {
+src/value/ops.rs-590-        if let Some(s2) = value.as_str() {
+src/value/ops.rs-591-            s.contains(s2)
+src/value/ops.rs-592-        } else {
+src/value/ops.rs-593-            s.contains(&value.to_string())
+src/value/ops.rs-594-        }
+src/value/ops.rs-595-    } else if let ValueRepr::Object(ref obj) = container.0 {
+src/value/ops.rs-596-        match obj.repr() {
+src/value/ops.rs-597-            ObjectRepr::Plain => false,
+src/value/ops.rs-598-            ObjectRepr::Map => obj.get_value(value).is_some(),
+src/value/ops.rs-599-            ObjectRepr::Seq | ObjectRepr::Iterable => {
+src/value/ops.rs-600-                let mut found = false;
+src/value/ops.rs-601-                if let Some(iter) = obj.try_iter() {
+src/value/ops.rs-602-                    for item in iter {
+src/value/ops.rs-603-                        // invalid items report the original error
+--
+src/vm/mod.rs:617:                Instruction::StringConcat => {
+src/vm/mod.rs-618-                    a = stack.pop();
+src/vm/mod.rs-619-                    b = stack.pop();
+src/vm/mod.rs-620-                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+src/vm/mod.rs-621-                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
+src/vm/mod.rs-622-                    stack.push(ops::string_concat(b, &a));
+src/vm/mod.rs-623-                }
+src/vm/mod.rs-624-                Instruction::In => {
+src/vm/mod.rs-625-                    a = stack.pop();
+src/vm/mod.rs-626-                    b = stack.pop();
+src/vm/mod.rs-627-                    // the in-operator can fail if either side is undefined and
+src/vm/mod.rs-628-                    // we are in strict mode.
+src/vm/mod.rs-629-                    ctx_ok!(state.undefined_behavior().assert_iterable(&a));
+src/vm/mod.rs-630-                    ctx_ok!(state.undefined_behavior().assert_value_not_undefined(&b));

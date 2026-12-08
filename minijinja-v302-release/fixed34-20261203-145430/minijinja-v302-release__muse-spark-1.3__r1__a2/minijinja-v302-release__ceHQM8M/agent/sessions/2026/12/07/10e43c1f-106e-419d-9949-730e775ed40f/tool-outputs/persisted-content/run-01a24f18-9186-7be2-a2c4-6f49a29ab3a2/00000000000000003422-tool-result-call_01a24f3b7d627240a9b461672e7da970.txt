@@ -1,0 +1,153 @@
+Read text file `/workspace/repo/minijinja/src/template.rs`.
+(314 line(s) above)
+315|    /// let mut env = Environment::new();
+316|    /// env.add_template("x", "{% set x = foo %}{{ x }}{{ bar.baz }}").unwrap();
+317|    /// let tmpl = env.get_template("x").unwrap();
+318|    /// let undeclared = tmpl.undeclared_variables(false);
+319|    /// // returns ["foo", "bar"]
+320|    /// let undeclared = tmpl.undeclared_variables(true);
+321|    /// // returns ["foo", "bar.baz"]
+322|    /// ```
+323|    ///
+324|    /// Note that this does not special case global variables.  This means
+325|    /// that for instance a template that uses `namespace()` will return
+326|    /// `namespace` in the return value.
+327|    pub fn undeclared_variables(&self, nested: bool) -> HashSet<String> {
+328|        match parse(
+329|            self.compiled.instructions.source(),
+330|            self.name(),
+331|            self.compiled.syntax_config.clone(),
+332|            // TODO: this is not entirely great, but good enough for this use case.
+333|            Default::default(),
+334|        ) {
+335|            Ok(ast) => find_undeclared(&ast, nested),
+336|            Err(_) => HashSet::new(),
+337|        }
+338|    }
+339|
+340|    /// Creates an empty [`State`] for this template.
+341|    ///
+342|    /// It's very rare that you need to actually do this but it can be useful when
+343|    /// testing values or working with macros or other callable objects from outside
+344|    /// the template environment.
+345|    pub fn new_state(&self) -> State<'_, 'env> {
+346|        State::new(
+347|            Context::new(self.env),
+348|            self.compiled.initial_auto_escape,
+349|            &self.compiled.instructions,
+350|            prepare_blocks(&self.compiled.blocks),
+351|        )
+352|    }
+353|
+354|    /// Returns the instructions and blocks if the template is loaded from the
+355|    /// environment.
+356|    ///
+357|    /// For templates loaded as string on the environment this API contract
+358|    /// cannot be upheld because the template might not live long enough.  Under
+359|    /// normal circumstances however such a template object would never make it
+360|    /// to the callers of this API as this API is used for including or extending,
+361|    /// both of which should only ever get access to a template from the environment
+362|    /// which holds a borrowed ref.
+363|    #[cfg(feature = "multi_template")]
+364|    pub(crate) fn instructions_and_blocks(
+365|        &self,
+366|    ) -> Result<
+367|        (
+368|            &'env Instructions<'env>,
+369|            &'env BTreeMap<&'env str, Instructions<'env>>,
+370|        ),
+371|        Error,
+372|    > {
+373|        match self.compiled {
+374|            CompiledTemplateRef::Borrowed(x) => Ok((&x.instructions, &x.blocks)),
+375|            CompiledTemplateRef::Owned(_) => Err(Error::new(
+376|                crate::ErrorKind::InvalidOperation,
+377|                "cannot extend or include template not borrowed from environment",
+378|            )),
+379|        }
+380|    }
+381|
+382|    /// Returns the initial auto escape setting.
+383|    #[cfg(feature = "multi_template")]
+384|    pub(crate) fn initial_auto_escape(&self) -> AutoEscape {
+385|        self.compiled.initial_auto_escape.clone()
+386|    }
+387|}
+388|
+389|#[derive(Clone)]
+390|pub(crate) enum CompiledTemplateRef<'env: 'source, 'source> {
+391|    Owned(Arc<CompiledTemplate<'source>>),
+392|    Borrowed(&'env CompiledTemplate<'source>),
+393|}
+394|
+395|impl<'source> Deref for CompiledTemplateRef<'_, 'source> {
+396|    type Target = CompiledTemplate<'source>;
+397|
+398|    fn deref(&self) -> &Self::Target {
+399|        match *self {
+400|            CompiledTemplateRef::Owned(ref x) => x,
+401|            CompiledTemplateRef::Borrowed(x) => x,
+402|        }
+403|    }
+404|}
+405|
+406|/// Represents a compiled template in memory.
+407|pub struct CompiledTemplate<'source> {
+408|    /// The root instructions.
+409|    pub instructions: Instructions<'source>,
+410|    /// Block local instructions.
+411|    pub blocks: BTreeMap<&'source str, Instructions<'source>>,
+412|    /// Optional size hint for string rendering.
+413|    pub buffer_size_hint: usize,
+414|    /// The syntax config that created it.
+415|    pub syntax_config: SyntaxConfig,
+416|    /// The initial setting of auto escaping.
+417|    pub initial_auto_escape: AutoEscape,
+418|}
+419|
+420|impl fmt::Debug for CompiledTemplate<'_> {
+421|    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+422|        let mut ds = f.debug_struct("CompiledTemplate");
+423|        #[cfg(feature = "internal_debug")]
+424|        {
+425|            ds.field("instructions", &self.instructions);
+426|            ds.field("blocks", &self.blocks);
+427|        }
+428|        ds.finish()
+429|    }
+430|}
+431|
+432|impl<'source> CompiledTemplate<'source> {
+433|    /// Creates a compiled template from name and source using the given settings.
+434|    pub fn new(
+435|        name: &'source str,
+436|        source: &'source str,
+437|        config: &TemplateConfig,
+438|    ) -> Result<CompiledTemplate<'source>, Error> {
+439|        attach_basic_debug_info(Self::_new_impl(name, source, config), source)
+440|    }
+441|
+442|    fn _new_impl(
+443|        name: &'source str,
+444|        source: &'source str,
+445|        config: &TemplateConfig,
+446|    ) -> Result<CompiledTemplate<'source>, Error> {
+447|        let ast = ok!(parse(
+448|            source,
+449|            name,
+450|            config.syntax_config.clone(),
+451|            config.ws_config
+452|        ));
+453|        let mut g = CodeGenerator::new(name, source);
+454|        g.compile_stmt(&ast);
+455|        let buffer_size_hint = g.buffer_size_hint();
+456|        let (instructions, blocks) = g.finish();
+457|        Ok(CompiledTemplate {
+458|            instructions,
+459|            blocks,
+460|            buffer_size_hint,
+461|            syntax_config: config.syntax_config.clone(),
+462|            initial_auto_escape: (config.default_auto_escape)(name),
+463|        })
+464|    }
+(more lines below)

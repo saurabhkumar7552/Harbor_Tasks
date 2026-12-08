@@ -1,0 +1,80 @@
+// The Unicode lookup test intentionally uses Greek alpha, which is visually
+// confusable with an ASCII identifier elsewhere in this test crate.
+#![allow(confusable_idents, mixed_script_confusables)]
+#![cfg(all(
+    feature = "multi_template",
+    feature = "macros",
+    feature = "builtins",
+    feature = "adjacent_loop_items",
+    feature = "custom_syntax",
+    feature = "deserialization"
+))]
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::fs;
+use std::sync::Arc;
+
+use insta::assert_snapshot;
+use minijinja::syntax::SyntaxConfig;
+use minijinja::value::{Enumerator, Object, ObjectRepr, Rest, Value};
+use minijinja::{context, render, Environment, Error, ErrorKind, State, UndefinedBehavior};
+
+use serde::Deserialize;
+use similar_asserts::assert_eq;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct TestSettings {
+    keep_trailing_newline: bool,
+    lstrip_blocks: bool,
+    trim_blocks: bool,
+    markers: Option<[String; 6]>,
+    line_statement_prefix: Option<String>,
+    line_comment_prefix: Option<String>,
+    undefined: Option<String>,
+}
+
+impl TestSettings {
+    pub fn into_syntax(self) -> SyntaxConfig {
+        let mut builder = SyntaxConfig::builder();
+        if let Some(ref markers) = self.markers {
+            builder
+                .block_delimiters(markers[0].to_string(), markers[1].to_string())
+                .variable_delimiters(markers[2].to_string(), markers[3].to_string())
+                .comment_delimiters(markers[4].to_string(), markers[5].to_string());
+        }
+        if let Some(prefix) = self.line_statement_prefix {
+            builder.line_statement_prefix(prefix);
+        }
+        if let Some(prefix) = self.line_comment_prefix {
+            builder.line_comment_prefix(prefix);
+        }
+        builder.build().unwrap()
+    }
+}
+
+#[test]
+fn test_vm() {
+    let mut refs = Vec::new();
+    insta::glob!("inputs/refs/*", |entry| {
+        let filename = entry.file_name().unwrap();
+        let filename = filename.to_str().unwrap();
+        if filename.ends_with(".txt") || filename.ends_with(".html") {
+            let source = fs::read_to_string(entry).unwrap();
+            refs.push((entry.to_path_buf(), source));
+        }
+    });
+
+    insta::glob!("inputs/*", |path| {
+        if !path.metadata().unwrap().is_file() {
+            return;
+        }
+        let filename = path.file_name().unwrap().to_str().unwrap();
+        let contents = std::fs::read_to_string(path).unwrap();
+        let mut iter = contents.splitn(2, "\n---\n");
+        let mut env = Environment::new();
+        env.add_function("get_args", |args: Rest<Value>| -> Value {
+            Value::from(args.0)
+        });
+        let ctx: Value = serde_json::from_str(iter.next().unwrap()).unwrap();
+        let settings =

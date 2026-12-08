@@ -1,0 +1,52 @@
+edited
+changed lines: lines 424-429
+--- original
++++ updated
+@@
+-    fn parse_unary(&mut self) -> Result<ast::Expr<'a>, Error> {
+-        let span = self.stream.current_span();
+-        let mut expr = ok!(self.parse_unary_only());
+-        expr = ok!(self.parse_postfix(expr, span));
+-        self.parse_filter_expr(expr)
+-    }
++    fn parse_unary(&mut self) -> Result<ast::Expr<'a>, Error> {
++        let span = self.stream.current_span();
++        // Like in Jinja2, unary minus applies to the whole postfix
++        // expression: `-foo.bar` negates `foo.bar` rather than looking up
++        // `bar` on `-foo`.  Filters and tests still apply to the negated
++        // value afterwards.
++        if matches!(self.stream.current(), Ok(Some((Token::Minus, _)))) {
++            ok!(self.stream.next());
++            let operand = ok!(self.parse_unary_operand());
++            let expr = ast::Expr::UnaryOp(Spanned::new(
++                ast::UnaryOp {
++                    op: ast::UnaryOpKind::Neg,
++                    expr: operand,
++                },
++                self.stream.expand_span(span),
++            ));
++            return self.parse_filter_expr(expr);
++        }
++        let mut expr = ok!(self.parse_unary_only());
++        expr = ok!(self.parse_postfix(expr, span));
++        self.parse_filter_expr(expr)
++    }
++
++    /// Parses the operand of a unary minus: a primary expression with all
++    /// postfix operations applied, but without filters or tests.
++    fn parse_unary_operand(&mut self) -> Result<ast::Expr<'a>, Error> {
++        let span = self.stream.current_span();
++        if matches!(self.stream.current(), Ok(Some((Token::Minus, _)))) {
++            ok!(self.stream.next());
++            let operand = ok!(self.parse_unary_operand());
++            return Ok(ast::Expr::UnaryOp(Spanned::new(
++                ast::UnaryOp {
++                    op: ast::UnaryOpKind::Neg,
++                    expr: operand,
++                },
++                self.stream.expand_span(span),
++            )));
++        }
++        let expr = ok!(self.parse_primary());
++        self.parse_postfix(expr, span)
++    }

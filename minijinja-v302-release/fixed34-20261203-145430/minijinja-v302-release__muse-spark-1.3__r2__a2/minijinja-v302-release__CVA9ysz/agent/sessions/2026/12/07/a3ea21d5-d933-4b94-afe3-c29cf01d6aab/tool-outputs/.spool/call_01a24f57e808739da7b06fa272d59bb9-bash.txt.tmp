@@ -1,0 +1,31 @@
+    /// This option is available through `minijinja-contrib`'s `pycompat` feature.
+    ///
+    /// [printf-style]: https://docs.python.org/3/library/stdtypes.html#printf-style-string-formatting
+    /// [str.format()]: https://docs.python.org/3/library/string.html#format-string-syntax
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn format(
+        state: &mut State,
+        format_str: &Value,
+        format_args: Rest<Value>,
+    ) -> Result<Value, Error> {
+        let string = format_str
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidOperation, "value is not a string"))?;
+        if format_str.is_safe() {
+            let output = ok!(format_printf_with(
+                string,
+                &format_args,
+                |value, conversion| {
+                    if conversion == FormatConversion::Character {
+                        return Err(Error::new(
+                            ErrorKind::InvalidOperation,
+                            "character formatting is not supported for safe format strings",
+                        ));
+                    }
+
+                    // Strings are escaped before applying width and precision,
+                    // matching MarkupSafe.  Numbers stay typed so numeric
+                    // conversion specifiers continue to work.
+                    if value.is_safe()
+                        || matches!(value.kind(), ValueKind::Bool | ValueKind::Number)
+                    {

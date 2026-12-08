@@ -1,0 +1,31 @@
+273:    pub fn iter(&self) -> impl Iterator<Item = (&str, &CompiledTemplate<'_>)> {
+274-        let borrowed = self
+275-            .borrowed_templates
+276-            .iter()
+277-            .map(|(name, template)| (*name, &**template));
+278-
+279-        // collect owned entries first so the lock is not held by the iterator
+280-        let owned_templates = self.owned_templates.read().unwrap();
+281-        let owned_keys: Vec<Arc<str>> = owned_templates.keys().cloned().collect();
+282-        drop(owned_templates);
+283-        let owned = owned_keys.into_iter().map(move |name| {
+284-            // this iterator is only used for listing; reload state is not
+285-            // consulted here, a fresh lookup happens in get()
+286-            let owned = self.owned_templates.read().unwrap();
+287-            // SAFETY of the unwrap: key was just collected from the map
+288-            let entry_ptr = owned.get(&name).unwrap().template as *const LoadedTemplate;
+289-            drop(owned);
+290-            let name_static: &str = unsafe { &*(&*name as *const str) };
+291-            (name_static, unsafe { &*entry_ptr }.borrow_dependent())
+292-        });
+293-
+294-        borrowed.chain(owned)
+295-    }
+296-}
+297-
+298-/// Safely joins two paths.
+299-pub fn safe_join(base: &Path, template: &str) -> Option<PathBuf> {
+300-    let mut rv = base.to_path_buf();
+301-    for segment in template.split('/') {
+302-        if segment.starts_with('.') || segment.contains('\\') {
+303-            return None;

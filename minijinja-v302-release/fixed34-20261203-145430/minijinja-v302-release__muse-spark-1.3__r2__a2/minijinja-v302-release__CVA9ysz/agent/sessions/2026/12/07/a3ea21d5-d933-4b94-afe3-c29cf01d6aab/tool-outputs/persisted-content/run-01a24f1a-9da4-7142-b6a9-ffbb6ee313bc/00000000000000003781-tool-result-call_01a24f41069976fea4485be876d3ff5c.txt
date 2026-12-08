@@ -1,0 +1,133 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(1028 line(s) above)
+1029|            state.loaded_templates = old_loaded_templates;
+1030|            state.auto_escape.set(old_escape);
+1031|            state.instructions = old_instructions;
+1032|            state.blocks = old_blocks;
+1033|            ok!(rv.map_err(|err| {
+1034|                Error::new(
+1035|                    ErrorKind::BadInclude,
+1036|                    format!("error in \"{}\"", tmpl.name()),
+1037|                )
+1038|                .with_source(err)
+1039|            }));
+1040|            return Ok(());
+1041|        }
+1042|        if !templates_tried.is_empty() && !ignore_missing {
+1043|            Err(Error::new(
+1044|                ErrorKind::TemplateNotFound,
+1045|                if templates_tried.len() == 1 {
+1046|                    format!(
+1047|                        "tried to include non-existing template {:?}",
+1048|                        templates_tried[0]
+1049|                    )
+1050|                } else {
+1051|                    format!(
+1052|                        "tried to include one of multiple templates, none of which existed {}",
+1053|                        Value::from(templates_tried)
+1054|                    )
+1055|                },
+1056|            ))
+1057|        } else {
+1058|            Ok(())
+1059|        }
+1060|    }
+1061|
+1062|    fn perform_super(
+1063|        &self,
+1064|        state: &mut State<'_, 'env>,
+1065|        out: &mut Output,
+1066|        capture: bool,
+1067|    ) -> Result<Value, Error> {
+1068|        let name = ok!(state.current_block.ok_or_else(|| {
+1069|            Error::new(ErrorKind::InvalidOperation, "cannot super outside of block")
+1070|        }));
+1071|
+1072|        let block_stack = state.blocks.get_mut(name).unwrap();
+1073|        if !block_stack.push() {
+1074|            return Err(Error::new(
+1075|                ErrorKind::InvalidOperation,
+1076|                "no parent block exists",
+1077|            ));
+1078|        }
+1079|
+1080|        if capture {
+1081|            out.begin_capture(CaptureMode::Capture);
+1082|        }
+1083|
+1084|        let old_instructions = mem::replace(&mut state.instructions, block_stack.instructions());
+1085|        ok!(state.ctx.push_frame(Frame::default()));
+1086|        let rv = self.eval_state(state, out);
+1087|        state.ctx.pop_frame();
+1088|        state.instructions = old_instructions;
+1089|        state.blocks.get_mut(name).unwrap().pop();
+1090|
+1091|        ok!(rv.map_err(|err| {
+1092|            Error::new(ErrorKind::EvalBlock, "error in super block").with_source(err)
+1093|        }));
+1094|        if capture {
+1095|            Ok(out.end_capture(state.auto_escape().clone()))
+1096|        } else {
+1097|            Ok(Value::UNDEFINED)
+1098|        }
+1099|    }
+1100|
+1101|    #[cfg(feature = "multi_template")]
+1102|    fn load_blocks(
+1103|        &self,
+1104|        name: Value,
+1105|        state: &mut State<'_, 'env>,
+1106|    ) -> Result<&'env Instructions<'env>, Error> {
+1107|        let Some(name) = name.as_str() else {
+1108|            return Err(Error::new(
+1109|                ErrorKind::InvalidOperation,
+1110|                "template name was not a string",
+1111|            ));
+1112|        };
+1113|        if state.loaded_templates.contains(&name) {
+1114|            return Err(Error::new(
+1115|                ErrorKind::InvalidOperation,
+1116|                format!("cycle in template inheritance. {name:?} was referenced more than once"),
+1117|            ));
+1118|        }
+1119|        let tmpl = ok!(state.get_template(name));
+1120|        let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+1121|        state.loaded_templates.insert(new_instructions.name());
+1122|        for (name, instr) in new_blocks.iter() {
+1123|            state
+1124|                .blocks
+1125|                .entry(name)
+1126|                .or_default()
+1127|                .append_instructions(instr);
+1128|        }
+1129|        Ok(new_instructions)
+1130|    }
+1131|
+1132|    #[cfg(feature = "multi_template")]
+1133|    pub(crate) fn call_block(
+1134|        &self,
+1135|        name: &str,
+1136|        state: &mut State<'_, 'env>,
+1137|        out: &mut Output,
+1138|    ) -> Result<Option<Value>, Error> {
+1139|        if let Some((name, block_stack)) = state.blocks.get_key_value(name) {
+1140|            if block_stack.len() == 1 && block_stack.instructions().is_required_block() {
+1141|                return Err(Error::new(
+1142|                    ErrorKind::InvalidOperation,
+1143|                    format!("Required block '{name}' not found"),
+1144|                ));
+1145|            }
+1146|            let old_block = state.current_block.replace(name);
+1147|            let old_instructions =
+1148|                mem::replace(&mut state.instructions, block_stack.instructions());
+1149|            state.ctx.push_frame(Frame::default())?;
+1150|            let rv = self.eval_state(state, out);
+1151|            state.ctx.pop_frame();
+1152|            state.instructions = old_instructions;
+1153|            state.current_block = old_block;
+1154|            rv
+1155|        } else {
+1156|            Err(Error::new(
+1157|                ErrorKind::UnknownBlock,
+1158|                format!("block '{name}' not found"),
+(more lines below)

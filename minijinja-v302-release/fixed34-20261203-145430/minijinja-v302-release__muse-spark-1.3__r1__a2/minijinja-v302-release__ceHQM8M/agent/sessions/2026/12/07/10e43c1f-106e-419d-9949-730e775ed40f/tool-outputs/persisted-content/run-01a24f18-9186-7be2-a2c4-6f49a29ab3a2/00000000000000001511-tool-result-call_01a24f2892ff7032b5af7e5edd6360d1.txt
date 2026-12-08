@@ -1,0 +1,115 @@
+edited
+changed lines: lines 1326-1339
+--- original
++++ updated
+@@
+-impl<'a> ArgType<'a> for Value {
+-    type Output = Self;
+-
+-    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
+-        match value {
+-            Some(value) => Ok(value.clone()),
+-            None => Err(Error::from(ErrorKind::MissingArgument)),
+-        }
+-    }
+-
+-    fn from_value_owned(value: Value) -> Result<Self, Error> {
+-        Ok(value)
+-    }
+-}
++/// Utility type to accept either a value or keyword arguments.
++ ///
++/// Normally [`Value`] (as well as `&Value`, `&[Value]` and [`Rest<Value>]`)
++/// function arguments reject the internal keyword-argument map.  Variadic
++/// forwarding functions that intentionally want to capture it can use this
++/// type instead.  It dereferences to the inner [`Value`] (so methods such as
++/// [`is_kwargs`](Value::is_kwargs) keep working) and can be converted back
++/// with [`into_value`](Self::into_value).
++///
++/// ```
++/// # use minijinja::value::{Rest, Value, ValueOrKwargs};
++/// fn forward(args: Rest<ValueOrKwargs>) -> Vec<Value> {
++///     args.into_values()
++/// }
++/// ```
++#[derive(Debug, Clone)]
++pub struct ValueOrKwargs(Value);
++
++impl ValueOrKwargs {
++    /// Converts the captured argument back into a [`Value`].
++    pub fn into_value(self) -> Value {
++        self.0
++    }
++}
++
++impl Deref for ValueOrKwargs {
++    type Target = Value;
++
++    fn deref(&self) -> &Self::Target {
++        &self.0
++    }
++}
++
++impl From<Value> for ValueOrKwargs {
++    fn from(value: Value) -> Self {
++        ValueOrKwargs(value)
++    }
++}
++
++impl From<ValueOrKwargs> for Value {
++    fn from(value: ValueOrKwargs) -> Self {
++        value.0
++    }
++}
++
++impl Rest<ValueOrKwargs> {
++    /// Converts captured arguments back into plain values.
++    pub fn into_values(self) -> Vec<Value> {
++        self.0.into_iter().map(ValueOrKwargs::into_value).collect()
++    }
++}
++
++impl<'a> ArgType<'a> for ValueOrKwargs {
++    type Output = Self;
++
++    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
++        match value {
++            Some(value) => Ok(ValueOrKwargs(value.clone())),
++            None => Err(Error::from(ErrorKind::MissingArgument)),
++        }
++    }
++
++    fn from_value_owned(value: Value) -> Result<Self, Error> {
++        Ok(ValueOrKwargs(value))
++    }
++}
++
++fn reject_kwargs(value: &Value) -> Result<(), Error> {
++    if value.is_kwargs() {
++        Err(Error::new(
++            ErrorKind::InvalidOperation,
++            "cannot convert kwargs to value",
++        ))
++    } else {
++        Ok(())
++    }
++}
++
++impl<'a> ArgType<'a> for Value {
++    type Output = Self;
++
++    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
++        match value {
++            Some(value) => {
++                ok!(reject_kwargs(value));
++                Ok(value.clone())
++            }
++            None => Err(Error::from(ErrorKind::MissingArgument)),
++        }
++    }
++
++    fn from_value_owned(value: Value) -> Result<Self, Error> {
++        ok!(reject_kwargs(&value));
++        Ok(value)
++    }
++}

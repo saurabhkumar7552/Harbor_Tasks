@@ -1,0 +1,61 @@
+        state: Option<&'a State>,
+        value: Option<&'a Value>,
+    ) -> Result<(Self::Output, usize), Error> {
+        match value {
+            None => Ok((Vec::new(), 1)),
+            Some(value) => {
+                let iter = ok!(value
+                    .as_object()
+                    .filter(|x| matches!(x.repr(), ObjectRepr::Seq | ObjectRepr::Iterable))
+                    .and_then(|x| x.try_iter())
+                    .ok_or_else(|| { Error::new(ErrorKind::InvalidOperation, "not iterable") }));
+                let mut rv = Vec::new();
+                for value in iter {
+                    rv.push(ok!(T::from_state_and_value_owned(state, value)));
+                }
+                Ok((rv, 1))
+            }
+        }
+    }
+
+    fn from_value_owned(value: Value) -> Result<Self, Error> {
+        let iter = ok!(value
+            .as_object()
+            .filter(|x| matches!(x.repr(), ObjectRepr::Seq | ObjectRepr::Iterable))
+            .and_then(|x| x.try_iter())
+            .ok_or_else(|| { Error::new(ErrorKind::InvalidOperation, "not iterable") }));
+        let mut rv = Vec::new();
+        for value in iter {
+            rv.push(ok!(T::from_value_owned(value)));
+        }
+        Ok(rv)
+    }
+}
+
+impl<'a> ArgType<'a> for DynObject {
+    type Output = Self;
+
+    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
+        value
+            .ok_or_else(|| Error::from(ErrorKind::MissingArgument))
+            .and_then(|v| Self::from_value_owned(v.clone()))
+    }
+
+    fn from_value_owned(value: Value) -> Result<Self, Error> {
+        value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidOperation, "not an object"))
+    }
+}
+
+impl From<Value> for String {
+    fn from(val: Value) -> Self {
+        val.to_string()
+    }
+}
+
+impl From<usize> for Value {
+    fn from(val: usize) -> Self {
+        Value::from(val as u64)
+    }

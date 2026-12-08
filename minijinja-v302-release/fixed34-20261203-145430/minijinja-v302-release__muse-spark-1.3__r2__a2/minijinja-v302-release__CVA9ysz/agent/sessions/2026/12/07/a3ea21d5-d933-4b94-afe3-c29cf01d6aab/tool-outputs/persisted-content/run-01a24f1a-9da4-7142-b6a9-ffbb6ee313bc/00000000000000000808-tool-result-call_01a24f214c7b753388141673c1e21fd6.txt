@@ -1,0 +1,195 @@
+edited
+changed lines: lines 506-551
+--- original
++++ updated
+@@
+-#[derive(Clone)]
+-pub(crate) enum ValueRepr {
+-    None,
+-    Undefined(UndefinedType),
+-    Bool(bool),
+-    U64(u64),
+-    I64(i64),
+-    F64(f64),
+-    Invalid(Arc<Error>),
+-    U128(Packed<u128>),
+-    I128(Packed<i128>),
+-    String(Arc<str>, StringType),
+-    SmallStr(SmallStr),
+-    Bytes(Arc<Vec<u8>>),
+-    Object(DynObject),
+-}
+-
+-impl fmt::Debug for ValueRepr {
+-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        match *self {
+-            ValueRepr::Undefined(_) => f.write_str("undefined"),
+-            ValueRepr::Bool(val) => f.write_str(if val { "True" } else { "False" }),
+-            ValueRepr::U64(ref val) => fmt::Debug::fmt(val, f),
+-            ValueRepr::I64(ref val) => fmt::Debug::fmt(val, f),
+-            ValueRepr::F64(ref val) => fmt::Debug::fmt(val, f),
+-            ValueRepr::None => f.write_str("None"),
+-            ValueRepr::Invalid(ref val) => write!(f, "<invalid value: {val}>"),
+-            ValueRepr::U128(val) => fmt::Debug::fmt(&{ val.0 }, f),
+-            ValueRepr::I128(val) => fmt::Debug::fmt(&{ val.0 }, f),
+-            ValueRepr::String(ref val, _) => fmt::Debug::fmt(val, f),
+-            ValueRepr::SmallStr(ref val) => fmt::Debug::fmt(val.as_str(), f),
+-            ValueRepr::Bytes(ref val) => {
+-                write!(f, "b'")?;
+-                for &b in val.iter() {
+-                    if b == b'"' {
+-                        write!(f, "\"")?
+-                    } else {
+-                        write!(f, "{}", b.escape_ascii())?;
+-                    }
+-                }
+-                write!(f, "'")
+-            }
+-            ValueRepr::Object(ref val) => val.render(f),
+-        }
+-    }
+-}
++#[derive(Clone)]
++pub(crate) enum ValueRepr {
++    None,
++    Undefined(UndefinedType, Option<Arc<UndefinedInfo>>),
++    Bool(bool),
++    U64(u64),
++    I64(i64),
++    F64(f64),
++    Invalid(Arc<Error>),
++    U128(Packed<u128>),
++    I128(Packed<i128>),
++    String(Arc<str>, StringType),
++    SmallStr(SmallStr),
++    Bytes(Arc<Vec<u8>>),
++    Tuple(Arc<[Value]>),
++    Object(DynObject),
++}
++
++impl fmt::Debug for ValueRepr {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        match *self {
++            ValueRepr::Undefined(..) => f.write_str("undefined"),
++            ValueRepr::Bool(val) => f.write_str(if val { "True" } else { "False" }),
++            ValueRepr::U64(ref val) => fmt::Debug::fmt(val, f),
++            ValueRepr::I64(ref val) => fmt::Debug::fmt(val, f),
++            ValueRepr::F64(ref val) => fmt::Debug::fmt(val, f),
++            ValueRepr::None => f.write_str("None"),
++            ValueRepr::Invalid(ref val) => write!(f, "<invalid value: {val}>"),
++            ValueRepr::U128(val) => fmt::Debug::fmt(&{ val.0 }, f),
++            ValueRepr::I128(val) => fmt::Debug::fmt(&{ val.0 }, f),
++            ValueRepr::String(ref val, _) => fmt::Debug::fmt(val, f),
++            ValueRepr::SmallStr(ref val) => fmt::Debug::fmt(val.as_str(), f),
++            ValueRepr::Bytes(ref val) => {
++                write!(f, "b'")?;
++                for &b in val.iter() {
++                    if b == b'"' {
++                        write!(f, "\"")?
++                    } else {
++                        write!(f, "{}", b.escape_ascii())?;
++                    }
++                }
++                write!(f, "'")
++            }
++            ValueRepr::Tuple(ref val) => write_python_tuple(f, val),
++            ValueRepr::Object(ref val) => val.render(f),
++        }
++    }
++}
++
++/// Writes a string with Python `repr` style quoting.
++pub(crate) fn write_python_string(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
++    let quote = if s.contains('\'') && !s.contains('"') {
++        '"'
++    } else {
++        '\''
++    };
++    f.write_str(match quote {
++        '"' => "\"",
++        _ => "'",
++    })?;
++    for c in s.chars() {
++        match c {
++            '\'' if quote == '\'' => f.write_str("\\'")?,
++            '"' if quote == '"' => f.write_str("\\\"")?,
++            '\\' => f.write_str("\\\\")?,
++            '\n' => f.write_str("\\n")?,
++            '\r' => f.write_str("\\r")?,
++            '\t' => f.write_str("\\t")?,
++            c if (c as u32) < 0x20 || (c as u32) == 0x7f => {
++                if (c as u32) <= 0xff {
++                    write!(f, "\\x{:02x}", c as u32)?
++                } else {
++                    write!(f, "\\u{:04x}", c as u32)?
++                }
++            }
++            c => f.write_str(c.encode_utf8(&mut [0u8; 4]))?,
++        }
++    }
++    f.write_str(match quote {
++        '"' => "\"",
++        _ => "'",
++    })
++}
++
++/// Writes a value the way Python would `repr` it.
++///
++/// This is used for the debug rendering of sequences, tuples and maps so
++/// that nested strings use Python-style single quote quoting.
++pub(crate) fn write_python_repr(f: &mut fmt::Formatter<'_>, value: &Value) -> fmt::Result {
++    match value.0 {
++        ValueRepr::String(ref s, _) => write_python_string(f, s),
++        ValueRepr::SmallStr(ref s) => write_python_string(f, s.as_str()),
++        ValueRepr::Tuple(ref items) => write_python_tuple(f, items),
++        ValueRepr::Object(ref obj) => match obj.repr() {
++            ObjectRepr::Map => {
++                f.write_str("{")?;
++                let mut first = true;
++                for (key, val) in obj.try_iter_pairs().into_iter().flatten() {
++                    if !first {
++                        f.write_str(", ")?;
++                    }
++                    first = false;
++                    write_python_repr(f, &key)?;
++                    f.write_str(": ")?;
++                    write_python_repr(f, &val)?;
++                }
++                f.write_str("}")
++            }
++            ObjectRepr::Seq | ObjectRepr::Iterable if obj.enumerator_len().is_some() => {
++                f.write_str("[")?;
++                let mut first = true;
++                for item in obj.try_iter().into_iter().flatten() {
++                    if !first {
++                        f.write_str(", ")?;
++                    }
++                    first = false;
++                    write_python_repr(f, &item)?;
++                }
++                f.write_str("]")
++            }
++            _ => write!(f, "{value:?}"),
++        },
++        _ => write!(f, "{value:?}"),
++    }
++}
++
++pub(crate) fn write_python_tuple(
++    f: &mut fmt::Formatter<'_>,
++    items: &[Value],
++) -> fmt::Result {
++    f.write_str("(")?;
++    let mut first = true;
++    for item in items {
++        if !first {
++            f.write_str(", ")?;
++        }
++        first = false;
++        write_python_repr(f, item)?;
++    }
++    if items.len() == 1 {
++        f.write_str(",")?;
++    }
++    f.write_str(")")
++}

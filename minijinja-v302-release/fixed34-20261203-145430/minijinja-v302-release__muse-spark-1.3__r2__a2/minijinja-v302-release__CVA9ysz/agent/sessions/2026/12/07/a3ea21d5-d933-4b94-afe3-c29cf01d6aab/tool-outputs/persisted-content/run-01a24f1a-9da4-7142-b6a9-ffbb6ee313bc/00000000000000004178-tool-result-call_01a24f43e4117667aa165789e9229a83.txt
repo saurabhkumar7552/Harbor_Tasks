@@ -1,0 +1,193 @@
+Read text file `/workspace/repo/minijinja/src/compiler/parser.rs`.
+(404 line(s) above)
+405|        Some((Token::Plus, _)) => ast::BinOpKind::Add,
+406|        Some((Token::Minus, _)) => ast::BinOpKind::Sub,
+407|    });
+408|    binop!(parse_concat, parse_math2, {
+409|        Some((Token::Tilde, _)) => ast::BinOpKind::Concat,
+410|    });
+411|    binop!(parse_math2, parse_pow, {
+412|        Some((Token::Mul, _)) => ast::BinOpKind::Mul,
+413|        Some((Token::Div, _)) => ast::BinOpKind::Div,
+414|        Some((Token::FloorDiv, _)) => ast::BinOpKind::FloorDiv,
+415|        Some((Token::Mod, _)) => ast::BinOpKind::Rem,
+416|    });
+417|    binop!(parse_pow, parse_unary, {
+418|        Some((Token::Pow, _)) => ast::BinOpKind::Pow,
+419|    });
+420|    unaryop!(parse_unary_only, parse_primary, {
+421|        Some((Token::Minus, _)) => ast::UnaryOpKind::Neg,
+422|    });
+423|
+424|    fn parse_unary(&mut self) -> Result<ast::Expr<'a>, Error> {
+425|        let span = self.stream.current_span();
+426|        let mut expr = ok!(self.parse_unary_only());
+427|        expr = ok!(self.parse_postfix(expr, span));
+428|        self.parse_filter_expr(expr)
+429|    }
+430|
+431|    fn parse_postfix(
+432|        &mut self,
+433|        expr: ast::Expr<'a>,
+434|        mut span: Span,
+435|    ) -> Result<ast::Expr<'a>, Error> {
+436|        let mut expr = expr;
+437|        loop {
+438|            let next_span = self.stream.current_span();
+439|            match ok!(self.stream.current()) {
+440|                Some((Token::Dot, _)) => {
+441|                    ok!(self.stream.next());
+442|                    match ok!(self.stream.next()) {
+443|                        Some((Token::Ident(name), _)) => {
+444|                            expr = ast::Expr::GetAttr(Spanned::new(
+445|                                ast::GetAttr { name, expr },
+446|                                self.stream.expand_span(span),
+447|                            ));
+448|                        }
+449|                        Some((Token::Int(idx), idx_span)) => {
+450|                            expr = ast::Expr::GetItem(Spanned::new(
+451|                                ast::GetItem {
+452|                                    expr,
+453|                                    subscript_expr: make_const(Value::from(idx), idx_span),
+454|                                },
+455|                                self.stream.expand_span(span),
+456|                            ));
+457|                        }
+458|                        Some((Token::Int128(idx), idx_span)) => {
+459|                            expr = ast::Expr::GetItem(Spanned::new(
+460|                                ast::GetItem {
+461|                                    expr,
+462|                                    subscript_expr: make_const(Value::from(*idx), idx_span),
+463|                                },
+464|                                self.stream.expand_span(span),
+465|                            ));
+466|                        }
+467|                        Some((token, _)) => return Err(unexpected(token, "identifier or integer")),
+468|                        None => return Err(unexpected_eof("identifier or integer")),
+469|                    }
+470|                }
+471|                Some((Token::BracketOpen, _)) => {
+472|                    ok!(self.stream.next());
+473|
+474|                    let mut start = None;
+475|                    let mut stop = None;
+476|                    let mut step = None;
+477|                    let mut is_slice = false;
+478|
+479|                    if !matches_token!(self, Token::Colon) {
+480|                        start = Some(ok!(self.parse_expr()));
+481|                    }
+482|                    if skip_token!(self, Token::Colon) {
+483|                        is_slice = true;
+484|                        if !matches_token!(self, Token::BracketClose | Token::Colon) {
+485|                            stop = Some(ok!(self.parse_expr()));
+486|                        }
+487|                        if skip_token!(self, Token::Colon)
+488|                            && !matches_token!(self, Token::BracketClose)
+489|                        {
+490|                            step = Some(ok!(self.parse_expr()));
+491|                        }
+492|                    }
+493|                    expect_token!(self, Token::BracketClose, "`]`");
+494|
+495|                    if !is_slice {
+496|                        expr = ast::Expr::GetItem(Spanned::new(
+497|                            ast::GetItem {
+498|                                expr,
+499|                                subscript_expr: ok!(start.ok_or_else(|| {
+500|                                    syntax_error(Cow::Borrowed("empty subscript"))
+501|                                })),
+502|                            },
+503|                            self.stream.expand_span(span),
+504|                        ));
+505|                    } else {
+506|                        expr = ast::Expr::Slice(Spanned::new(
+507|                            ast::Slice {
+508|                                expr,
+509|                                start,
+510|                                stop,
+511|                                step,
+512|                            },
+513|                            self.stream.expand_span(span),
+514|                        ));
+515|                    }
+516|                }
+517|                Some((Token::ParenOpen, _)) => {
+518|                    let args = ok!(self.parse_args());
+519|                    expr = ast::Expr::Call(Spanned::new(
+520|                        ast::Call { expr, args },
+521|                        self.stream.expand_span(span),
+522|                    ));
+523|                }
+524|                _ => break,
+525|            }
+526|            span = next_span;
+527|        }
+528|        Ok(expr)
+529|    }
+530|
+531|    fn parse_filter_test_name(&mut self) -> Result<(&'a str, Span), Error> {
+532|        let (first_segment, span) = expect_token!(self, Token::Ident(name) => name, "identifier");
+533|        let start_offset = span.start_offset as usize;
+534|        let mut end_offset = span.end_offset as usize;
+535|        let mut is_dotted = false;
+536|
+537|        while skip_token!(self, Token::Dot) {
+538|            let (_, segment_span) = expect_token!(self, Token::Ident(name) => name, "identifier");
+539|            end_offset = segment_span.end_offset as usize;
+540|            is_dotted = true;
+541|        }
+542|
+543|        if is_dotted {
+544|            Ok((
+545|                &self.stream.tokenizer.source()[start_offset..end_offset],
+546|                self.stream.expand_span(span),
+547|            ))
+548|        } else {
+549|            Ok((first_segment, span))
+550|        }
+551|    }
+552|
+553|    fn parse_filter_expr(&mut self, expr: ast::Expr<'a>) -> Result<ast::Expr<'a>, Error> {
+554|        let mut expr = expr;
+555|        loop {
+556|            match ok!(self.stream.current()) {
+557|                Some((Token::Pipe, _)) => {
+558|                    ok!(self.stream.next());
+559|                    let (name, span) = ok!(self.parse_filter_test_name());
+560|                    let args = if matches_token!(self, Token::ParenOpen) {
+561|                        ok!(self.parse_args())
+562|                    } else {
+563|                        Vec::new()
+564|                    };
+565|                    expr = ast::Expr::Filter(Spanned::new(
+566|                        ast::Filter {
+567|                            name,
+568|                            expr: Some(expr),
+569|                            args,
+570|                        },
+571|                        self.stream.expand_span(span),
+572|                    ));
+573|                }
+574|                Some((Token::Ident("is"), _)) => {
+575|                    ok!(self.stream.next());
+576|                    let negated = skip_token!(self, Token::Ident("not"));
+577|                    let (name, span) = ok!(self.parse_filter_test_name());
+578|                    let args = if matches_token!(self, Token::ParenOpen) {
+579|                        ok!(self.parse_args())
+580|                    } else if matches_token!(
+581|                        self,
+582|                        Token::Ident(_)
+583|                            | Token::Str(_)
+584|                            | Token::String(_)
+585|                            | Token::Int(_)
+586|                            | Token::Int128(_)
+587|                            | Token::Float(_)
+588|                            | Token::Plus
+589|                            | Token::Minus
+590|                            | Token::BracketOpen
+591|                            | Token::BraceOpen
+592|                    ) && !matches_token!(
+593|                        self,
+594|                        Token::Ident("and")
+(more lines below)

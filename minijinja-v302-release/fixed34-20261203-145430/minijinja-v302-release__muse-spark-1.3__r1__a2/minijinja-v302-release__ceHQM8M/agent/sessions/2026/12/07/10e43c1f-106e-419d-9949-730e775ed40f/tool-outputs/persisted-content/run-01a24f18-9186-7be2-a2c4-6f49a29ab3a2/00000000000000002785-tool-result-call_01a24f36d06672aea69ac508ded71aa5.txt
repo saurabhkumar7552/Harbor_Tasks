@@ -1,0 +1,243 @@
+Read text file `/workspace/repo/minijinja/src/syntax.rs`.
+(859 line(s) above)
+860|//! the first newline after a template tag is removed automatically (like in PHP).  The
+861|//! [`lstrip_blocks`](crate::Environment::set_lstrip_blocks) option can also be set to strip
+862|//! tabs and spaces from the beginning of a line to the start of a block. (Nothing will be
+863|//! stripped if there are other characters before the start of the block.)
+864|//!
+865|//! With both `trim_blocks` and `lstrip_blocks` enabled, you can put block tags on their
+866|//! own lines, and the entire block line will be removed when rendered, preserving the
+867|//! whitespace of the contents.
+868|//!
+869|//! For example, without the `trim_blocks` and `lstrip_blocks` options, this template:
+870|//!
+871|//! ```jinja
+872|//! <div>
+873|//!   {% if True %}
+874|//!     yay
+875|//!   {% endif %}
+876|//! </div>
+877|//! ```
+878|//!
+879|//! gets rendered with blank lines inside the div:
+880|//!
+881|//! ```jinja
+882|//! <div>
+883|//!
+884|//!     yay
+885|//!
+886|//! </div>
+887|//! ```
+888|//!
+889|//! But with both `trim_blocks` and `lstrip_blocks` enabled, the template block lines
+890|//! are removed and other whitespace is preserved:
+891|//!
+892|//! ```jinja
+893|//! <div>
+894|//!     yay
+895|//! </div>
+896|//! ````
+897|//!
+898|//! You can manually disable the `lstrip_blocks` behavior by putting a plus sign (`+`)
+899|//! at the start of a block:
+900|//!
+901|//! ```jinja
+902|//! <div>
+903|//!   {%+ if something %}yay{% endif %}
+904|//! </div>
+905|//! ```
+906|//!
+907|//! Similarly, you can manually disable the `trim_blocks` behavior by putting a plus
+908|//! sign (`+`) at the end of a block:
+909|//!
+910|//! ```jinja
+911|//! <div>
+912|//! {% if something +%}
+913|//!     yay
+914|//! {% endif %}
+915|//! </div>
+916|//! ```
+917|//!
+918|//! You can also strip whitespace in templates by hand. If you add a minus sign (`-`) to the
+919|//! start or end of a block (e.g. a for tag), a comment, or a variable expression, the
+920|//! whitespaces before or after that block will be removed:
+921|//!
+922|//! ```jinja
+923|//! {% for item in range(1, 10) -%}
+924|//! {{ item }}
+925|//! {%- endfor %}
+926|//! ```
+927|//!
+928|//! This will yield all elements without whitespace between them, in this case
+929|//! the output would be `123456789`.
+930|//!
+931|//! By default, MiniJinja also removes trailing newlines.  To keep single trailing newlines,
+932|//! configure MiniJinja to [`keep_trailing_newline`](crate::Environment::set_keep_trailing_newline).
+933|
+934|#[cfg(feature = "custom_syntax")]
+935|mod imp {
+936|    use crate::compiler::lexer::StartMarker;
+937|    use crate::error::{Error, ErrorKind};
+938|    use aho_corasick::{AhoCorasick, PatternID};
+939|    use std::borrow::Cow;
+940|    use std::sync::{Arc, OnceLock};
+941|
+942|    #[derive(Debug, PartialEq, Clone)]
+943|    pub(crate) struct Delims {
+944|        block_start: Cow<'static, str>,
+945|        block_end: Cow<'static, str>,
+946|        variable_start: Cow<'static, str>,
+947|        variable_end: Cow<'static, str>,
+948|        comment_start: Cow<'static, str>,
+949|        comment_end: Cow<'static, str>,
+950|        line_statement_prefix: Cow<'static, str>,
+951|        line_comment_prefix: Cow<'static, str>,
+952|    }
+953|
+954|    const DEFAULT_DELIMS: Delims = Delims {
+955|        block_start: Cow::Borrowed("{%"),
+956|        block_end: Cow::Borrowed("%}"),
+957|        variable_start: Cow::Borrowed("{{"),
+958|        variable_end: Cow::Borrowed("}}"),
+959|        comment_start: Cow::Borrowed("{#"),
+960|        comment_end: Cow::Borrowed("#}"),
+961|        line_statement_prefix: Cow::Borrowed(""),
+962|        line_comment_prefix: Cow::Borrowed(""),
+963|    };
+964|
+965|    fn default_delims() -> Arc<Delims> {
+966|        static DEFAULT_DELIMS_ARC: OnceLock<Arc<Delims>> = OnceLock::new();
+967|        DEFAULT_DELIMS_ARC
+968|            .get_or_init(|| Arc::new(DEFAULT_DELIMS))
+969|            .clone()
+970|    }
+971|
+972|    impl Delims {
+973|        fn validated_start_delims(&self) -> Result<Vec<&str>, Error> {
+974|            let mut delims = Vec::with_capacity(5);
+975|            for (delim, required) in [
+976|                (&self.variable_start, true),
+977|                (&self.block_start, true),
+978|                (&self.comment_start, true),
+979|                (&self.line_statement_prefix, false),
+980|                (&self.line_comment_prefix, false),
+981|            ] {
+982|                let delim = delim as &str;
+983|                if delim.is_empty() {
+984|                    if required {
+985|                        return Err(ErrorKind::InvalidDelimiter.into());
+986|                    }
+987|                } else if delims.contains(&delim) {
+988|                    return Err(ErrorKind::InvalidDelimiter.into());
+989|                } else {
+990|                    delims.push(delim);
+991|                }
+992|            }
+993|
+994|            Ok(delims)
+995|        }
+996|    }
+997|
+998|    /// Builder helper to reconfigure the syntax.
+999|    ///
+1000|    /// A new builder is returned by [`SyntaxConfig::builder`].
+1001|    #[derive(Debug)]
+1002|    #[cfg_attr(docsrs, doc(cfg(feature = "custom_syntax")))]
+1003|    pub struct SyntaxConfigBuilder {
+1004|        delims: Arc<Delims>,
+1005|    }
+1006|
+1007|    impl SyntaxConfigBuilder {
+1008|        /// Sets the block start and end delimiters.
+1009|        pub fn block_delimiters<S, E>(&mut self, s: S, e: E) -> &mut Self
+1010|        where
+1011|            S: Into<Cow<'static, str>>,
+1012|            E: Into<Cow<'static, str>>,
+1013|        {
+1014|            let delims = Arc::make_mut(&mut self.delims);
+1015|            delims.block_start = s.into();
+1016|            delims.block_end = e.into();
+1017|            self
+1018|        }
+1019|
+1020|        /// Sets the variable start and end delimiters.
+1021|        pub fn variable_delimiters<S, E>(&mut self, s: S, e: E) -> &mut Self
+1022|        where
+1023|            S: Into<Cow<'static, str>>,
+1024|            E: Into<Cow<'static, str>>,
+1025|        {
+1026|            let delims = Arc::make_mut(&mut self.delims);
+1027|            delims.variable_start = s.into();
+1028|            delims.variable_end = e.into();
+1029|            self
+1030|        }
+1031|
+1032|        /// Sets the comment start and end delimiters.
+1033|        pub fn comment_delimiters<S, E>(&mut self, s: S, e: E) -> &mut Self
+1034|        where
+1035|            S: Into<Cow<'static, str>>,
+1036|            E: Into<Cow<'static, str>>,
+1037|        {
+1038|            let delims = Arc::make_mut(&mut self.delims);
+1039|            delims.comment_start = s.into();
+1040|            delims.comment_end = e.into();
+1041|            self
+1042|        }
+1043|
+1044|        /// Sets the line statement prefix.
+1045|        ///
+1046|        /// By default this is the empty string which disables the line
+1047|        /// statement prefix feature.
+1048|        pub fn line_statement_prefix<S>(&mut self, s: S) -> &mut Self
+1049|        where
+1050|            S: Into<Cow<'static, str>>,
+1051|        {
+1052|            let delims = Arc::make_mut(&mut self.delims);
+1053|            delims.line_statement_prefix = s.into();
+1054|            self
+1055|        }
+1056|
+1057|        /// Sets the line comment prefix.
+1058|        ///
+1059|        /// By default this is the empty string which disables the line
+1060|        /// comment prefix feature.
+1061|        pub fn line_comment_prefix<S>(&mut self, s: S) -> &mut Self
+1062|        where
+1063|            S: Into<Cow<'static, str>>,
+1064|        {
+1065|            let delims = Arc::make_mut(&mut self.delims);
+1066|            delims.line_comment_prefix = s.into();
+1067|            self
+1068|        }
+1069|
+1070|        /// Builds the final syntax config.
+1071|        pub fn build(&self) -> Result<SyntaxConfig, Error> {
+1072|            let delims = self.delims.clone();
+1073|            if *delims == DEFAULT_DELIMS {
+1074|                return Ok(SyntaxConfig::default());
+1075|            }
+1076|            let aho_corasick = ok!(AhoCorasick::builder()
+1077|                .build(ok!(delims.validated_start_delims()))
+1078|                .map_err(|_| ErrorKind::InvalidDelimiter.into()));
+1079|            Ok(SyntaxConfig {
+1080|                delims,
+1081|                aho_corasick: Some(aho_corasick),
+1082|            })
+1083|        }
+1084|    }
+1085|
+1086|    /// The delimiter configuration for the environment and the parser.
+1087|    ///
+1088|    /// Custom syntax configurations require the `custom_syntax` feature.
+1089|    /// Otherwise just the default syntax is available.
+1090|    ///
+1091|    /// You can  override the syntax configuration for templates by setting different
+1092|    /// delimiters.  The end markers can be shared, but the start markers need to be
+1093|    /// distinct.  It would thus not be valid to configure `{{` to be the marker for
+1094|    /// both variables and blocks.
+1095|    ///
+1096|    /// ```
+1097|    /// # use minijinja::{Environment, syntax::SyntaxConfig};
+1098|    /// let mut environment = Environment::new();
+1099|    /// environment.set_syntax(
+(more lines below)

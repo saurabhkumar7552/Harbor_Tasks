@@ -1,0 +1,153 @@
+Read text file `/workspace/repo/minijinja/src/compiler/parser.rs`.
+(299 line(s) above)
+300|        loop {
+301|            if skip_token!(self, Token::Ident("if")) {
+302|                let expr2 = ok!(self.parse_or());
+303|                let expr3 = if skip_token!(self, Token::Ident("else")) {
+304|                    Some(ok!(self.parse_ifexpr()))
+305|                } else {
+306|                    None
+307|                };
+308|                expr = ast::Expr::IfExpr(Spanned::new(
+309|                    ast::IfExpr {
+310|                        test_expr: expr2,
+311|                        true_expr: expr,
+312|                        false_expr: expr3,
+313|                    },
+314|                    self.stream.expand_span(span),
+315|                ));
+316|                span = self.stream.last_span();
+317|            } else {
+318|                break;
+319|            }
+320|        }
+321|        Ok(expr)
+322|    }
+323|
+324|    binop!(parse_or, parse_and, {
+325|        Some((Token::Ident("or"), _)) => ast::BinOpKind::ScOr,
+326|    });
+327|    binop!(parse_and, parse_not, {
+328|        Some((Token::Ident("and"), _)) => ast::BinOpKind::ScAnd,
+329|    });
+330|    unaryop!(parse_not, parse_compare, {
+331|        Some((Token::Ident("not"), _)) => ast::UnaryOpKind::Not,
+332|    });
+333|
+334|    fn parse_compare(&mut self) -> Result<ast::Expr<'a>, Error> {
+335|        let span = self.stream.last_span();
+336|        let expr = ok!(self.parse_math1());
+337|        let mut ops = Vec::new();
+338|        loop {
+339|            let op = match ok!(self.stream.current()) {
+340|                Some((Token::Eq, _)) => ast::CompareOpKind::Eq,
+341|                Some((Token::Ne, _)) => ast::CompareOpKind::Ne,
+342|                Some((Token::Lt, _)) => ast::CompareOpKind::Lt,
+343|                Some((Token::Lte, _)) => ast::CompareOpKind::Lte,
+344|                Some((Token::Gt, _)) => ast::CompareOpKind::Gt,
+345|                Some((Token::Gte, _)) => ast::CompareOpKind::Gte,
+346|                Some((Token::Ident("in"), _)) => ast::CompareOpKind::In,
+347|                Some((Token::Ident("not"), _)) => {
+348|                    ok!(self.stream.next());
+349|                    expect_token!(self, Token::Ident("in"), "in");
+350|                    ast::CompareOpKind::NotIn
+351|                }
+352|                _ => break,
+353|            };
+354|            if !matches!(op, ast::CompareOpKind::NotIn) {
+355|                ok!(self.stream.next());
+356|            }
+357|            ops.push(ast::CompareOp {
+358|                op,
+359|                expr: ok!(self.parse_math1()),
+360|            });
+361|        }
+362|
+363|        Ok(match ops.len() {
+364|            0 => expr,
+365|            1 => {
+366|                let op = ops.pop().unwrap();
+367|                let (binop, negated) = match op.op {
+368|                    ast::CompareOpKind::Eq => (ast::BinOpKind::Eq, false),
+369|                    ast::CompareOpKind::Ne => (ast::BinOpKind::Ne, false),
+370|                    ast::CompareOpKind::Lt => (ast::BinOpKind::Lt, false),
+371|                    ast::CompareOpKind::Lte => (ast::BinOpKind::Lte, false),
+372|                    ast::CompareOpKind::Gt => (ast::BinOpKind::Gt, false),
+373|                    ast::CompareOpKind::Gte => (ast::BinOpKind::Gte, false),
+374|                    ast::CompareOpKind::In => (ast::BinOpKind::In, false),
+375|                    ast::CompareOpKind::NotIn => (ast::BinOpKind::In, true),
+376|                };
+377|                let expr = ast::Expr::BinOp(Spanned::new(
+378|                    ast::BinOp {
+379|                        op: binop,
+380|                        left: expr,
+381|                        right: op.expr,
+382|                    },
+383|                    self.stream.expand_span(span),
+384|                ));
+385|                if negated {
+386|                    ast::Expr::UnaryOp(Spanned::new(
+387|                        ast::UnaryOp {
+388|                            op: ast::UnaryOpKind::Not,
+389|                            expr,
+390|                        },
+391|                        self.stream.expand_span(span),
+392|                    ))
+393|                } else {
+394|                    expr
+395|                }
+396|            }
+397|            _ => ast::Expr::Compare(Spanned::new(
+398|                ast::Compare { expr, ops },
+399|                self.stream.expand_span(span),
+400|            )),
+401|        })
+402|    }
+403|
+404|    binop!(parse_math1, parse_concat, {
+405|        Some((Token::Plus, _)) => ast::BinOpKind::Add,
+406|        Some((Token::Minus, _)) => ast::BinOpKind::Sub,
+407|    });
+408|    binop!(parse_concat, parse_math2, {
+409|        Some((Token::Tilde, _)) => ast::BinOpKind::Concat,
+410|    });
+411|    binop!(parse_math2, parse_pow, {
+412|        Some((Token::Mul, _)) => ast::BinOpKind::Mul,
+413|        Some((Token::Div, _)) => ast::BinOpKind::Div,
+414|        Some((Token::FloorDiv, _)) => ast::BinOpKind::FloorDiv,
+415|        Some((Token::Mod, _)) => ast::BinOpKind::Rem,
+416|    });
+417|    binop!(parse_pow, parse_unary, {
+418|        Some((Token::Pow, _)) => ast::BinOpKind::Pow,
+419|    });
+420|    unaryop!(parse_unary_only, parse_primary, {
+421|        Some((Token::Minus, _)) => ast::UnaryOpKind::Neg,
+422|    });
+423|
+424|    fn parse_unary(&mut self) -> Result<ast::Expr<'a>, Error> {
+425|        let span = self.stream.current_span();
+426|        let mut expr = ok!(self.parse_unary_only());
+427|        expr = ok!(self.parse_postfix(expr, span));
+428|        self.parse_filter_expr(expr)
+429|    }
+430|
+431|    fn parse_postfix(
+432|        &mut self,
+433|        expr: ast::Expr<'a>,
+434|        mut span: Span,
+435|    ) -> Result<ast::Expr<'a>, Error> {
+436|        let mut expr = expr;
+437|        loop {
+438|            let next_span = self.stream.current_span();
+439|            match ok!(self.stream.current()) {
+440|                Some((Token::Dot, _)) => {
+441|                    ok!(self.stream.next());
+442|                    match ok!(self.stream.next()) {
+443|                        Some((Token::Ident(name), _)) => {
+444|                            expr = ast::Expr::GetAttr(Spanned::new(
+445|                                ast::GetAttr { name, expr },
+446|                                self.stream.expand_span(span),
+447|                            ));
+448|                        }
+449|                        Some((Token::Int(idx), idx_span)) => {
+(more lines below)

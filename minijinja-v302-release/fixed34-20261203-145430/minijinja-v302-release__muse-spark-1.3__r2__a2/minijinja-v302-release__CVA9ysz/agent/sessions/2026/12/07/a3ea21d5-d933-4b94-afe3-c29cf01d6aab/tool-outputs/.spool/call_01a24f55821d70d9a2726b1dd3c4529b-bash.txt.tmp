@@ -1,0 +1,143 @@
+    pub fn lower(value: StringInput<'_>) -> Value {
+        let output = value.as_str().to_lowercase();
+        value.preserve_safety(output)
+    }
+
+    /// Converts a value to title case.
+    ///
+    /// ```jinja
+    /// <h1>{{ chapter.title|title }}</h1>
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn title(v: Cow<'_, str>) -> String {
+        let mut rv = String::new();
+        let mut capitalize = true;
+        for c in v.chars() {
+            if c.is_ascii_punctuation() || c.is_whitespace() {
+                rv.push(c);
+                capitalize = true;
+            } else if capitalize {
+                write!(rv, "{}", c.to_uppercase()).unwrap();
+                capitalize = false;
+            } else {
+                write!(rv, "{}", c.to_lowercase()).unwrap();
+            }
+        }
+        rv
+    }
+
+    /// Convert the string with all its characters lowercased
+    /// apart from the first char which is uppercased.
+    ///
+    /// ```jinja
+    /// <h1>{{ chapter.title|capitalize }}</h1>
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn capitalize(value: StringInput<'_>) -> Value {
+        let mut chars = value.as_str().chars();
+        let output = match chars.next() {
+            None => String::new(),
+            Some(first) => {
+                first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase()
+            }
+        };
+        value.preserve_safety(output)
+    }
+
+    /// Does a string replace.
+    ///
+    /// It replaces all occurrences of the first parameter with the second.
+    ///
+    /// ```jinja
+    /// {% for key, value in my_dict|items %}
+    ///   <dt>{{ key }}
+    ///   <dd>{{ value }}
+    /// {% endfor %}
+    /// </dl>
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn items(v: &Value) -> Result<Value, Error> {
+        if v.kind() == ValueKind::Map {
+            Ok(Value::make_object_iterable(v.clone(), |v| {
+                match v.as_object().and_then(|v| v.try_iter_pairs()) {
+                    Some(iter) => Box::new(iter.map(|(key, value)| Value::from([key, value]))),
+                    None => Box::new(
+                        // this really should not happen unless the object changes it's shape
+                        // after the initial check
+                        Some(Value::from(Error::new(
+                            ErrorKind::InvalidOperation,
+                            format!("{} is not iterable", v.kind()),
+                        )))
+                        .into_iter(),
+                    ),
+    pub fn join(
+        state: &mut State,
+        value: &Value,
+        joiner: Option<StringInput<'_>>,
+    ) -> Result<Value, Error> {
+        fn join_plain(iter: impl Iterator<Item = Value>, joiner: &str) -> String {
+            let mut output = String::new();
+            for (idx, item) in iter.enumerate() {
+                if idx > 0 {
+                    output.push_str(joiner);
+                }
+                if let Some(string) = item.as_str() {
+                    output.push_str(string);
+                } else {
+                    write!(output, "{item}").ok();
+                }
+            }
+            output
+        }
+
+        fn join_safe(
+            state: &mut State,
+            iter: impl Iterator<Item = Value>,
+            joiner: &str,
+        ) -> Result<String, Error> {
+            let mut output = String::new();
+            for (idx, item) in iter.enumerate() {
+                if idx > 0 {
+                    output.push_str(joiner);
+                }
+                if item.is_safe() {
+                    output.push_str(item.as_str().unwrap());
+                } else {
+                    output.push_str(&ok!(state.format(item)));
+                }
+            }
+            Ok(output)
+        }
+
+        let joiner_str = joiner.as_ref().map(StringInput::as_str).unwrap_or_default();
+        let iter = ok!(value.try_iter().map_err(|err| {
+            Error::new(
+                ErrorKind::InvalidOperation,
+                format!("cannot join value of type {}", value.kind()),
+            )
+            .with_source(err)
+        }));
+
+        if matches!(state.auto_escape(), AutoEscape::None) {
+            return Ok(Value::from(join_plain(iter, joiner_str)));
+        }
+
+        if joiner.as_ref().is_some_and(StringInput::is_safe) {
+            return Ok(Value::from_safe_string(ok!(join_safe(
+                state, iter, joiner_str
+            ))));
+        }
+
+        // A plain joiner only becomes safe if at least one item is safe.  This
+        // is the one case where the iterable must be inspected before output.
+        let items = iter.collect::<Vec<_>>();
+        if items.iter().any(Value::is_safe) {
+            let joiner = match joiner.as_ref() {
+                Some(joiner) => ok!(joiner.format(state)),
+                None => Cow::Borrowed(""),
+            };
+            Ok(Value::from_safe_string(ok!(join_safe(
+                state,
+                items.into_iter(),
+                &joiner
+            ))))

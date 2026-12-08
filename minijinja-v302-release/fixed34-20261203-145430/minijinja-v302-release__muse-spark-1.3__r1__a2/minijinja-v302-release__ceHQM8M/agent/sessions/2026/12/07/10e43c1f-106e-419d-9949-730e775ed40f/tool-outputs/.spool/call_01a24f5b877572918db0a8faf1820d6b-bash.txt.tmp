@@ -1,0 +1,63 @@
+    "#
+    );
+    assert_snapshot!(rv.trim(), @"42|23");
+}
+
+/// https://github.com/mitsuhiko/minijinja/issues/535
+#[test]
+fn test_unenclosed_resolve() {
+    // the current intended logic here is that a the state can
+    // observe real globals and the initial template context, but
+    // no other modifications.  Normally the call block can only
+    // see what it encloses explicitly, but since it does not
+    // refer to anything here it in fact has an empty closure.
+
+    fn resolve(state: &minijinja::State, var: &str) -> Value {
+        state.lookup(var).unwrap_or_default()
+    }
+
+    let mut env = Environment::new();
+    env.add_global("ctx_global", "ctx global");
+    env.add_function("resolve", resolve);
+    let rv = env
+        .render_str(
+            r#"
+    {%- set template_global = 'template global' %}
+    {%- macro wrapper() %}{{ caller() }}{% endmacro %}
+    {%- call wrapper() %}
+        {{- resolve('render_global') }}|
+        {{- resolve('ctx_global') }}|
+        {{- resolve('template_global') }}
+    {%- endcall -%}
+    "#,
+            context! { render_global => "render global" },
+        )
+        .unwrap();
+    assert_snapshot!(rv, @"render global|ctx global|");
+---- test_unenclosed_resolve stdout ----
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ Snapshot Summary ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Snapshot: unenclosed_resolve
+Source: minijinja/tests/test_macros.rs:260
+────────────────────────────────────────────────────────────────────────────────
+Expression: rv
+────────────────────────────────────────────────────────────────────────────────
+-old snapshot
++new results
+────────────┬───────────────────────────────────────────────────────────────────
+    0       │-render global|ctx global|
+          0 │+render global|ctx global|template global
+────────────┴───────────────────────────────────────────────────────────────────
+To update snapshots run `cargo insta review`
+Stopped on the first failure. Run `cargo insta test` to run all snapshots.
+
+thread 'test_unenclosed_resolve' (15467) panicked at /usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/insta-1.43.1/src/runtime.rs:679:13:
+snapshot assertion for 'unenclosed_resolve' failed in line 260
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    test_unenclosed_resolve
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.16s
+
+error: test failed, to rerun pass `--test test_macros`

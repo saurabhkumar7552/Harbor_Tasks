@@ -1,0 +1,118 @@
+Read text file `/workspace/repo/minijinja/src/compiler/parser.rs`.
+(889 line(s) above)
+890|                }
+891|                ast::Stmt::Break(respan!(ast::Break))
+892|            }
+893|            "do" => ast::Stmt::Do(respan!(ok!(self.parse_do()))),
+894|            name => syntax_error!("unknown statement {}", name),
+895|        })
+896|    }
+897|
+898|    fn parse_assign_name(&mut self, dotted: bool) -> Result<ast::Expr<'a>, Error> {
+899|        let (id, span) = expect_token!(self, Token::Ident(name) => name, "identifier");
+900|        if RESERVED_NAMES.contains(&id) {
+901|            syntax_error!("cannot assign to reserved variable name {}", id);
+902|        }
+903|        let mut rv = ast::Expr::Var(ast::Spanned::new(ast::Var { id }, span));
+904|        if dotted {
+905|            while skip_token!(self, Token::Dot) {
+906|                let (attr, span) = expect_token!(self, Token::Ident(name) => name, "identifier");
+907|                rv = ast::Expr::GetAttr(ast::Spanned::new(
+908|                    ast::GetAttr {
+909|                        expr: rv,
+910|                        name: attr,
+911|                    },
+912|                    span,
+913|                ));
+914|            }
+915|        }
+916|        Ok(rv)
+917|    }
+918|
+919|    fn parse_assignment(&mut self, dotted: bool) -> Result<ast::Expr<'a>, Error> {
+920|        let span = self.stream.current_span();
+921|        let mut items = Vec::with_capacity(2);
+922|        let mut is_tuple = false;
+923|
+924|        loop {
+925|            if !items.is_empty() {
+926|                expect_token!(self, Token::Comma, "`,`");
+927|            }
+928|            if matches_token!(
+929|                self,
+930|                Token::ParenClose | Token::VariableEnd | Token::BlockEnd | Token::Ident("in")
+931|            ) {
+932|                break;
+933|            }
+934|            items.push(if skip_token!(self, Token::ParenOpen) {
+935|                let rv = ok!(self.parse_assignment(dotted));
+936|                expect_token!(self, Token::ParenClose, "`)`");
+937|                rv
+938|            } else {
+939|                ok!(self.parse_assign_name(dotted))
+940|            });
+941|            if matches_token!(self, Token::Comma) {
+942|                is_tuple = true;
+943|            } else {
+944|                break;
+945|            }
+946|        }
+947|
+948|        if !is_tuple && items.len() == 1 {
+949|            Ok(items.into_iter().next().unwrap())
+950|        } else {
+951|            Ok(ast::Expr::List(Spanned::new(
+952|                ast::List { items },
+953|                self.stream.expand_span(span),
+954|            )))
+955|        }
+956|    }
+957|
+958|    fn parse_for_stmt(&mut self) -> Result<ast::ForLoop<'a>, Error> {
+959|        let old_in_loop = std::mem::replace(&mut self.in_loop, true);
+960|        let target = ok!(self.parse_assignment(false));
+961|        expect_token!(self, Token::Ident("in"), "in");
+962|        let iter = ok!(self.parse_expr_noif());
+963|        let filter_expr = if skip_token!(self, Token::Ident("if")) {
+964|            Some(ok!(self.parse_expr()))
+965|        } else {
+966|            None
+967|        };
+968|        let recursive = skip_token!(self, Token::Ident("recursive"));
+969|        expect_token!(self, Token::BlockEnd, "end of block");
+970|        let body = ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endfor" | "else"))));
+971|        let else_body = if skip_token!(self, Token::Ident("else")) {
+972|            expect_token!(self, Token::BlockEnd, "end of block");
+973|            ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endfor"))))
+974|        } else {
+975|            Vec::new()
+976|        };
+977|        ok!(self.stream.next());
+978|        self.in_loop = old_in_loop;
+979|        Ok(ast::ForLoop {
+980|            target,
+981|            iter,
+982|            filter_expr,
+983|            recursive,
+984|            body,
+985|            else_body,
+986|        })
+987|    }
+988|
+989|    fn parse_if_cond(&mut self) -> Result<ast::IfCond<'a>, Error> {
+990|        let expr = ok!(self.parse_expr_noif());
+991|        expect_token!(self, Token::BlockEnd, "end of block");
+992|        let true_body =
+993|            ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endif" | "else" | "elif"))));
+994|        let false_body = match ok!(self.stream.next()) {
+995|            Some((Token::Ident("else"), _)) => {
+996|                expect_token!(self, Token::BlockEnd, "end of block");
+997|                let rv = ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endif"))));
+998|                ok!(self.stream.next());
+999|                rv
+1000|            }
+1001|            Some((Token::Ident("elif"), span)) => vec![ast::Stmt::IfCond(Spanned::new(
+1002|                ok!(self.parse_if_cond()),
+1003|                self.stream.expand_span(span),
+1004|            ))],
+(more lines below)

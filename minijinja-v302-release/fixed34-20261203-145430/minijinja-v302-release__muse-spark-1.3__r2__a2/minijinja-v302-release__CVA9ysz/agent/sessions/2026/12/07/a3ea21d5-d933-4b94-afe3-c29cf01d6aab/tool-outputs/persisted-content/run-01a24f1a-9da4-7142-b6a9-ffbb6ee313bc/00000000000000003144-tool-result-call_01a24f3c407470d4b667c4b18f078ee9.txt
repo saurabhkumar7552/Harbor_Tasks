@@ -1,0 +1,133 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(339 line(s) above)
+340|                    }
+341|                }};
+342|            }
+343|
+344|            // if the fuel consumption feature is enabled, track the fuel
+345|            // consumption here.
+346|            #[cfg(feature = "fuel")]
+347|            if let Some(ref tracker) = state.fuel_tracker {
+348|                ctx_ok!(tracker.track(instr));
+349|            }
+350|
+351|            match instr {
+352|                Instruction::Swap => {
+353|                    a = stack.pop();
+354|                    b = stack.pop();
+355|                    stack.push(a);
+356|                    stack.push(b);
+357|                }
+358|                Instruction::EmitRaw(val) => {
+359|                    // this only produces a format error, no need to attach
+360|                    // location information.
+361|                    ok!(out.write_str(val).map_err(Error::from));
+362|                }
+363|                Instruction::Emit => {
+364|                    let value = stack.pop();
+365|                    if self.env.is_default_formatter() {
+366|                        if strict_undefined
+367|                            && matches!(value.0, ValueRepr::Undefined(UndefinedType::Default))
+368|                        {
+369|                            bail!(Error::from(ErrorKind::UndefinedError));
+370|                        }
+371|                        ctx_ok!(write_escaped(out, state.auto_escape.get(), &value));
+372|                    } else {
+373|                        ctx_ok!(self.env.format(&value, state, out));
+374|                    }
+375|                }
+376|                Instruction::StoreLocal(name) => {
+377|                    state.ctx.store(name, stack.pop());
+378|                }
+379|                Instruction::Lookup(name) => {
+380|                    stack.push(assert_valid!(state
+381|                        .lookup(name)
+382|                        .unwrap_or(Value::UNDEFINED)));
+383|                }
+384|                Instruction::GetAttr(name) => {
+385|                    a = stack.pop();
+386|                    // This is a common enough operation that it's interesting to consider a fast
+387|                    // path here.  This is slightly faster than the regular attr lookup because we
+388|                    // do not need to pass down the error object for the more common success case.
+389|                    // Only when we cannot look up something, we start to consider the undefined
+390|                    // special case.
+391|                    stack.push(match a.get_attr_fast(name) {
+392|                        Some(value) => assert_valid!(value),
+393|                        None => ctx_ok!(undefined_behavior.handle_undefined(a.is_undefined())),
+394|                    });
+395|                }
+396|                Instruction::SetAttr(name) => {
+397|                    b = stack.pop();
+398|                    a = stack.pop();
+399|                    if let Some(ns) = b.downcast_object_ref::<Namespace>() {
+400|                        ns.set_value(name, a);
+401|                    } else {
+402|                        bail!(Error::new(
+403|                            ErrorKind::InvalidOperation,
+404|                            format!("can only assign to namespaces, not {}", b.kind())
+405|                        ));
+406|                    }
+407|                }
+408|                Instruction::GetItem => {
+409|                    a = stack.pop();
+410|                    b = stack.pop();
+411|                    stack.push(match b.get_item_opt(&a) {
+412|                        Some(value) => assert_valid!(value),
+413|                        None => ctx_ok!(undefined_behavior.handle_undefined(b.is_undefined())),
+414|                    });
+415|                }
+416|                Instruction::Slice => {
+417|                    let step = stack.pop();
+418|                    let stop = stack.pop();
+419|                    b = stack.pop();
+420|                    a = stack.pop();
+421|                    if a.is_undefined() && matches!(undefined_behavior, UndefinedBehavior::Strict) {
+422|                        bail!(Error::from(ErrorKind::UndefinedError));
+423|                    }
+424|                    stack.push(ctx_ok!(ops::slice(a, b, stop, step)));
+425|                }
+426|                Instruction::LoadConst(value) => {
+427|                    stack.push(value.clone());
+428|                }
+429|                Instruction::BuildMap(pair_count) => {
+430|                    let mut map = value_map_with_capacity(*pair_count);
+431|                    stack.reverse_top(*pair_count * 2);
+432|                    for _ in 0..*pair_count {
+433|                        let key = stack.pop();
+434|                        let value = stack.pop();
+435|                        map.insert(key, value);
+436|                    }
+437|                    stack.push(Value::from_object(map))
+438|                }
+439|                Instruction::BuildKwargs(pair_count) => {
+440|                    let mut map = value_map_with_capacity(*pair_count);
+441|                    stack.reverse_top(*pair_count * 2);
+442|                    for _ in 0..*pair_count {
+443|                        let key = stack.pop();
+444|                        let value = stack.pop();
+445|                        map.insert(key, value);
+446|                    }
+447|                    stack.push(Kwargs::wrap(map))
+448|                }
+449|                Instruction::MergeKwargs(count) => {
+450|                    let mut kwargs_sources = Vec::from_iter((0..*count).map(|_| stack.pop()));
+451|                    kwargs_sources.reverse();
+452|                    stack.push(ctx_ok!(self.merge_kwargs(kwargs_sources)));
+453|                }
+454|                Instruction::BuildList(n) => {
+455|                    let count = n.unwrap_or_else(|| stack.pop().try_into().unwrap());
+456|                    let mut v = Vec::with_capacity(untrusted_size_hint(count));
+457|                    for _ in 0..count {
+458|                        v.push(stack.pop());
+459|                    }
+460|                    v.reverse();
+461|                    stack.push(Value::from_object(v))
+462|                }
+463|                Instruction::UnpackList(count) => {
+464|                    ctx_ok!(self.unpack_list(&mut stack, *count));
+465|                }
+466|                Instruction::UnpackLists(count) => {
+467|                    let lists = Vec::from_iter((0..*count).map(|_| stack.pop()));
+468|                    let mut len = 0;
+469|                    for list in lists.into_iter().rev() {
+(more lines below)

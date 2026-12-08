@@ -1,0 +1,88 @@
+Read text file `/workspace/repo/minijinja/src/value/argtypes.rs`.
+(1290 line(s) above)
+1291|impl<'a> ArgType<'a> for String {
+1292|    type Output = Self;
+1293|
+1294|    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
+1295|        match value {
+1296|            Some(value) => {
+1297|                if value.is_kwargs() {
+1298|                    return Err(Error::new(
+1299|                        ErrorKind::InvalidOperation,
+1300|                        "cannot convert kwargs to string",
+1301|                    ));
+1302|                }
+1303|                Ok(value.to_string())
+1304|            }
+1305|            None => Err(Error::from(ErrorKind::MissingArgument)),
+1306|        }
+1307|    }
+1308|
+1309|    fn from_state_and_value(
+1310|        state: Option<&'a State>,
+1311|        value: Option<&'a Value>,
+1312|    ) -> Result<(Self::Output, usize), Error> {
+1313|        if let (Some(state), Some(value)) = (state, value) {
+1314|            ok!(state.undefined_behavior().assert_value_not_undefined(value));
+1315|        }
+1316|        Ok((ok!(Self::from_value(value)), 1))
+1317|    }
+1318|
+1319|    fn from_state_and_value_owned(
+1320|        state: Option<&'a State>,
+1321|        value: Value,
+1322|    ) -> Result<Self::Output, Error> {
+1323|        if let Some(state) = state {
+1324|            ok!(state
+1325|                .undefined_behavior()
+1326|                .assert_value_not_undefined(&value));
+1327|        }
+1328|        Self::from_value_owned(value)
+1329|    }
+1330|
+1331|    fn from_value_owned(value: Value) -> Result<Self, Error> {
+1332|        Ok(value.to_string())
+1333|    }
+1334|}
+1335|
+1336|impl<'a, T: ArgType<'a, Output = T>> ArgType<'a> for Vec<T> {
+1337|    type Output = Vec<T>;
+1338|
+1339|    fn from_value(value: Option<&'a Value>) -> Result<Self, Error> {
+1340|        match value {
+1341|            None => Ok(Vec::new()),
+1342|            Some(value) => {
+1343|                let iter = ok!(value
+1344|                    .as_object()
+1345|                    .filter(|x| matches!(x.repr(), ObjectRepr::Seq | ObjectRepr::Iterable))
+1346|                    .and_then(|x| x.try_iter())
+1347|                    .ok_or_else(|| { Error::new(ErrorKind::InvalidOperation, "not iterable") }));
+1348|                let mut rv = Vec::new();
+1349|                for value in iter {
+1350|                    rv.push(ok!(T::from_value_owned(value)));
+1351|                }
+1352|                Ok(rv)
+1353|            }
+1354|        }
+1355|    }
+1356|
+1357|    fn from_state_and_value(
+1358|        state: Option<&'a State>,
+1359|        value: Option<&'a Value>,
+1360|    ) -> Result<(Self::Output, usize), Error> {
+1361|        match value {
+1362|            None => Ok((Vec::new(), 1)),
+1363|            Some(value) => {
+1364|                let iter = ok!(value
+1365|                    .as_object()
+1366|                    .filter(|x| matches!(x.repr(), ObjectRepr::Seq | ObjectRepr::Iterable))
+1367|                    .and_then(|x| x.try_iter())
+1368|                    .ok_or_else(|| { Error::new(ErrorKind::InvalidOperation, "not iterable") }));
+1369|                let mut rv = Vec::new();
+1370|                for value in iter {
+1371|                    rv.push(ok!(T::from_state_and_value_owned(state, value)));
+1372|                }
+1373|                Ok((rv, 1))
+1374|            }
+1375|        }
+(more lines below)

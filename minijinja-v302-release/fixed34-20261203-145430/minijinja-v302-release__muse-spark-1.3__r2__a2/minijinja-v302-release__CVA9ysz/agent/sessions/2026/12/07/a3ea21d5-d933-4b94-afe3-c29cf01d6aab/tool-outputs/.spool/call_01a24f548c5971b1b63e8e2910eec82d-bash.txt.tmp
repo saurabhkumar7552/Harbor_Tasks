@@ -1,0 +1,101 @@
+            _ => Err(Error::new(
+                ErrorKind::InvalidOperation,
+                "cannot get absolute value",
+            )),
+        }
+    }
+
+    /// Converts a value into an integer.
+    ///
+    /// ```jinja
+    /// {{ "42"|int == 42 }} -> true
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn int(state: &State, value: &Value) -> Result<Value, Error> {
+        match &value.0 {
+            ValueRepr::Undefined(..) | ValueRepr::None => {
+                ok!(state.undefined_behavior().assert_value_not_undefined(value));
+                Ok(Value::from(0))
+            }
+            ValueRepr::Bool(x) => Ok(Value::from(*x as u64)),
+            ValueRepr::U64(_) | ValueRepr::I64(_) | ValueRepr::U128(_) | ValueRepr::I128(_) => {
+                Ok(value.clone())
+            }
+            ValueRepr::F64(v) => Ok(Value::from(*v as i128)),
+            ValueRepr::String(..) | ValueRepr::SmallStr(_) => {
+                let s = value.as_str().unwrap();
+                if let Ok(i) = s.parse::<i128>() {
+                    Ok(Value::from(i))
+                } else {
+                    match s.parse::<f64>() {
+                        Ok(f) => Ok(Value::from(f as i128)),
+                        Err(err) => Err(Error::new(ErrorKind::InvalidOperation, err.to_string())),
+                    }
+                }
+            }
+            ValueRepr::Bytes(_) | ValueRepr::Object(_) | ValueRepr::Tuple(_) => Err(Error::new(
+                ErrorKind::InvalidOperation,
+                format!("cannot convert {} to integer", value.kind()),
+            )),
+            ValueRepr::Invalid(_) => value.clone().validate(),
+        }
+    }
+
+    /// Converts a value into a float.
+    ///
+    /// ```jinja
+    /// {{ "42.5"|float == 42.5 }} -> true
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn float(state: &State, value: &Value) -> Result<Value, Error> {
+        match &value.0 {
+            ValueRepr::Undefined(..) | ValueRepr::None => {
+                ok!(state.undefined_behavior().assert_value_not_undefined(value));
+                Ok(Value::from(0.0))
+            }
+            ValueRepr::Bool(x) => Ok(Value::from(*x as u64 as f64)),
+            ValueRepr::String(..) | ValueRepr::SmallStr(_) => value
+                .as_str()
+                .unwrap()
+                .parse::<f64>()
+                .map(Value::from)
+                .map_err(|err| Error::new(ErrorKind::InvalidOperation, err.to_string())),
+            ValueRepr::Invalid(_) => value.clone().validate(),
+            _ => as_f64(value, true).map(Value::from).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("cannot convert {} to float", value.kind()),
+                )
+            }),
+        }
+    }
+
+    /// Sums up all the values in a sequence.
+    ///
+    /// ```jinja
+    /// {{ range(10)|sum }} -> 45
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn sum(state: &State, values: Value) -> Result<Value, Error> {
+        let mut rv = Value::from(0);
+        let iter = ok!(state.undefined_behavior().try_iter(values));
+        for value in iter {
+            if value.is_undefined() {
+                ok!(state.undefined_behavior().handle_undefined(false));
+                continue;
+            } else if !value.is_number() {
+                return Err(Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("can only sum numbers, got {}", value.kind()),
+                ));
+            }
+            rv = ok!(ops::add(&rv, &value));
+        }
+
+        Ok(rv)
+    }
+
+    /// Looks up an attribute.
+    ///
+    /// In MiniJinja this is the same as the `[]` operator.  In Jinja2 there is a
+    /// small difference which is why this filter is sometimes used in Jinja2

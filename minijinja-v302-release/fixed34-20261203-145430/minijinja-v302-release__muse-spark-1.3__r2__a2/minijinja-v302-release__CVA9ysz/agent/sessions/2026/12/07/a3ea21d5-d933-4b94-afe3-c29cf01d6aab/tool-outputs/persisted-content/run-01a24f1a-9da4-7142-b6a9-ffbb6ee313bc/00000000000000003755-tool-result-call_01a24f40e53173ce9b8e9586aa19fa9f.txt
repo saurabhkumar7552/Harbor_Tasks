@@ -1,0 +1,133 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(899 line(s) above)
+900|                    let mut values = value_map_with_capacity(locals.len());
+901|                    for (key, value) in locals.iter() {
+902|                        values.insert(Value::from(*key), value.clone());
+903|                    }
+904|                    stack.push(Value::from_object(crate::vm::module_object::Module::new(
+905|                        values, captured,
+906|                    )));
+907|                }
+908|                #[cfg(feature = "multi_template")]
+909|                Instruction::CallBlock(name) => {
+910|                    if parent_instructions.is_none() && !out.is_discarding() {
+911|                        ctx_ok!(self.call_block(name, state, out));
+912|                    }
+913|                }
+914|                #[cfg(feature = "macros")]
+915|                Instruction::BuildMacro(name, offset, flags) => {
+916|                    self.build_macro(&mut stack, state, *offset, name, *flags);
+917|                }
+918|                #[cfg(feature = "macros")]
+919|                Instruction::Return => break,
+920|                #[cfg(feature = "macros")]
+921|                Instruction::Enclose(name) => {
+922|                    // the first time we enclose a value, we need to create a closure
+923|                    // and store it on the context, and add it to the closure tracker
+924|                    // for cycle breaking.
+925|                    if state.ctx.closure().is_none() {
+926|                        let closure = Arc::new(Closure::default());
+927|                        state.closure_tracker.track_closure(closure.clone());
+928|                        state.ctx.reset_closure(Some(closure));
+929|                    }
+930|                    state.ctx.enclose(name);
+931|                }
+932|                #[cfg(feature = "macros")]
+933|                Instruction::GetClosure => {
+934|                    stack.push(
+935|                        state
+936|                            .ctx
+937|                            .closure()
+938|                            .map_or(Value::UNDEFINED, |x| Value::from_dyn_object(x.clone())),
+939|                    );
+940|                }
+941|            }
+942|            pc += 1;
+943|        }
+944|
+945|        Ok(stack.try_pop())
+946|    }
+947|
+948|    fn merge_kwargs(&self, values: Vec<Value>) -> Result<Value, Error> {
+949|        let mut rv = ValueMap::new();
+950|        for value in values {
+951|            ok!(self.env.undefined_behavior().assert_iterable(&value));
+952|            let iter = ok!(value
+953|                .as_object()
+954|                .filter(|x| x.repr() == ObjectRepr::Map)
+955|                .and_then(|x| x.try_iter_pairs())
+956|                .ok_or_else(|| {
+957|                    Error::new(
+958|                        ErrorKind::InvalidOperation,
+959|                        format!(
+960|                            "attempted to apply keyword arguments from non map (got {})",
+961|                            value.kind()
+962|                        ),
+963|                    )
+964|                }));
+965|            for (key, value) in iter {
+966|                rv.insert(key, value);
+967|            }
+968|        }
+969|        Ok(Kwargs::wrap(rv))
+970|    }
+971|
+972|    #[cfg(feature = "multi_template")]
+973|    fn perform_include(
+974|        &self,
+975|        name: Value,
+976|        state: &mut State<'_, 'env>,
+977|        out: &mut Output,
+978|        ignore_missing: bool,
+979|    ) -> Result<(), Error> {
+980|        let obj = name.as_object();
+981|        let choices = obj
+982|            .as_ref()
+983|            .and_then(|d| d.try_iter())
+984|            .into_iter()
+985|            .flatten()
+986|            .chain(obj.is_none().then(|| name.clone()));
+987|
+988|        let mut templates_tried = vec![];
+989|        for choice in choices {
+990|            let name = ok!(choice.as_str().ok_or_else(|| {
+991|                Error::new(
+992|                    ErrorKind::InvalidOperation,
+993|                    "template name was not a string",
+994|                )
+995|            }));
+996|            let tmpl = match state.get_template(name) {
+997|                Ok(tmpl) => tmpl,
+998|                Err(err) => {
+999|                    if err.kind() == ErrorKind::TemplateNotFound {
+1000|                        templates_tried.push(choice);
+1001|                    } else {
+1002|                        return Err(err);
+1003|                    }
+1004|                    continue;
+1005|                }
+1006|            };
+1007|
+1008|            let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+1009|            let old_escape = state.auto_escape.replace(tmpl.initial_auto_escape());
+1010|            let old_instructions = mem::replace(&mut state.instructions, new_instructions);
+1011|            let old_blocks = mem::replace(&mut state.blocks, prepare_blocks(new_blocks));
+1012|            // we need to make a copy of the loaded templates here as we want
+1013|            // to forget about the templates that an include triggered by the
+1014|            // time the include finishes.
+1015|            let old_loaded_templates = state.loaded_templates.clone();
+1016|            ok!(state.ctx.incr_depth(INCLUDE_RECURSION_COST));
+1017|            let rv;
+1018|            #[cfg(feature = "macros")]
+1019|            {
+1020|                let old_closure = state.ctx.take_closure();
+1021|                rv = self.eval_state(state, out);
+1022|                state.ctx.reset_closure(old_closure);
+1023|            }
+1024|            #[cfg(not(feature = "macros"))]
+1025|            {
+1026|                rv = self.eval_state(state, out);
+1027|            }
+1028|            state.ctx.decr_depth(INCLUDE_RECURSION_COST);
+1029|            state.loaded_templates = old_loaded_templates;
+(more lines below)

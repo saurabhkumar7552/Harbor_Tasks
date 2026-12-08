@@ -1,0 +1,72 @@
+edited
+changed lines: lines 446-470
+--- original
++++ updated
+@@
+-    /// Returns a list of all names referenced in the current block backwards
+-    /// from the given pc.
+-    #[cfg(feature = "debug")]
+-    pub fn get_referenced_names(&self, idx: u32) -> Vec<&'source str> {
+-        let mut rv = Vec::new();
+-        // make sure we don't crash on empty instructions
+-        if self.instructions.is_empty() {
+-            return rv;
+-        }
+-        let idx = (idx as usize).min(self.instructions.len() - 1);
+-        for instr in self.instructions[..=idx].iter().rev() {
+-            let name = match instr {
+-                Instruction::Lookup(name)
+-                | Instruction::StoreLocal(name)
+-                | Instruction::CallFunction(name, _) => *name,
+-                Instruction::PushLoop(flags) if flags & LOOP_FLAG_WITH_LOOP_VAR != 0 => "loop",
+-                Instruction::PushLoop(_) | Instruction::PushWith => break,
+-                _ => continue,
+-            };
+-            if !rv.contains(&name) {
+-                rv.push(name);
+-            }
+-        }
+-        rv
+-    }
++    /// Returns a list of all names referenced in the current block backwards
++    /// from the given pc.
++    ///
++    /// Names referenced before `with` blocks or filtered loops are included
++    /// as well.  Bodies of declared macros are skipped as their names are
++    /// not visible outside of the macro.
++    #[cfg(feature = "debug")]
++    pub fn get_referenced_names(&self, idx: u32) -> Vec<&'source str> {
++        let mut rv = Vec::new();
++        // make sure we don't crash on empty instructions
++        if self.instructions.is_empty() {
++            return rv;
++        }
++        let idx = (idx as usize).min(self.instructions.len() - 1);
++        let mut pos = idx + 1;
++        while pos > 0 {
++            pos -= 1;
++            let instr = &self.instructions[pos];
++            // Skip over the bodies of declared macros.  The body of a macro
++            // sits right before its `BuildMacro` instruction which points at
++            // the start of the body.
++            #[cfg(feature = "macros")]
++            if let Instruction::BuildMacro(_, offset, _) = instr {
++                let offset = *offset as usize;
++                if offset <= pos {
++                    pos = offset;
++                    continue;
++                }
++            }
++            let name = match instr {
++                Instruction::Lookup(name)
++                | Instruction::StoreLocal(name)
++                | Instruction::CallFunction(name, _) => *name,
++                Instruction::PushLoop(flags) if flags & LOOP_FLAG_WITH_LOOP_VAR != 0 => "loop",
++                _ => continue,
++            };
++            if !rv.contains(&name) {
++                rv.push(name);
++            }
++        }
++        rv
++    }

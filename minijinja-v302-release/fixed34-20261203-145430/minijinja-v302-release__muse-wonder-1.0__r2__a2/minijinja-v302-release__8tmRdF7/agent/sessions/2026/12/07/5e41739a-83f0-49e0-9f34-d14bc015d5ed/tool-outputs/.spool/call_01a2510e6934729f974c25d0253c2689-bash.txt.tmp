@@ -1,0 +1,101 @@
+    K: Eq + Hash,
+    S: BuildHasher,
+{
+    /// Inserts a value into the memo map.
+    ///
+    /// This inserts a value for a specific key into the memo map.  If the
+    /// key already exists, this method does nothing and instead returns `false`.
+    /// Otherwise the value is inserted and `true` is returned.  It's generally
+    /// recommended to instead use [`get_or_insert`](Self::get_or_insert) or
+    /// it's sibling [`get_or_try_insert`](Self::get_or_try_insert).
+    pub fn insert(&self, key: K, value: V) -> bool {
+        let mut inner = lock!(self.inner);
+        match inner.entry(key) {
+            Entry::Occupied(_) => false,
+            Entry::Vacant(vacant) => {
+                vacant.insert(Box::new(value));
+                true
+            }
+        }
+    }
+
+    /// Inserts a value into the memo map replacing the old value.
+    ///
+    /// This has the same restrictions as [`remove`](Self::remove) and
+    /// [`clear`](Self::clear) in that it requires a mutable reference to
+    /// the map.
+    pub fn replace(&mut self, key: K, value: V) {
+        lock!(self.inner).insert(key, Box::new(value));
+    }
+
+    /// Returns true if the map contains a value for the specified key.
+    ///
+    /// The key may be any borrowed form of the map's key type, but [`Hash`] and
+    /// [`Eq`] on the borrowed form must match those for the key type.
+    pub fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        Q: Hash + Eq + ?Sized,
+        K: Borrow<Q>,
+    {
+        lock!(self.inner).contains_key(key)
+    }
+
+    /// Returns a reference to the value corresponding to the key.
+    ///
+    /// The key may be any borrowed form of the map's key type, but [`Hash`] and
+    /// [`Eq`] on the borrowed form must match those for the key type.
+    pub fn get<Q>(&self, key: &Q) -> Option<&V>
+    where
+        Q: Hash + Eq + ?Sized,
+        K: Borrow<Q>,
+    {
+        let inner = lock!(self.inner);
+        let value = inner.get(key)?;
+        Some(unsafe { transmute::<&V, &V>(&**value) })
+    }
+
+    /// Returns a mutable reference to the value corresponding to the key.
+    ///
+    /// The key may be any borrowed form of the map's key type, but [`Hash`] and
+    /// [`Eq`] on the borrowed form must match those for the key type.
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        Q: Hash + Eq + ?Sized,
+        K: Borrow<Q>,
+    {
+        get_mut!(let map, self.inner);
+        Some(unsafe { transmute::<&mut V, &mut V>(&mut **map.get_mut(key)?) })
+    }
+
+    /// Returns a reference to the value corresponding to the key or inserts.
+    ///
+    /// This is the preferred way to work with a memo map: if the value has not
+    /// been in the map yet the creator function is invoked to create the value,
+    /// otherwise the already stored value is returned.  The creator function itself
+    /// can be falliable and the error is passed through.
+    ///
+    /// If the creator is infallible, [`get_or_insert`](Self::get_or_insert) can be used.
+    pub fn get_or_try_insert<Q, F, E>(&self, key: &Q, creator: F) -> Result<&V, E>
+    where
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+        K: Borrow<Q>,
+        F: FnOnce() -> Result<V, E>,
+    {
+        let mut inner = lock!(self.inner);
+        let value = if let Some(value) = inner.get(key) {
+            value
+        } else {
+            inner.insert(key.to_owned(), Box::new(creator()?));
+            inner.get(key).unwrap()
+        };
+        Ok(unsafe { transmute::<&V, &V>(&**value) })
+    }
+
+    /// Like [`get_or_insert`](Self::get_or_insert) but with an owned key.
+    pub fn get_or_insert_owned<F>(&self, key: K, creator: F) -> &V
+    where
+        F: FnOnce() -> V,
+    {
+        self.get_or_try_insert_owned(key, || Ok::<_, Infallible>(creator()))
+            .unwrap()
+    }

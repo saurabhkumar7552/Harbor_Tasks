@@ -1,0 +1,123 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+(129 line(s) above)
+130|            if matches!(
+131|                prefix
+132|                    .iter()
+133|                    .copied()
+134|                    .rev()
+135|                    .find(|&x| x != b' ' && x != b'\t'),
+136|                None | Some(b'\r') | Some(b'\n')
+137|            ) {
+138|                Whitespace::Default
+139|            } else {
+140|                continue;
+141|            }
+142|        } else {
+143|            Whitespace::from_byte(bytes.get(m.start() + m.len()).copied())
+144|        };
+145|        let new_match = (m.start(), marker, m.len() + ws.len(), ws);
+146|
+147|        if longest_match.as_ref().is_some_and(|x| new_match.0 > x.0) {
+148|            break;
+149|        }
+150|        longest_match = Some(new_match);
+151|    }
+152|
+153|    longest_match
+154|}
+155|
+156|#[cfg(not(feature = "custom_syntax"))]
+157|fn find_start_marker(
+158|    a: &str,
+159|    offset: usize,
+160|    _syntax_config: &SyntaxConfig,
+161|) -> Option<(usize, StartMarker, usize, Whitespace)> {
+162|    find_start_marker_memchr(&a[offset..])
+163|}
+164|
+165|#[cfg(feature = "unicode")]
+166|fn lex_identifier(s: &str) -> usize {
+167|    s.chars()
+168|        .enumerate()
+169|        .map_while(|(idx, c)| {
+170|            let cont = if c == '_' {
+171|                true
+172|            } else if idx == 0 {
+173|                unicode_ident::is_xid_start(c)
+174|            } else {
+175|                unicode_ident::is_xid_continue(c)
+176|            };
+177|            cont.then(|| c.len_utf8())
+178|        })
+179|        .sum::<usize>()
+180|}
+181|
+182|#[cfg(not(feature = "unicode"))]
+183|fn lex_identifier(s: &str) -> usize {
+184|    s.as_bytes()
+185|        .iter()
+186|        .enumerate()
+187|        .take_while(|&(idx, &c)| {
+188|            if c == b'_' {
+189|                true
+190|            } else if idx == 0 {
+191|                c.is_ascii_alphabetic()
+192|            } else {
+193|                c.is_ascii_alphanumeric()
+194|            }
+195|        })
+196|        .count()
+197|}
+198|
+199|fn is_nl(c: char) -> bool {
+200|    c == '\r' || c == '\n'
+201|}
+202|
+203|#[cfg(feature = "custom_syntax")]
+204|fn skip_nl(mut rest: &str) -> (bool, usize) {
+205|    let mut skip = 0;
+206|    let mut was_nl = false;
+207|    if let Some(new_rest) = rest.strip_prefix('\n') {
+208|        rest = new_rest;
+209|        skip += 1;
+210|        was_nl = true;
+211|    }
+212|    if let Some(new_rest) = rest.strip_prefix('\r') {
+213|        rest = new_rest;
+214|        skip += 1;
+215|        was_nl = true;
+216|    }
+217|    (was_nl || rest.is_empty(), skip)
+218|}
+219|
+220|fn lstrip_block(s: &str) -> &str {
+221|    let trimmed = s.trim_end_matches(|x: char| x.is_whitespace() && !is_nl(x));
+222|    if trimmed.is_empty() || trimmed.as_bytes().get(trimmed.len() - 1) == Some(&b'\n') {
+223|        trimmed
+224|    } else {
+225|        s
+226|    }
+227|}
+228|
+229|fn should_lstrip_block(flag: bool, marker: StartMarker, prefix: &str) -> bool {
+230|    if flag && !matches!(marker, StartMarker::Variable) {
+231|        // Only strip if we're at the start of a line
+232|        for c in prefix.chars().rev() {
+233|            if is_nl(c) {
+234|                return true;
+235|            } else if !c.is_whitespace() {
+236|                return false;
+237|            }
+238|        }
+239|        // If we get here, we're at the start of the file
+240|        return true;
+241|    }
+242|    #[cfg(feature = "custom_syntax")]
+243|    {
+244|        if matches!(
+245|            marker,
+246|            StartMarker::LineStatement | StartMarker::LineComment
+247|        ) {
+248|            return true;
+249|        }
+(more lines below)

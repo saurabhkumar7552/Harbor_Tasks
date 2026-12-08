@@ -1,0 +1,138 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+(798 line(s) above)
+799|
+800|        // in blocks whitespace is generally ignored, skip it.
+801|        match rest
+802|            .as_bytes()
+803|            .iter()
+804|            .position(|&x| !x.is_ascii_whitespace())
+805|        {
+806|            Some(0) => {}
+807|            None => {
+808|                self.advance(rest.len());
+809|                return Ok(ControlFlow::Continue(()));
+810|            }
+811|            Some(offset) => {
+812|                self.advance(offset);
+813|                return Ok(ControlFlow::Continue(()));
+814|            }
+815|        }
+816|
+817|        // look out for the end of blocks
+818|        if self.paren_balance == 0 {
+819|            match sentinel {
+820|                BlockSentinel::Block => {
+821|                    if matches!(rest.get(..1), Some("-" | "+"))
+822|                        && rest[1..].starts_with(self.block_end())
+823|                    {
+824|                        self.stack.pop();
+825|                        let was_minus = &rest[..1] == "-";
+826|                        self.advance(self.block_end().len() + 1);
+827|                        let span = self.span(old_loc);
+828|                        if was_minus {
+829|                            self.trim_leading_whitespace = true;
+830|                        }
+831|                        return Ok(ControlFlow::Break((Token::BlockEnd, span)));
+832|                    }
+833|                    if rest.starts_with(self.block_end()) {
+834|                        self.stack.pop();
+835|                        self.advance(self.block_end().len());
+836|                        let span = self.span(old_loc);
+837|                        self.skip_newline_if_trim_blocks();
+838|                        return Ok(ControlFlow::Break((Token::BlockEnd, span)));
+839|                    }
+840|                }
+841|                BlockSentinel::Variable => {
+842|                    if matches!(rest.get(..1), Some("-" | "+"))
+843|                        && rest[1..].starts_with(self.variable_end())
+844|                    {
+845|                        self.stack.pop();
+846|                        let was_minus = &rest[..1] == "-";
+847|                        self.advance(self.variable_end().len() + 1);
+848|                        let span = self.span(old_loc);
+849|                        if was_minus {
+850|                            self.trim_leading_whitespace = true;
+851|                        }
+852|                        return Ok(ControlFlow::Break((Token::VariableEnd, span)));
+853|                    }
+854|                    if rest.starts_with(self.variable_end()) {
+855|                        self.stack.pop();
+856|                        self.advance(self.variable_end().len());
+857|                        return Ok(ControlFlow::Break((Token::VariableEnd, self.span(old_loc))));
+858|                    }
+859|                }
+860|                // line statements are handled above
+861|                #[cfg(feature = "custom_syntax")]
+862|                BlockSentinel::LineStatement => {}
+863|            }
+864|        }
+865|
+866|        // two character operators
+867|        let op = match rest.as_bytes().get(..2) {
+868|            Some(b"//") => Some(Token::FloorDiv),
+869|            Some(b"**") => Some(Token::Pow),
+870|            Some(b"==") => Some(Token::Eq),
+871|            Some(b"!=") => Some(Token::Ne),
+872|            Some(b">=") => Some(Token::Gte),
+873|            Some(b"<=") => Some(Token::Lte),
+874|            _ => None,
+875|        };
+876|        if let Some(op) = op {
+877|            self.advance(2);
+878|            return Ok(ControlFlow::Break((op, self.span(old_loc))));
+879|        }
+880|
+881|        macro_rules! with_paren_balance {
+882|            ($delta:expr, $tok:expr) => {{
+883|                self.paren_balance += $delta;
+884|                Some($tok)
+885|            }};
+886|        }
+887|
+888|        // single character operators (and strings)
+889|        let op = match rest.as_bytes().get(0) {
+890|            Some(b'+') => Some(Token::Plus),
+891|            Some(b'-') => Some(Token::Minus),
+892|            Some(b'*') => Some(Token::Mul),
+893|            Some(b'/') => Some(Token::Div),
+894|            Some(b'%') => Some(Token::Mod),
+895|            Some(b'.') => Some(Token::Dot),
+896|            Some(b',') => Some(Token::Comma),
+897|            Some(b':') => Some(Token::Colon),
+898|            Some(b'~') => Some(Token::Tilde),
+899|            Some(b'|') => Some(Token::Pipe),
+900|            Some(b'=') => Some(Token::Assign),
+901|            Some(b'>') => Some(Token::Gt),
+902|            Some(b'<') => Some(Token::Lt),
+903|            Some(b'(') => with_paren_balance!(1, Token::ParenOpen),
+904|            Some(b')') => with_paren_balance!(-1, Token::ParenClose),
+905|            Some(b'[') => with_paren_balance!(1, Token::BracketOpen),
+906|            Some(b']') => with_paren_balance!(-1, Token::BracketClose),
+907|            Some(b'{') => with_paren_balance!(1, Token::BraceOpen),
+908|            Some(b'}') => with_paren_balance!(-1, Token::BraceClose),
+909|            Some(b'\'') => {
+910|                return Ok(ControlFlow::Break(ok!(self.eat_string(b'\''))));
+911|            }
+912|            Some(b'"') => {
+913|                return Ok(ControlFlow::Break(ok!(self.eat_string(b'"'))));
+914|            }
+915|            Some(c) if c.is_ascii_digit() => return Ok(ControlFlow::Break(ok!(self.eat_number()))),
+916|            _ => None,
+917|        };
+918|        if let Some(op) = op {
+919|            self.advance(1);
+920|            Ok(ControlFlow::Break((op, self.span(old_loc))))
+921|        } else {
+922|            Ok(ControlFlow::Break(ok!(self.eat_identifier())))
+923|        }
+924|    }
+925|}
+926|
+927|/// Utility function to quickly tokenize into an iterator.
+928|#[cfg(any(test, feature = "unstable_machinery"))]
+929|pub fn tokenize(
+930|    input: &str,
+931|    in_expr: bool,
+932|    syntax_config: SyntaxConfig,
+933|    whitespace_config: WhitespaceConfig,
+(more lines below)

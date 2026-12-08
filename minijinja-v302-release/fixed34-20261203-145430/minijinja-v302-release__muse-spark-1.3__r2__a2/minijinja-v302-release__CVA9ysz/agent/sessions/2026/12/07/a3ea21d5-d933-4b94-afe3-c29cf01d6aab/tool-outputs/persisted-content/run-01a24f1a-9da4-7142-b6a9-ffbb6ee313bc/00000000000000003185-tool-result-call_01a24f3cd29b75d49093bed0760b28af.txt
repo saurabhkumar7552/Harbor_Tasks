@@ -1,0 +1,105 @@
+edited
+changed lines: line 102
+--- original
++++ updated
+@@
+-fn normalize_filter_test_name(name: &str) -> Cow<'_, str> {
++/// Creates an undefined error for a value, reporting the expression that
++/// produced it when that information was tracked.
++pub(crate) fn undefined_error(value: &Value) -> Error {
++    let mut err = Error::from(ErrorKind::UndefinedError);
++    if let Some(name) = value.undefined_name() {
++        err.set_detail(format!("`{name}` is undefined"));
++    }
++    err
++}
++
++/// Composes the expression name for an attribute access on an undefined value.
++#[cfg(feature = "debug")]
++fn undefined_attr_name(state: &State, parent: &Value, attr: &str) -> Option<String> {
++    if !state.env().debug() {
++        return None;
++    }
++    parent
++        .undefined_name()
++        .map(|base| format!("{base}.{attr}"))
++}
++
++/// Composes the expression name for an item access on an undefined value.
++#[cfg(feature = "debug")]
++fn undefined_item_name(state: &State, parent: &Value, key: &Value) -> Option<String> {
++    if !state.env().debug() {
++        return None;
++    }
++    parent.undefined_name().map(|base| {
++        if let Some(field) = key.as_str() {
++            if !field.is_empty()
++                && field
++                    .chars()
++                    .enumerate()
++                    .all(|(idx, c)| c == '_' || (c.is_alphabetic() && idx > 0) || c.is_alphabetic())
++                && field.chars().next().map_or(false, |c| c == '_' || c.is_alphabetic())
++            {
++                return format!("{base}.{field}");
++            }
++        }
++        format!("{base}[{key}]")
++    })
++}
++
++/// Handles a failed attribute lookup, tracking undefined expressions.
++fn handle_undefined_attr(
++    state: &State,
++    behavior: UndefinedBehavior,
++    parent: &Value,
++    attr: Option<&str>,
++) -> Result<Value, Error> {
++    #[cfg(feature = "debug")]
++    let expr = attr.and_then(|attr| undefined_attr_name(state, parent, attr));
++    #[cfg(not(feature = "debug"))]
++    let expr: Option<String> = None;
++    let _ = attr;
++    match behavior.handle_undefined(parent.is_undefined()) {
++        Ok(value) => Ok(match expr {
++            Some(expr) if value.is_undefined() => Value::undefined_with_name(&expr),
++            _ => value,
++        }),
++        Err(_) => Err(match expr {
++            Some(expr) => {
++                let mut err = Error::from(ErrorKind::UndefinedError);
++                err.set_detail(format!("`{expr}` is undefined"));
++                err
++            }
++            None => undefined_error(parent),
++        }),
++    }
++}
++
++/// Handles a failed item lookup, tracking undefined expressions.
++fn handle_undefined_item(
++    state: &State,
++    behavior: UndefinedBehavior,
++    parent: &Value,
++    key: &Value,
++) -> Result<Value, Error> {
++    #[cfg(feature = "debug")]
++    let expr = undefined_item_name(state, parent, key);
++    #[cfg(not(feature = "debug"))]
++    let expr: Option<String> = None;
++    match behavior.handle_undefined(parent.is_undefined()) {
++        Ok(value) => Ok(match expr {
++            Some(expr) if value.is_undefined() => Value::undefined_with_name(&expr),
++            _ => value,
++        }),
++        Err(_) => Err(match expr {
++            Some(expr) => {
++                let mut err = Error::from(ErrorKind::UndefinedError);
++                err.set_detail(format!("`{expr}` is undefined"));
++                err
++            }
++            None => undefined_error(parent),
++        }),
++    }
++}
++
++fn normalize_filter_test_name(name: &str) -> Cow<'_, str> {

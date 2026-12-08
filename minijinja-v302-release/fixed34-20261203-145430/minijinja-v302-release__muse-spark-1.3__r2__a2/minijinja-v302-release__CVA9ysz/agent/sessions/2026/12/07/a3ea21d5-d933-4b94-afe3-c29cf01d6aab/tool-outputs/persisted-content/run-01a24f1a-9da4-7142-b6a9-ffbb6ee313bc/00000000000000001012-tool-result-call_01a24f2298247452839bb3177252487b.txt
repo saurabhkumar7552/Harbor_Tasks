@@ -1,0 +1,146 @@
+edited
+changed lines: lines 2007-2072
+--- original
++++ updated
+@@
+-impl Serialize for Value {
+-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+-    where
+-        S: Serializer,
+-    {
+-        // enable round tripping of values
+-        if serializing_for_value() {
+-            let handle = LAST_VALUE_HANDLE.with(|x| {
+-                // we are okay with overflowing the handle here because these values only
+-                // live for a very short period of time and it's not likely that you run out
+-                // of an entire u32 worth of handles in a single serialization operation.
+-                let rv = x.get().wrapping_add(1);
+-                x.set(rv);
+-                rv
+-            });
+-            VALUE_HANDLES.with(|handles| handles.borrow_mut().insert(handle, self.clone()));
+-
+-            // we serialize this into a tuple struct as a form of in-band signalling
+-            // we can detect.  This also will fail with a somewhat acceptable error
+-            // for flattening operations.  See https://github.com/mitsuhiko/minijinja/issues/222
+-            let mut s = ok!(serializer.serialize_tuple_struct(VALUE_HANDLE_MARKER, 1));
+-            ok!(s.serialize_field(&handle));
+-            return s.end();
+-        }
+-
+-        match self.0 {
+-            ValueRepr::Bool(b) => serializer.serialize_bool(b),
+-            ValueRepr::U64(u) => serializer.serialize_u64(u),
+-            ValueRepr::I64(i) => serializer.serialize_i64(i),
+-            ValueRepr::F64(f) => serializer.serialize_f64(f),
+-            ValueRepr::None | ValueRepr::Undefined(_) | ValueRepr::Invalid(_) => {
+-                serializer.serialize_unit()
+-            }
+-            ValueRepr::U128(u) => serializer.serialize_u128(u.0),
+-            ValueRepr::I128(i) => serializer.serialize_i128(i.0),
+-            ValueRepr::String(ref s, _) => serializer.serialize_str(s),
+-            ValueRepr::SmallStr(ref s) => serializer.serialize_str(s.as_str()),
+-            ValueRepr::Bytes(ref b) => serializer.serialize_bytes(b),
+-            ValueRepr::Object(ref o) => match o.repr() {
+-                ObjectRepr::Plain => serializer.serialize_str(&o.to_string()),
+-                ObjectRepr::Seq | ObjectRepr::Iterable => {
+-                    use serde::ser::SerializeSeq;
+-                    let mut seq = ok!(serializer.serialize_seq(o.enumerator_len()));
+-                    if let Some(iter) = o.try_iter() {
+-                        for item in iter {
+-                            ok!(seq.serialize_element(&item));
+-                        }
+-                    }
+-
+-                    seq.end()
+-                }
+-                ObjectRepr::Map => {
+-                    use serde::ser::SerializeMap;
+-                    let mut map = ok!(serializer.serialize_map(None));
+-                    if let Some(iter) = o.try_iter_pairs() {
+-                        for (key, value) in iter {
+-                            ok!(map.serialize_entry(&key, &value));
+-                        }
+-                    }
+-
+-                    map.end()
+-                }
+-            },
+-        }
+-    }
+-}
++#[cfg(feature = "serde")]
++impl Serialize for Value {
++    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
++    where
++        S: Serializer,
++    {
++        // enable round tripping of values
++        if serializing_for_value() {
++            let handle = LAST_VALUE_HANDLE.with(|x| {
++                // we are okay with overflowing the handle here because these values only
++                // live for a very short period of time and it's not likely that you run out
++                // of an entire u32 worth of handles in a single serialization operation.
++                let rv = x.get().wrapping_add(1);
++                x.set(rv);
++                rv
++            });
++            VALUE_HANDLES.with(|handles| handles.borrow_mut().insert(handle, self.clone()));
++
++            // we serialize this into a tuple struct as a form of in-band signalling
++            // we can detect.  This also will fail with a somewhat acceptable error
++            // for flattening operations.  See https://github.com/mitsuhiko/minijinja/issues/222
++            let mut s = ok!(serializer.serialize_tuple_struct(VALUE_HANDLE_MARKER, 1));
++            ok!(s.serialize_field(&handle));
++            return s.end();
++        }
++
++        match self.0 {
++            ValueRepr::Bool(b) => serializer.serialize_bool(b),
++            ValueRepr::U64(u) => serializer.serialize_u64(u),
++            ValueRepr::I64(i) => serializer.serialize_i64(i),
++            ValueRepr::F64(f) => serializer.serialize_f64(f),
++            ValueRepr::None | ValueRepr::Undefined(..) | ValueRepr::Invalid(_) => {
++                serializer.serialize_unit()
++            }
++            ValueRepr::U128(u) => serializer.serialize_u128(u.0),
++            ValueRepr::I128(i) => serializer.serialize_i128(i.0),
++            ValueRepr::String(ref s, _) => serializer.serialize_str(s),
++            ValueRepr::SmallStr(ref s) => serializer.serialize_str(s.as_str()),
++            ValueRepr::Bytes(ref b) => serializer.serialize_bytes(b),
++            ValueRepr::Tuple(ref items) => {
++                use serde::ser::SerializeTuple;
++                let mut seq = ok!(serializer.serialize_tuple(items.len()));
++                for item in items.iter() {
++                    ok!(seq.serialize_element(item));
++                }
++                seq.end()
++            }
++            ValueRepr::Object(ref o) => match o.repr() {
++                ObjectRepr::Plain => serializer.serialize_str(&o.to_string()),
++                ObjectRepr::Seq | ObjectRepr::Iterable => {
++                    use serde::ser::SerializeSeq;
++                    let mut seq = ok!(serializer.serialize_seq(o.enumerator_len()));
++                    if let Some(iter) = o.try_iter() {
++                        for item in iter {
++                            ok!(seq.serialize_element(&item));
++                        }
++                    }
++
++                    seq.end()
++                }
++                ObjectRepr::Map => {
++                    use serde::ser::SerializeMap;
++                    let mut map = ok!(serializer.serialize_map(None));
++                    if let Some(iter) = o.try_iter_pairs() {
++                        for (key, value) in iter {
++                            ok!(map.serialize_entry(&key, &value));
++                        }
++                    }
++
++                    map.end()
++                }
++            },
++        }
++    }
++}

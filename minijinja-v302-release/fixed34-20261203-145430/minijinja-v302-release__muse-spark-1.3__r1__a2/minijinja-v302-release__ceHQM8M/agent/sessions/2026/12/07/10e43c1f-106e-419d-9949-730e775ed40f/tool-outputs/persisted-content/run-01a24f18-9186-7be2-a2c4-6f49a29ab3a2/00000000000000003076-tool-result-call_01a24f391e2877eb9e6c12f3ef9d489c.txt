@@ -1,0 +1,123 @@
+Read text file `/workspace/repo/minijinja/src/compiler/parser.rs`.
+(739 line(s) above)
+740|                    ok!(self.stream.next());
+741|                }
+742|                Ok(const_val!(buf))
+743|            }
+744|            Token::Int(val) => Ok(const_val!(val)),
+745|            Token::Int128(val) => Ok(const_val!(*val)),
+746|            Token::Float(val) => Ok(const_val!(val)),
+747|            Token::ParenOpen => self.parse_tuple_or_expression(span),
+748|            Token::BracketOpen => self.parse_list_expr(span),
+749|            Token::BraceOpen => self.parse_map_expr(span),
+750|            token => syntax_error!("unexpected {}", token),
+751|        }
+752|    }
+753|
+754|    fn parse_list_expr(&mut self, span: Span) -> Result<ast::Expr<'a>, Error> {
+755|        let mut items = Vec::with_capacity(4);
+756|        loop {
+757|            if skip_token!(self, Token::BracketClose) {
+758|                break;
+759|            }
+760|            if !items.is_empty() {
+761|                expect_token!(self, Token::Comma, "`,`");
+762|                if skip_token!(self, Token::BracketClose) {
+763|                    break;
+764|                }
+765|            }
+766|            items.push(ok!(self.parse_expr()));
+767|        }
+768|        Ok(ast::Expr::List(Spanned::new(
+769|            ast::List { items },
+770|            self.stream.expand_span(span),
+771|        )))
+772|    }
+773|
+774|    fn parse_map_expr(&mut self, span: Span) -> Result<ast::Expr<'a>, Error> {
+775|        let mut keys = Vec::with_capacity(4);
+776|        let mut values = Vec::with_capacity(4);
+777|        loop {
+778|            if skip_token!(self, Token::BraceClose) {
+779|                break;
+780|            }
+781|            if !keys.is_empty() {
+782|                expect_token!(self, Token::Comma, "`,`");
+783|                if skip_token!(self, Token::BraceClose) {
+784|                    break;
+785|                }
+786|            }
+787|            keys.push(ok!(self.parse_expr()));
+788|            expect_token!(self, Token::Colon, "`:`");
+789|            values.push(ok!(self.parse_expr()));
+790|        }
+791|        Ok(ast::Expr::Map(Spanned::new(
+792|            ast::Map { keys, values },
+793|            self.stream.expand_span(span),
+794|        )))
+795|    }
+796|
+797|    fn parse_tuple_or_expression(&mut self, span: Span) -> Result<ast::Expr<'a>, Error> {
+798|        // MiniJinja does not really have tuples, but it treats the tuple
+799|        // syntax the same as lists.
+800|        if skip_token!(self, Token::ParenClose) {
+801|            return Ok(ast::Expr::List(Spanned::new(
+802|                ast::List { items: vec![] },
+803|                self.stream.expand_span(span),
+804|            )));
+805|        }
+806|        let mut expr = ok!(self.parse_expr());
+807|        if matches_token!(self, Token::Comma) {
+808|            let mut items = vec![expr];
+809|            loop {
+810|                if skip_token!(self, Token::ParenClose) {
+811|                    break;
+812|                }
+813|                expect_token!(self, Token::Comma, "`,`");
+814|                if skip_token!(self, Token::ParenClose) {
+815|                    break;
+816|                }
+817|                items.push(ok!(self.parse_expr()));
+818|            }
+819|            expr = ast::Expr::List(Spanned::new(
+820|                ast::List { items },
+821|                self.stream.expand_span(span),
+822|            ));
+823|        } else {
+824|            expect_token!(self, Token::ParenClose, "`)`");
+825|        }
+826|        Ok(expr)
+827|    }
+828|
+829|    fn parse_expr(&mut self) -> Result<ast::Expr<'a>, Error> {
+830|        with_recursion_guard!(self, self.parse_ifexpr())
+831|    }
+832|
+833|    fn parse_expr_noif(&mut self) -> Result<ast::Expr<'a>, Error> {
+834|        self.parse_or()
+835|    }
+836|
+837|    fn parse_stmt(&mut self) -> Result<ast::Stmt<'a>, Error> {
+838|        with_recursion_guard!(self, self.parse_stmt_unprotected())
+839|    }
+840|
+841|    fn parse_stmt_unprotected(&mut self) -> Result<ast::Stmt<'a>, Error> {
+842|        let (token, span) = expect_token!(self, "block keyword");
+843|
+844|        macro_rules! respan {
+845|            ($expr:expr) => {
+846|                Spanned::new($expr, self.stream.expand_span(span))
+847|            };
+848|        }
+849|
+850|        let ident = match token {
+851|            Token::Ident(ident) => ident,
+852|            token => syntax_error!("unknown {}, expected statement", token),
+853|        };
+854|
+855|        Ok(match ident {
+856|            "for" => ast::Stmt::ForLoop(respan!(ok!(self.parse_for_stmt()))),
+857|            "if" => ast::Stmt::IfCond(respan!(ok!(self.parse_if_cond()))),
+858|            "with" => ast::Stmt::WithBlock(respan!(ok!(self.parse_with_block()))),
+859|            "set" => match ok!(self.parse_set()) {
+(more lines below)

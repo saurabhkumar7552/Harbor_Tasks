@@ -1,0 +1,88 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+(418 line(s) above)
+419|            Integer,      // 123
+420|            Fraction,     // .123
+421|            Exponent,     // E | e
+422|            ExponentSign, // +|-
+423|        }
+424|
+425|        let old_loc = self.loc();
+426|
+427|        let radix = match self.rest_bytes().get(..2) {
+428|            Some(b"0b" | b"0B") => 2,
+429|            Some(b"0o" | b"0O") => 8,
+430|            Some(b"0x" | b"0X") => 16,
+431|            _ => 10,
+432|        };
+433|
+434|        let mut state = if radix == 10 {
+435|            State::Integer
+436|        } else {
+437|            self.advance(2);
+438|            State::RadixInteger
+439|        };
+440|
+441|        let mut num_len = self
+442|            .rest_bytes()
+443|            .iter()
+444|            .take_while(|&c| c.is_ascii_digit())
+445|            .count();
+446|        let mut has_underscore = false;
+447|        for c in self.rest_bytes()[num_len..].iter().copied() {
+448|            state = match (c, state) {
+449|                (b'.', State::Integer) => {
+450|                    let bytes = self.rest_bytes();
+451|                    let is_exp = matches!(bytes.get(num_len + 1), Some(b'e' | b'E'))
+452|                        && matches!(bytes.get(num_len + 2), Some(b'+' | b'-' | b'0'..=b'9'));
+453|                    if !is_exp && lex_identifier(&self.rest()[num_len + 1..]) > 0 {
+454|                        break;
+455|                    }
+456|                    State::Fraction
+457|                }
+458|                (b'E' | b'e', State::Integer | State::Fraction) => State::Exponent,
+459|                (b'+' | b'-', State::Exponent) => State::ExponentSign,
+460|                (b'0'..=b'9', State::Exponent) => State::ExponentSign,
+461|                (b'0'..=b'9', state) => state,
+462|                (b'a'..=b'f' | b'A'..=b'F', State::RadixInteger) if radix == 16 => state,
+463|                (b'_', _) => {
+464|                    has_underscore = true;
+465|                    state
+466|                }
+467|                _ => break,
+468|            };
+469|            num_len += 1;
+470|        }
+471|        let is_float = !matches!(state, State::Integer | State::RadixInteger);
+472|
+473|        let mut num = Cow::Borrowed(self.advance(num_len));
+474|        if has_underscore {
+475|            if num.ends_with('_') {
+476|                return Err(self.syntax_error("'_' may not occur at end of number"));
+477|            }
+478|            num = Cow::Owned(num.replace('_', ""));
+479|        }
+480|
+481|        Ok((
+482|            ok!(if is_float {
+483|                num.parse()
+484|                    .map(Token::Float)
+485|                    .map_err(|_| self.syntax_error("invalid float"))
+486|            } else if let Ok(int) = u64::from_str_radix(&num, radix) {
+487|                Ok(Token::Int(int))
+488|            } else {
+489|                u128::from_str_radix(&num, radix)
+490|                    .map(|x| Token::Int128(Box::new(x)))
+491|                    .map_err(|_| self.syntax_error("invalid integer (too large)"))
+492|            }),
+493|            self.span(old_loc),
+494|        ))
+495|    }
+496|
+497|    fn eat_identifier(&mut self) -> Result<(Token<'s>, Span), Error> {
+498|        let ident_len = lex_identifier(self.rest());
+499|        if ident_len > 0 {
+500|            let old_loc = self.loc();
+501|            let ident = self.advance(ident_len);
+502|            Ok((Token::Ident(ident), self.span(old_loc)))
+503|        } else {
+(more lines below)

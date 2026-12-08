@@ -1,0 +1,122 @@
+Read text file `/workspace/repo/minijinja/src/syntax.rs`.
+1|#![cfg_attr(
+2|    feature = "custom_syntax",
+3|    doc = "Documents the syntax for templates and provides ways to reconfigure it."
+4|)]
+5|#![cfg_attr(
+6|    not(feature = "custom_syntax"),
+7|    doc = "Documents the syntax for templates."
+8|)]
+9|//!
+10|//! <details><summary><strong style="cursor: pointer">Table of Contents</strong></summary>
+11|//!
+12|//! - [Synopsis](#synopsis)
+13|//! - [Trailing Newlines](#trailing-newlines)
+14|//! - [Expressions](#expressions)
+15|//!   - [Literals](#literals)
+16|//!   - [Math](#math)
+17|//!   - [Comparisons](#comparisons)
+18|//!   - [Logic](#logic)
+19|//!   - [Other Operators](#other-operators)
+20|//!   - [If Expressions](#if-expressions)
+21|//! - [Tags](#tags)
+22|//!   - [`{% for %}`](#-for-)
+23|//!   - [`{% if %}`](#-if-)
+24|//!   - [`{% extends %}`](#-extends-)
+25|//!   - [`{% block %}`](#-block-)
+26|//!   - [`{% include %}`](#-include-)
+27|//!   - [`{% import %}`](#-import-)
+28|//!   - [`{% with %}`](#-with-)
+29|//!   - [`{% set %}`](#-set-)
+30|//!   - [`{% filter %}`](#-filter-)
+31|//!   - [`{% macro %}`](#-macro-)
+32|//!   - [`{% call %}`](#-call-)
+33|//!   - [`{% do %}`](#-do-)
+34|//!   - [`{% autoescape %}`](#-autoescape-)
+35|//!   - [`{% raw %}`](#-raw-)
+36|//!   - [`{% break %} / {% continue %}`](#-break----continue-)
+37|#![cfg_attr(
+38|    feature = "custom_syntax",
+39|    doc = "- [Custom Delimiters](#custom-delimiters)"
+40|)]
+41|//! - [Whitespace Control](#whitespace-control)
+42|//!
+43|//! </details>
+44|//!
+45|//! # Synopsis
+46|//!
+47|//! A MiniJinja template is simply a text file.  MiniJinja can generate any text-based
+48|//! format (HTML, XML, CSV, LaTeX, etc.).  A template doesn’t need to have a specific extension
+49|//! and in fact MiniJinja does not understand much about the file system.  However the default
+50|//! configuration for [auto escaping](crate::Environment::set_auto_escape_callback) uses file
+51|//! extensions to configure the initial behavior.
+52|//!
+53|//! A template contains [**expressions**](#expressions), which get replaced with values when a
+54|//! template is rendered; and [**tags**](#tags), which control the logic of the template.  The
+55|//! template syntax is heavily inspired by Jinja2, Django and Python.
+56|//!
+57|//! This is a minimal template that illustrates a few basics:
+58|//!
+59|//! ```jinja
+60|//! <!doctype html>
+61|//! <title>{% block title %}My Website{% endblock %}</title>
+62|//! <ul id="navigation">
+63|//! {% for item in navigation %}
+64|//!     <li><a href="{{ item.href }}">{{ item.caption }}</a></li>
+65|//! {% endfor %}
+66|//! </ul>
+67|//!
+68|//! <h1>My Webpage</h1>
+69|//! {% block body %}{% endblock %}
+70|//!
+71|//! {# a comment #}
+72|//! ```
+73|//!
+74|//! # Trailing Newlines
+75|//!
+76|//! MiniJinja, like Jinja2, will remove one trailing newline from the end of the file automatically
+77|//! on parsing.  This lets templates produce a consistent output no matter if the editor adds a
+78|//! trailing newline or not.  If one wants a trailing newline an extra newline can be added or the
+79|//! code rendering it adds it manually.
+80|//!
+81|//! # Expressions
+82|//!
+83|//! MiniJinja allows basic expressions everywhere. These work largely as you expect from Jinja2.
+84|//! Even if you have not used Jinja2 you should feel comfortable with it.  To output the result
+85|//! of an expression wrap it in `{{ .. }}`.
+86|//!
+87|//! ## Literals
+88|//!
+89|//! The simplest form of expressions are literals. Literals are representations for
+90|//! objects such as strings and numbers. The following literals exist:
+91|//!
+92|//! - `"Hello World"`: Everything between two double or single quotes is a string. They are
+93|//!   useful whenever you need a string in the template (e.g. as arguments to function calls
+94|//!   and filters, or just to extend or include a template).
+95|//! - `42`: Integers are whole numbers without a decimal part.  They can be prefixed with
+96|//!   `0b` to indicate binary, `0o` to indicate octal and `0x` to indicate hexadecimal.
+97|//!   Underscores are tolerated (and ignored) everywhere a digit is except in the last place.
+98|//! - `42.0`: Floating point numbers can be written using a `.` as a decimal mark.
+99|//!   Underscores are tolerated (and ignored) everywhere a digit is except in the last place.
+100|//! - `['list', 'of', 'objects']`: Everything between two brackets is a list. Lists are useful
+101|//!   for storing sequential data to be iterated over.
+102|//!   for compatibility with Jinja2 `('list', 'of', 'objects')` is also allowed.
+103|//! - `{'map': 'of', 'key': 'and', 'value': 'pairs'}`: A map is a structure that combines keys
+104|//!   and values. Keys must be unique and always have exactly one value. Maps are rarely
+105|//!   created in templates.
+106|//! - `true` / `false` / `none`: boolean values and the special `none` value which maps to the
+107|//!   unit type in Rust.
+108|//!
+109|//! ## Math
+110|//!
+111|//! MiniJinja allows you to calculate with values.  The following operators are supported:
+112|//!
+113|//! - ``+``: Adds two numbers up. ``{{ 1 + 1 }}`` is ``2``.
+114|//! - ``-``: Subtract the second number from the first one.  ``{{ 3 - 2 }}`` is ``1``.
+115|//! - ``/``: Divide two numbers. ``{{ 1 / 2 }}`` is ``0.5``.  See note on divisions below.
+116|//! - ``//``: Integer divide two numbers. ``{{ 5 // 3 }}`` is ``1``.  See note on divisions below.
+117|//! - ``%``: Calculate the remainder of an integer division.  ``{{ 11 % 7 }}`` is ``4``.
+118|//! - ``*``: Multiply the left operand with the right one.  ``{{ 2 * 2 }}`` would return ``4``.
+119|//! - ``**``: Raise the left operand to the power of the right operand.  ``{{ 2**3 }}``
+120|//!   would return ``8``.
+(more lines below)

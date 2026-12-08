@@ -1,0 +1,84 @@
+edited
+changed lines: lines 1101-1130
+--- original
++++ updated
+@@
+-    #[cfg(feature = "multi_template")]
+-    fn load_blocks(
+-        &self,
+-        name: Value,
+-        state: &mut State<'_, 'env>,
+-    ) -> Result<&'env Instructions<'env>, Error> {
+-        let Some(name) = name.as_str() else {
+-            return Err(Error::new(
+-                ErrorKind::InvalidOperation,
+-                "template name was not a string",
+-            ));
+-        };
+-        if state.loaded_templates.contains(&name) {
+-            return Err(Error::new(
+-                ErrorKind::InvalidOperation,
+-                format!("cycle in template inheritance. {name:?} was referenced more than once"),
+-            ));
+-        }
+-        let tmpl = ok!(state.get_template(name));
+-        let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+-        state.loaded_templates.insert(new_instructions.name());
+-        for (name, instr) in new_blocks.iter() {
+-            state
+-                .blocks
+-                .entry(name)
+-                .or_default()
+-                .append_instructions(instr);
+-        }
+-        Ok(new_instructions)
+-    }
++    #[cfg(feature = "multi_template")]
++    fn load_blocks(
++        &self,
++        name: Value,
++        state: &mut State<'_, 'env>,
++    ) -> Result<InstructionsRef<'_, 'env>, Error> {
++        let Some(name) = name.as_str() else {
++            return Err(Error::new(
++                ErrorKind::InvalidOperation,
++                "template name was not a string",
++            ));
++        };
++        if state.loaded_templates.contains(name) {
++            return Err(Error::new(
++                ErrorKind::InvalidOperation,
++                format!("cycle in template inheritance. {name:?} was referenced more than once"),
++            ));
++        }
++        let tmpl = ok!(state.get_template(name));
++        let root = ok!(tmpl.root_instructions());
++        state
++            .loaded_templates
++            .insert(Arc::from(root.name()));
++        match &tmpl.compiled {
++            CompiledTemplateRef::Owned(x) | CompiledTemplateRef::Borrowed(x) => {
++                for (name, instr) in x.blocks.iter() {
++                    state
++                        .blocks
++                        .entry(Arc::from(*name))
++                        .or_default()
++                        .append_instructions(InstructionsRef::Borrowed(instr));
++                }
++            }
++            CompiledTemplateRef::Loaded(template) => {
++                let dependent = template.borrow_dependent();
++                for name in dependent.blocks.keys() {
++                    state
++                        .blocks
++                        .entry(Arc::from(*name))
++                        .or_default()
++                        .append_instructions(InstructionsRef::LoadedBlock {
++                            template: template.clone(),
++                            block: Arc::from(*name),
++                        });
++                }
++            }
++        }
++        Ok(root)
++    }

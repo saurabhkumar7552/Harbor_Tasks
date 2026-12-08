@@ -1,0 +1,426 @@
+edited
+changed lines: lines 107-279
+--- original
++++ updated
+@@
+-type FuncFunc = dyn Fn(&mut State, &[Value]) -> Result<Value, Error> + Sync + Send + 'static;
+-
+-/// A boxed function.
+-#[derive(Clone)]
+-pub(crate) struct BoxedFunction(Arc<FuncFunc>, #[cfg(feature = "debug")] &'static str);
+-
+-/// A utility trait that represents global functions.
+-///
+-/// This trait is used by the [`add_function`](crate::Environment::add_function)
+-/// method to abstract over different types of functions.
+-///
+-/// Functions which at the very least accept the [`State`] by reference as first
+-/// parameter and additionally up to 4 further parameters.  They share much of
+-/// their interface with [`filters`](crate::filters).
+-///
+-/// A function can return any of the following types:
+-///
+-/// * `Rv` where `Rv` implements `Into<Value>`
+-/// * `Result<Rv, Error>` where `Rv` implements `Into<Value>`
+-///
+-/// The parameters can be marked optional by using `Option<T>`.  The last
+-/// argument can also use [`Rest<T>`](crate::value::Rest) to capture the
+-/// remaining arguments.  All types are supported for which
+-/// [`ArgType`] is implemented.
+-///
+-/// For a list of built-in functions see [`functions`](crate::functions).
+-///
+-/// **Note:** this trait cannot be implemented and only exists drive the
+-/// functionality of [`add_function`](crate::Environment::add_function)
+-/// and [`from_function`](crate::value::Value::from_function).  If you want
+-/// to implement a custom callable, you can directly implement
+-/// [`Object::call`] which is what the engine actually uses internally.
+-///
+-/// This trait is also used for [`filters`](crate::filters) and
+-/// [`tests`](crate::tests).
+-///
+-/// # Basic Example
+-///
+-/// ```rust
+-/// # use minijinja::Environment;
+-/// # let mut env = Environment::new();
+-/// use minijinja::{Error, ErrorKind};
+-///
+-/// fn include_file(name: String) -> Result<String, Error> {
+-///     std::fs::read_to_string(&name)
+-///         .map_err(|e| Error::new(
+-///             ErrorKind::InvalidOperation,
+-///             "cannot load file"
+-///         ).with_source(e))
+-/// }
+-///
+-/// env.add_function("include_file", include_file);
+-/// ```
+-///
+-/// ```jinja
+-/// {{ include_file("filename.txt") }}
+-/// ```
+-///
+-/// # Variadic
+-///
+-/// ```
+-/// # use minijinja::Environment;
+-/// # let mut env = Environment::new();
+-/// use minijinja::value::Rest;
+-///
+-/// fn sum(values: Rest<i64>) -> i64 {
+-///     values.iter().sum()
+-/// }
+-///
+-/// env.add_function("sum", sum);
+-/// ```
+-///
+-/// ```jinja
+-/// {{ sum(1, 2, 3) }} -> 6
+-/// ```
+-///
+-/// # Optional Arguments
+-///
+-/// ```
+-/// # use minijinja::Environment;
+-/// # let mut env = Environment::new();
+-/// fn substr(value: String, start: u32, end: Option<u32>) -> String {
+-///     let end = end.unwrap_or(value.len() as _);
+-///     value.get(start as usize..end as usize).unwrap_or_default().into()
+-/// }
+-///
+-/// env.add_filter("substr", substr);
+-/// ```
+-///
+-/// ```jinja
+-/// {{ "Foo Bar Baz"|substr(4) }} -> Bar Baz
+-/// {{ "Foo Bar Baz"|substr(4, 7) }} -> Bar
+-/// ```
+-pub trait Function<Rv, Args: for<'a> FunctionArgs<'a>>: Send + Sync + 'static {
+-    /// Calls a function with the given arguments.
+-    #[doc(hidden)]
+-    fn invoke(&self, args: <Args as FunctionArgs<'_>>::Output, _: SealedMarker) -> Rv;
+-}
+-
+-// This is necessary to avoid a bug in the trait solver. See
+-// https://github.com/mitsuhiko/minijinja/pull/787 for more details.
+-trait FunctionHelper<Rv, Args> {
+-    fn invoke_nested(&self, args: Args) -> Rv;
+-}
+-
+-macro_rules! tuple_impls {
+-    ( $( $name:ident )* ) => {
+-        impl<Func, Rv, $($name),*> FunctionHelper<Rv, ($($name,)*)> for Func
+-        where
+-            Func: Fn($($name),*) -> Rv
+-        {
+-            fn invoke_nested(&self, args: ($($name,)*)) -> Rv {
+-                #[allow(non_snake_case)]
+-                let ($($name,)*) = args;
+-                (self)($($name,)*)
+-            }
+-        }
+-
+-        impl<Func, Rv, $($name),*> Function<Rv, ($($name,)*)> for Func
+-        where
+-            Func: Send + Sync + 'static,
+-            // the crazy bounds here exist to enable borrowing in closures
+-            Func: Fn($($name),*) -> Rv + for<'a> FunctionHelper<Rv, ($(<$name as ArgType<'a>>::Output,)*)>,
+-            Rv: FunctionResult,
+-            $($name: for<'a> ArgType<'a>,)*
+-        {
+-            // Need to allow this lint for the one-element tuple case.
+-            #[allow(clippy::needless_lifetimes)]
+-            fn invoke<'a>(&self, args: ($(<$name as ArgType<'a>>::Output,)*), _: SealedMarker) -> Rv {
+-                self.invoke_nested(args)
+-            }
+-        }
+-    };
+-}
+-
+-tuple_impls! {}
+-tuple_impls! { A }
+-tuple_impls! { A B }
+-tuple_impls! { A B C }
+-tuple_impls! { A B C D }
+-tuple_impls! { A B C D E }
+-
+-impl BoxedFunction {
+-    /// Creates a new boxed filter.
+-    pub fn new<F, Rv, Args>(f: F) -> BoxedFunction
+-    where
+-        F: Function<Rv, Args>,
+-        Rv: FunctionResult,
+-        Args: for<'a> FunctionArgs<'a>,
+-    {
+-        BoxedFunction(
+-            Arc::new(move |state, args| -> Result<Value, Error> {
+-                f.invoke(
+-                    ok!(Args::from_values_mut(Some(state), args)),
+-                    SealedMarker,
+-                )
+-                .into_result()
+-            }),
+-            #[cfg(feature = "debug")]
+-            std::any::type_name::<F>(),
+-        )
+-    }
+-
+-    /// Invokes the function.
+-    pub fn invoke(&self, state: &mut State, args: &[Value]) -> Result<Value, Error> {
+-        (self.0)(state, args)
+-    }
+-
+-    /// Creates a value from a boxed function.
+-    pub fn to_value(&self) -> Value {
+-        Value::from_object(self.clone())
+-    }
+-}
++type FuncFunc = dyn Fn(&mut State, &[Value]) -> Result<Value, Error> + Sync + Send + 'static;
++
++/// A boxed function.
++#[derive(Clone)]
++pub(crate) struct BoxedFunction(Arc<FuncFunc>, #[cfg(feature = "debug")] &'static str);
++
++/// Marker for callbacks that do not take the render [`State`].
++///
++/// This is used as the `SK` parameter of [`Function`] to select the correct
++/// calling convention.  It is an implementation detail.
++#[doc(hidden)]
++pub struct PlainCall;
++
++/// Marker for callbacks that take the render [`State`] by shared reference.
++///
++/// This is used as the `SK` parameter of [`Function`] to select the correct
++/// calling convention.  It is an implementation detail.
++#[doc(hidden)]
++pub struct SharedStateCall;
++
++/// Marker for callbacks that take the render [`State`] by mutable reference.
++///
++/// This is used as the `SK` parameter of [`Function`] to select the correct
++/// calling convention.  It is an implementation detail.
++#[doc(hidden)]
++pub struct MutStateCall;
++
++/// A utility trait that represents global functions.
++///
++/// This trait is used by the [`add_function`](crate::Environment::add_function)
++/// method to abstract over different types of functions.
++///
++/// Functions optionally accept the [`State`] as first parameter, either by
++/// shared reference (when they only inspect the render) or by mutable
++/// reference (when they need to modify render-local data or perform nested
++/// calls).  They take up to 5 further parameters and share much of their
++/// interface with [`filters`](crate::filters).
++///
++/// A function can return any of the following types:
++///
++/// * `Rv` where `Rv` implements `Into<Value>`
++/// * `Result<Rv, Error>` where `Rv` implements `Into<Value>`
++///
++/// The parameters can be marked optional by using `Option<T>`.  The last
++/// argument can also use [`Rest<T>`](crate::value::Rest) to capture the
++/// remaining arguments.  All types are supported for which
++/// [`ArgType`] is implemented.
++///
++/// For a list of built-in functions see [`functions`](crate::functions).
++///
++/// **Note:** this trait cannot be implemented and only exists drive the
++/// functionality of [`add_function`](crate::Environment::add_function)
++/// and [`from_function`](crate::value::Value::from_function).  If you want
++/// to implement a custom callable, you can directly implement
++/// [`Object::call`] which is what the engine actually uses internally.
++///
++/// This trait is also used for [`filters`](crate::filters) and
++/// [`tests`](crate::tests).
++///
++/// The `SK` parameter selects the calling convention based on whether and
++/// how the function takes the [`State`].  It is inferred automatically.
++///
++/// # Basic Example
++///
++/// ```rust
++/// # use minijinja::Environment;
++/// # let mut env = Environment::new();
++/// use minijinja::{Error, ErrorKind};
++///
++/// fn include_file(name: String) -> Result<String, Error> {
++///     std::fs::read_to_string(&name)
++///         .map_err(|e| Error::new(
++///             ErrorKind::InvalidOperation,
++///             "cannot load file"
++///         ).with_source(e))
++/// }
++///
++/// env.add_function("include_file", include_file);
++/// ```
++///
++/// ```jinja
++/// {{ include_file("filename.txt") }}
++/// ```
++///
++/// # Variadic
++///
++/// ```
++/// # use minijinja::Environment;
++/// # let mut env = Environment::new();
++/// use minijinja::value::Rest;
++///
++/// fn sum(values: Rest<i64>) -> i64 {
++///     values.iter().sum()
++/// }
++///
++/// env.add_function("sum", sum);
++/// ```
++///
++/// ```jinja
++/// {{ sum(1, 2, 3) }} -> 6
++/// ```
++///
++/// # Optional Arguments
++///
++/// ```
++/// # use minijinja::Environment;
++/// # let mut env = Environment::new();
++/// fn substr(value: String, start: u32, end: Option<u32>) -> String {
++///     let end = end.unwrap_or(value.len() as _);
++///     value.get(start as usize..end as usize).unwrap_or_default().into()
++/// }
++///
++/// env.add_filter("substr", substr);
++/// ```
++///
++/// ```jinja
++/// {{ "Foo Bar Baz"|substr(4) }} -> Bar Baz
++/// {{ "Foo Bar Baz"|substr(4, 7) }} -> Bar
++/// ```
++pub trait Function<Rv, Args: for<'a> FunctionArgs<'a>, SK>: Send + Sync + 'static {
++    /// Calls a function with the given arguments.
++    #[doc(hidden)]
++    fn invoke(&self, state: &mut State, values: &[Value], _: SealedMarker) -> Result<Value, Error>;
++}
++
++// This is necessary to avoid a bug in the trait solver. See
++// https://github.com/mitsuhiko/minijinja/pull/787 for more details.
++trait FunctionHelper<Rv, Args> {
++    fn invoke_nested(&self, args: Args) -> Rv;
++}
++
++macro_rules! tuple_impls {
++    ( $( $name:ident )* ) => {
++        impl<Func, Rv, $($name),*> FunctionHelper<Rv, ($($name,)*)> for Func
++        where
++            Func: Fn($($name),*) -> Rv
++        {
++            fn invoke_nested(&self, args: ($($name,)*)) -> Rv {
++                #[allow(non_snake_case)]
++                let ($($name,)*) = args;
++                (self)($($name,)*)
++            }
++        }
++
++        impl<Func, Rv, $($name),*> FunctionHelper<Rv, (&State, ($($name,)*))> for Func
++        where
++            Func: Fn(&State, $($name),*) -> Rv
++        {
++            fn invoke_nested(&self, args: (&State, ($($name,)*))) -> Rv {
++                #[allow(non_snake_case)]
++                let (state, ($($name,)*)) = args;
++                (self)(state, $($name,)*)
++            }
++        }
++
++        impl<Func, Rv, $($name),*> FunctionHelper<Rv, (&mut State, ($($name,)*))> for Func
++        where
++            Func: Fn(&mut State, $($name),*) -> Rv
++        {
++            fn invoke_nested(&self, args: (&mut State, ($($name,)*))) -> Rv {
++                #[allow(non_snake_case)]
++                let (state, ($($name,)*)) = args;
++                (self)(state, $($name,)*)
++            }
++        }
++
++        impl<Func, Rv, $($name),*> Function<Rv, ($($name::Output,)*), PlainCall> for Func
++        where
++            Func: Send + Sync + 'static,
++            // the crazy bounds here exist to enable borrowing in closures
++            Func: Fn($($name),*) -> Rv + for<'a> FunctionHelper<Rv, ($(<$name as ArgType<'a>>::Output,)*)>,
++            Rv: FunctionResult,
++            $($name: for<'a> ArgType<'a>,)*
++        {
++            fn invoke(&self, state: &mut State, values: &[Value], _: SealedMarker) -> Result<Value, Error> {
++                let shared: &State = state;
++                let args = ok!(<($($name,)*) as FunctionArgs>::from_values(Some(shared), values));
++                self.invoke_nested(args).into_result()
++            }
++        }
++
++        impl<Func, Rv, $($name),*> Function<Rv, ($($name::Output,)*), SharedStateCall> for Func
++        where
++            Func: Send + Sync + 'static,
++            Func: Fn(&State, $($name),*) -> Rv + for<'a> FunctionHelper<Rv, (&'a State<'a, 'a>, ($(<$name as ArgType<'a>>::Output,)*))>,
++            Rv: FunctionResult,
++            $($name: for<'a> ArgType<'a>,)*
++        {
++            fn invoke(&self, state: &mut State, values: &[Value], _: SealedMarker) -> Result<Value, Error> {
++                let shared: &State = state;
++                let args = ok!(<($($name,)*) as FunctionArgs>::from_values(Some(shared), values));
++                self.invoke_nested((shared, args)).into_result()
++            }
++        }
++
++        impl<Func, Rv, $($name),*> Function<Rv, ($($name::Output,)*), MutStateCall> for Func
++        where
++            Func: Send + Sync + 'static,
++            Func: Fn(&mut State, $($name),*) -> Rv + for<'a> FunctionHelper<Rv, (&'a mut State<'a, 'a>, ($(<$name as ArgType<'a>>::Output,)*))>,
++            Rv: FunctionResult,
++            $($name: for<'a> ArgType<'a>,)*
++        {
++            fn invoke(&self, state: &mut State, values: &[Value], _: SealedMarker) -> Result<Value, Error> {
++                // `shared` is only used for inspecting the state during argument
++                // conversion.  The converted arguments cannot borrow from it, so
++                // the shared borrow ends here and the mutable borrow below is safe.
++                let shared: &State = state;
++                let args = ok!(<($($name,)*) as FunctionArgs>::from_values_mut(Some(shared), values));
++                self.invoke_nested((state, args)).into_result()
++            }
++        }
++    };
++}
++
++tuple_impls! {}
++tuple_impls! { A }
++tuple_impls! { A B }
++tuple_impls! { A B C }
++tuple_impls! { A B C D }
++tuple_impls! { A B C D E }
++
++impl BoxedFunction {
++    /// Creates a new boxed filter.
++    pub fn new<F, Rv, Args, SK>(f: F) -> BoxedFunction
++    where
++        F: Function<Rv, Args, SK>,
++        Rv: FunctionResult,
++        Args: for<'a> FunctionArgs<'a>,
++    {
++        BoxedFunction(
++            Arc::new(move |state, args| -> Result<Value, Error> {
++                f.invoke(state, args, SealedMarker)
++            }),
++            #[cfg(feature = "debug")]
++            std::any::type_name::<F>(),
++        )
++    }
++
++    /// Invokes the function.
++    pub fn invoke(&self, state: &mut State, args: &[Value]) -> Result<Value, Error> {
++        (self.0)(state, args)
++    }
++
++    /// Creates a value from a boxed function.
++    pub fn to_value(&self) -> Value {
++        Value::from_object(self.clone())
++    }
++}

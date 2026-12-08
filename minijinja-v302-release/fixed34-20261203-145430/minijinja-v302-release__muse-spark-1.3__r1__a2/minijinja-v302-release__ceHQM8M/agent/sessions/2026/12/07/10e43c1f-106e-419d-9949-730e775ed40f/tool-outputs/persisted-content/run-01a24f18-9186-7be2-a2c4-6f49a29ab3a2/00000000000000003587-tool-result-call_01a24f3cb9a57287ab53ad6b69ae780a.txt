@@ -1,0 +1,88 @@
+Read text file `/workspace/repo/minijinja/src/loader.rs`.
+(179 line(s) above)
+180|impl<'source> LoaderStore<'source> {
+181|    pub fn new(template_config: TemplateConfig) -> LoaderStore<'source> {
+182|        LoaderStore {
+183|            template_config,
+184|            loader: None,
+185|            auto_reload: true,
+186|            owned_templates: RwLock::new(BTreeMap::new()),
+187|            borrowed_templates: BTreeMap::default(),
+188|        }
+189|    }
+190|
+191|    pub fn insert(&mut self, name: &'source str, source: &'source str) -> Result<(), Error> {
+192|        self.insert_cow(Cow::Borrowed(name), Cow::Borrowed(source))
+193|    }
+194|
+195|    pub fn insert_cow(
+196|        &mut self,
+197|        name: Cow<'source, str>,
+198|        source: Cow<'source, str>,
+199|    ) -> Result<(), Error> {
+200|        match (source, name) {
+201|            (Cow::Borrowed(source), Cow::Borrowed(name)) => {
+202|                self.owned_templates.write().unwrap().remove(name);
+203|                self.borrowed_templates.insert(
+204|                    name,
+205|                    Arc::new(ok!(CompiledTemplate::new(
+206|                        name,
+207|                        source,
+208|                        &self.template_config
+209|                    ))),
+210|                );
+211|            }
+212|            (source, name) => {
+213|                self.borrowed_templates.remove(&name as &str);
+214|                let name: Arc<str> = name.into();
+215|                self.owned_templates.write().unwrap().insert(
+216|                    name.clone(),
+217|                    ok!(self.make_owned_template(name, TemplateSource::new(source.into_owned()))),
+218|                );
+219|            }
+220|        }
+221|
+222|        Ok(())
+223|    }
+224|
+225|    pub fn remove(&mut self, name: &str) {
+226|        self.borrowed_templates.remove(name);
+227|        self.owned_templates.write().unwrap().remove(name);
+228|    }
+229|
+230|    pub fn clear(&mut self) {
+231|        self.borrowed_templates.clear();
+232|        self.owned_templates.write().unwrap().clear();
+233|    }
+234|
+235|    pub fn get(&self, name: &str) -> Result<&CompiledTemplate<'_>, Error> {
+236|        if let Some(rv) = self.borrowed_templates.get(name) {
+237|            return Ok(&**rv);
+238|        }
+239|        // Fast path: the template is cached and still up to date.
+240|        if let Some(template) = self.get_if_fresh(name) {
+241|            return Ok(template);
+242|        }
+243|        self.reload(name)
+244|    }
+245|
+246|    fn get_if_fresh(&self, name: &str) -> Option<&CompiledTemplate<'_>> {
+247|        let owned = self.owned_templates.read().ok()?;
+248|        let entry = owned.get(name)?;
+249|        if self.auto_reload && !entry.is_uptodate() {
+250|            return None;
+251|        }
+252|        // SAFETY: entries in the map are pinned while borrowed through the
+253|        // returned reference.  They are only replaced by `reload` when the
+254|        // up-to-date check reports them as stale, which by contract only
+255|        // happens when no render is using them.  Callers must not hold on to
+256|        // the returned reference across a reload of the same template.
+257|        let template: &LoadedTemplate = &entry.template;
+258|        Some(unsafe { &*(template as *const LoadedTemplate) }.borrow_dependent())
+259|    }
+260|
+261|    #[cold]
+262|    fn reload(&self, name: &str) -> Result<&CompiledTemplate<'_>, Error> {
+263|        let name_arc: Arc<str> = name.into();
+264|        let mut owned = self.owned_templates.write().unwrap();
+(more lines below)

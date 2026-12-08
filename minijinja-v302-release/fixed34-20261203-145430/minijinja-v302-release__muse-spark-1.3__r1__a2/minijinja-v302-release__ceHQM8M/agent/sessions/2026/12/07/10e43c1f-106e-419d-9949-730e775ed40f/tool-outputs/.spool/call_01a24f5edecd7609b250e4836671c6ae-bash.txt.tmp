@@ -1,0 +1,75 @@
+    pub fn default(state: &State, value: &Value, args: Rest<Value>) -> Result<Value, Error> {
+        if args.len() > 2 {
+            return Err(Error::from(ErrorKind::TooManyArguments));
+        }
+
+        let other = args.first().cloned().unwrap_or_else(|| Value::from(""));
+        let lax = if let Some(lax) = args.get(1) {
+            ok!(state.undefined_behavior().is_true(lax))
+        } else {
+            false
+        };
+
+        if value.is_undefined() || (lax && !value.is_true()) {
+            Ok(other)
+        } else {
+            Ok(value.clone())
+        }
+    }
+
+    /// Returns the absolute value of a number.
+    ///
+    /// ```jinja
+    /// |a - b| = {{ (a - b)|abs }}
+    ///   -> |2 - 4| = 2
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn abs(value: Value) -> Result<Value, Error> {
+        match value.0 {
+            ValueRepr::U64(_) | ValueRepr::U128(_) => Ok(value),
+            ValueRepr::I64(x) => match x.checked_abs() {
+                Some(rv) => Ok(Value::from(rv)),
+                None => Ok(Value::from((x as i128).abs())), // this cannot overflow
+            },
+            ValueRepr::I128(x) => {
+        others: crate::value::Rest<Value>,
+    ) -> Result<Value, Error> {
+        let all_values = Some(value.clone())
+            .into_iter()
+            .chain(others.0.iter().cloned())
+            .collect::<Vec<_>>();
+
+        if all_values.iter().all(|v| v.kind() == ValueKind::Map) {
+            Ok(Value::from_object(MergeDict::new(all_values)))
+        } else if all_values
+            .iter()
+            .all(|v| matches!(v.kind(), ValueKind::Seq))
+        {
+            Ok(Value::from_object(MergeSeq::new(all_values)))
+        } else {
+            // General iterator chaining behavior
+            Ok(Value::make_object_iterable(all_values, |values| {
+                Box::new(values.iter().flat_map(|v| match v.try_iter() {
+                    Ok(iter) => Box::new(iter) as Box<dyn Iterator<Item = Value> + Send + Sync>,
+                    Err(err) => Box::new(Some(Value::from(err)).into_iter())
+                        as Box<dyn Iterator<Item = Value> + Send + Sync>,
+                })) as Box<dyn Iterator<Item = Value> + Send + Sync>
+            }))
+        }
+    }
+
+    /// Zip multiple iterables into tuples.
+    ///
+    /// This filter works like the Python `zip` function. It takes one or more
+    /// iterables and returns an iterable of tuples where each tuple contains
+    /// one element from each input iterable. The iteration stops when the
+    /// shortest iterable is exhausted.
+    ///
+    /// ```jinja
+    /// {{ [1, 2, 3]|zip(['a', 'b', 'c']) }}
+    /// -> [(1, 'a'), (2, 'b'), (3, 'c')]
+    ///
+    /// {{ [1, 2]|zip(['a', 'b', 'c'], ['x', 'y', 'z']) }}
+    /// -> [(1, 'a', 'x'), (2, 'b', 'y')]
+    /// ```
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]

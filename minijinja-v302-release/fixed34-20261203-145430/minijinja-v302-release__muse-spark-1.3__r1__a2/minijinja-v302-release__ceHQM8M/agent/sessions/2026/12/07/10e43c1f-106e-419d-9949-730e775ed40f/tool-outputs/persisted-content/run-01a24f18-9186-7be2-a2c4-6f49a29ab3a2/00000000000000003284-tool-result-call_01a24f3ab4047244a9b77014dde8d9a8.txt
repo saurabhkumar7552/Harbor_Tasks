@@ -1,0 +1,130 @@
+edited
+changed lines: lines 91-150
+--- original
++++ updated
+@@
+-#[cfg(feature = "custom_syntax")]
+-fn find_start_marker(
+-    a: &str,
+-    offset: usize,
+-    syntax_config: &SyntaxConfig,
+-) -> Option<(usize, StartMarker, usize, Whitespace)> {
+-    // If we have a custom delimiter we need to use the aho-corasick
+-    // otherwise we can use internal memchr.
+-    let Some(ref ac) = syntax_config.aho_corasick else {
+-        return find_start_marker_memchr(&a[offset..]);
+-    };
+-
+-    let bytes = &a.as_bytes()[offset..];
+-    let mut state = aho_corasick::automaton::OverlappingState::start();
+-    let mut longest_match = None::<(usize, StartMarker, usize, Whitespace)>;
+-
+-    loop {
+-        ac.find_overlapping(bytes, &mut state);
+-        let m = match state.get_match() {
+-            None => break,
+-            Some(m) => m,
+-        };
+-
+-        let marker = syntax_config.pattern_to_marker(m.pattern());
+-        let ws = if matches!(marker, StartMarker::LineStatement) {
+-            let prefix = &a.as_bytes()[..offset + m.start()];
+-            if matches!(
+-                prefix
+-                    .iter()
+-                    .copied()
+-                    .rev()
+-                    .find(|&x| x != b' ' && x != b'\t'),
+-                None | Some(b'\r') | Some(b'\n')
+-            ) {
+-                Whitespace::Default
+-            } else {
+-                continue;
+-            }
+-        } else {
+-            Whitespace::from_byte(bytes.get(m.start() + m.len()).copied())
+-        };
+-        let new_match = (m.start(), marker, m.len() + ws.len(), ws);
+-
+-        if longest_match.as_ref().is_some_and(|x| new_match.0 > x.0) {
+-            break;
+-        }
+-        longest_match = Some(new_match);
+-    }
+-
+-    longest_match
+-}
+-
+-#[cfg(not(feature = "custom_syntax"))]
+-fn find_start_marker(
+-    a: &str,
+-    offset: usize,
+-    _syntax_config: &SyntaxConfig,
+-) -> Option<(usize, StartMarker, usize, Whitespace)> {
+-    find_start_marker_memchr(&a[offset..])
+-}
++fn is_line_statement_start(prefix: &str) -> bool {
++    // Line statements must appear on their own line, optionally
++    // prefixed by spaces or tabs.
++    matches!(
++        prefix
++            .as_bytes()
++            .iter()
++            .rev()
++            .find(|&&x| x != b' ' && x != b'\t'),
++        None | Some(b'\r') | Some(b'\n')
++    )
++}
++
++fn find_start_marker(
++    a: &str,
++    offset: usize,
++    syntax_config: &SyntaxConfig,
++) -> Option<(usize, StartMarker, usize, Whitespace)> {
++    // Fast path for the default delimiters.
++    if syntax_config.is_default() {
++        return find_start_marker_memchr(&a[offset..]);
++    }
++
++    // Simple scan for the leftmost start marker.  When several markers match
++    // at the same position, the longest one wins.  This is as fast or faster
++    // than the previous automaton based search.
++    let rest = &a[offset..];
++    let mut best: Option<(usize, StartMarker, usize)> = None;
++    for (delim, marker) in syntax_config.start_markers() {
++        if delim.is_empty() {
++            continue;
++        }
++        let mut search_from = 0;
++        loop {
++            let Some(relative) = rest.get(search_from..).and_then(|s| s.find(delim)) else {
++                break;
++            };
++            let pos = search_from + relative;
++            if matches!(marker, StartMarker::LineStatement)
++                && !is_line_statement_start(&a[..offset + pos])
++            {
++                search_from = pos + delim.len();
++                continue;
++            }
++            let dominated = match best {
++                Some((best_pos, _, best_len)) => {
++                    pos > best_pos || (pos == best_pos && delim.len() <= best_len)
++                }
++                None => false,
++            };
++            if !dominated {
++                best = Some((pos, marker, delim.len()));
++            }
++            break;
++        }
++    }
++    best.map(|(pos, marker, len)| {
++        let ws = if matches!(marker, StartMarker::LineStatement) {
++            Whitespace::Default
++        } else {
++            Whitespace::from_byte(rest.as_bytes().get(pos + len).copied())
++        };
++        (pos, marker, len + ws.len(), ws)
++    })
++}

@@ -1,0 +1,68 @@
+edited
+changed lines: lines 385-405
+--- original
++++ updated
+@@
+-fn repeat_iterable(n: &Value, seq: &DynObject) -> Result<Value, Error> {
+-    let n = ok!(n.as_usize().ok_or_else(|| {
+-        Error::new(
+-            ErrorKind::InvalidOperation,
+-            "sequences and iterables can only be multiplied with integers",
+-        )
+-    }));
+-
+-    let len = ok!(seq.enumerator_len().ok_or_else(|| {
+-        Error::new(
+-            ErrorKind::InvalidOperation,
+-            "cannot repeat unsized iterables",
+-        )
+-    }));
+-
+-    // This is not optimal.  We only query the enumerator for the length once
+-    // but we support repeated iteration.  We could both lie about our length
+-    // here and we could actually deal with an object that changes how much
+-    // data it returns.  This is not really permissible so we won't try to
+-    // improve on this here.
+-    Ok(Value::make_object_iterable(seq.clone(), move |seq| {
++fn repeat_iterable(n: &Value, seq: &DynObject) -> Result<Value, Error> {
++    let n = ok!(n.as_usize().ok_or_else(|| {
++        Error::new(
++            ErrorKind::InvalidOperation,
++            "sequences and iterables can only be multiplied with integers",
++        )
++    }));
++
++    let len = ok!(seq.enumerator_len().ok_or_else(|| {
++        Error::new(
++            ErrorKind::InvalidOperation,
++            "cannot repeat unsized iterables",
++        )
++    }));
++
++    if len.checked_mul(n).map_or(true, |x| {
++        x > MAX_REPEATED_STRING_LEN
++    }) {
++        return Err(Error::new(
++            ErrorKind::InvalidOperation,
++            "repeated sequence is too large",
++        ));
++    }
++
++    // Tuples repeat into tuples.
++    if seq.downcast::<crate::value::Tuple>().is_some() {
++        if let Some(iter) = seq.try_iter() {
++            let items: Vec<Value> = iter.collect();
++            let mut rv = Vec::with_capacity(items.len().saturating_mul(n));
++            for _ in 0..n {
++                rv.extend(items.iter().cloned());
++            }
++            return Ok(Value::from(crate::value::Tuple::new(rv)));
++        }
++    }
++
++    // This is not optimal.  We only query the enumerator for the length once
++    // but we support repeated iteration.  We could both lie about our length
++    // here and we could actually deal with an object that changes how much
++    // data it returns.  This is not really permissible so we won't try to
++    // improve on this here.
++    Ok(Value::make_object_iterable(seq.clone(), move |seq| {

@@ -1,0 +1,178 @@
+Read text file `/workspace/repo/minijinja/src/value/mod.rs`.
+(1028 line(s) above)
+1029|    /// assert_eq!(val.to_string(), "[1, 2, 3]");
+1030|    /// ````
+1031|    pub fn make_object_iterable<T, F>(object: T, maker: F) -> Value
+1032|    where
+1033|        T: Send + Sync + 'static,
+1034|        F: for<'a> Fn(&'a T) -> Box<dyn Iterator<Item = Value> + Send + Sync + 'a>
+1035|            + Send
+1036|            + Sync
+1037|            + 'static,
+1038|    {
+1039|        struct Iterable<T, F> {
+1040|            maker: F,
+1041|            object: T,
+1042|        }
+1043|
+1044|        impl<T, F> fmt::Debug for Iterable<T, F> {
+1045|            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+1046|                f.debug_struct("<iterator>").finish()
+1047|            }
+1048|        }
+1049|
+1050|        impl<T, F> Object for Iterable<T, F>
+1051|        where
+1052|            T: Send + Sync + 'static,
+1053|            F: for<'a> Fn(&'a T) -> Box<dyn Iterator<Item = Value> + Send + Sync + 'a>
+1054|                + Send
+1055|                + Sync
+1056|                + 'static,
+1057|        {
+1058|            fn repr(self: &Arc<Self>) -> ObjectRepr {
+1059|                ObjectRepr::Iterable
+1060|            }
+1061|
+1062|            fn enumerate(self: &Arc<Self>) -> Enumerator {
+1063|                mapped_enumerator(self, |this| (this.maker)(&this.object))
+1064|            }
+1065|        }
+1066|
+1067|        Value::from_object(Iterable { maker, object })
+1068|    }
+1069|
+1070|    /// Creates an object projection onto a map.
+1071|    ///
+1072|    /// This is similar to [`make_object_iterable`](Self::make_object_iterable) but
+1073|    /// it creates a map rather than an iterable.  To accomplish this, it also
+1074|    /// requires two callbacks.  One for enumeration, and one for looking up
+1075|    /// attributes.
+1076|    ///
+1077|    /// # Example
+1078|    ///
+1079|    /// ```
+1080|    /// use std::collections::HashMap;
+1081|    /// use std::sync::Arc;
+1082|    /// use minijinja::value::{Value, Object, ObjectExt, Enumerator};
+1083|    ///
+1084|    /// #[derive(Debug)]
+1085|    /// struct Element {
+1086|    ///     tag: String,
+1087|    ///     attrs: HashMap<String, String>,
+1088|    /// }
+1089|    ///
+1090|    /// impl Object for Element {
+1091|    ///     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+1092|    ///         match key.as_str()? {
+1093|    ///             "tag" => Some(Value::from(&self.tag)),
+1094|    ///             "attrs" => Some(Value::make_object_map(
+1095|    ///                 self.clone(),
+1096|    ///                 |this| Box::new(this.attrs.keys().map(Value::from)),
+1097|    ///                 |this, key| this.attrs.get(key.as_str()?).map(Value::from),
+1098|    ///             )),
+1099|    ///             _ => None
+1100|    ///         }
+1101|    ///     }
+1102|    ///
+1103|    ///     fn enumerate(self: &Arc<Self>) -> Enumerator {
+1104|    ///         Enumerator::Str(&["tag", "attrs"])
+1105|    ///     }
+1106|    /// }
+1107|    /// ```
+1108|    pub fn make_object_map<T, E, A>(object: T, enumerate_fn: E, attr_fn: A) -> Value
+1109|    where
+1110|        T: Send + Sync + 'static,
+1111|        E: for<'a> Fn(&'a T) -> Box<dyn Iterator<Item = Value> + Send + Sync + 'a>
+1112|            + Send
+1113|            + Sync
+1114|            + 'static,
+1115|        A: Fn(&T, &Value) -> Option<Value> + Send + Sync + 'static,
+1116|    {
+1117|        struct ProxyMapObject<T, E, A> {
+1118|            enumerate_fn: E,
+1119|            attr_fn: A,
+1120|            object: T,
+1121|        }
+1122|
+1123|        impl<T, E, A> fmt::Debug for ProxyMapObject<T, E, A> {
+1124|            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+1125|                f.debug_struct("<map-object>").finish()
+1126|            }
+1127|        }
+1128|
+1129|        impl<T, E, A> Object for ProxyMapObject<T, E, A>
+1130|        where
+1131|            T: Send + Sync + 'static,
+1132|            E: for<'a> Fn(&'a T) -> Box<dyn Iterator<Item = Value> + Send + Sync + 'a>
+1133|                + Send
+1134|                + Sync
+1135|                + 'static,
+1136|            A: Fn(&T, &Value) -> Option<Value> + Send + Sync + 'static,
+1137|        {
+1138|            #[inline]
+1139|            fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+1140|                (self.attr_fn)(&self.object, key)
+1141|            }
+1142|
+1143|            #[inline]
+1144|            fn enumerate(self: &Arc<Self>) -> Enumerator {
+1145|                mapped_enumerator(self, |this| (this.enumerate_fn)(&this.object))
+1146|            }
+1147|        }
+1148|
+1149|        Value::from_object(ProxyMapObject {
+1150|            enumerate_fn,
+1151|            attr_fn,
+1152|            object,
+1153|        })
+1154|    }
+1155|
+1156|    /// Creates a value from a one-shot iterator.
+1157|    ///
+1158|    /// This takes an iterator (yielding values that can be turned into a [`Value`])
+1159|    /// and wraps it in a way that it turns into an iterable value.  From the view of
+1160|    /// the template this can be iterated over exactly once for the most part once
+1161|    /// exhausted.
+1162|    ///
+1163|    /// Such iterators are strongly recommended against in the general sense due to
+1164|    /// their surprising behavior, but they can be useful for more advanced use
+1165|    /// cases where data should be streamed into the template as it becomes available.
+1166|    ///
+1167|    /// Such iterators never have any size hints.
+1168|    ///
+1169|    /// ```
+1170|    /// # use minijinja::value::Value;
+1171|    /// let val = Value::make_one_shot_iterator(0..10);
+1172|    /// ```
+1173|    ///
+1174|    /// Attempting to iterate over it a second time will not yield any more items.
+1175|    pub fn make_one_shot_iterator<I, T>(iter: I) -> Value
+1176|    where
+1177|        I: Iterator<Item = T> + Send + Sync + 'static,
+1178|        T: Into<Value> + Send + Sync + 'static,
+1179|    {
+1180|        let iter = Arc::new(Mutex::new(iter.fuse()));
+1181|        Value::make_iterable(move || {
+1182|            let iter = iter.clone();
+1183|            std::iter::from_fn(move || iter.lock().unwrap().next())
+1184|        })
+1185|    }
+1186|
+1187|    /// Creates a callable value from a function.
+1188|    ///
+1189|    /// ```
+1190|    /// # use minijinja::value::Value;
+1191|    /// let pow = Value::from_function(|a: u32| a * a);
+1192|    /// ```
+1193|    pub fn from_function<F, Rv, Args>(f: F) -> Value
+1194|    where
+1195|        F: functions::Function<Rv, Args>,
+1196|        Rv: FunctionResult,
+1197|        Args: for<'a> FunctionArgs<'a>,
+1198|    {
+1199|        functions::BoxedFunction::new(f).to_value()
+1200|    }
+1201|
+1202|    /// Returns the kind of the value.
+1203|    ///
+(more lines below)

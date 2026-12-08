@@ -1,0 +1,103 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+(84 line(s) above)
+85|        };
+86|        let ws = Whitespace::from_byte(bytes.get(offset + idx + 2).copied());
+87|        return Some((offset + idx, marker, 2 + ws.len(), ws));
+88|    }
+89|}
+90|
+91|#[cfg(feature = "custom_syntax")]
+92|fn find_start_marker(
+93|    a: &str,
+94|    offset: usize,
+95|    syntax_config: &SyntaxConfig,
+96|) -> Option<(usize, StartMarker, usize, Whitespace)> {
+97|    // If we have a custom delimiter we need to use the aho-corasick
+98|    // otherwise we can use internal memchr.
+99|    let Some(ref ac) = syntax_config.aho_corasick else {
+100|        return find_start_marker_memchr(&a[offset..]);
+101|    };
+102|
+103|    let bytes = &a.as_bytes()[offset..];
+104|    let mut state = aho_corasick::automaton::OverlappingState::start();
+105|    let mut longest_match = None::<(usize, StartMarker, usize, Whitespace)>;
+106|
+107|    loop {
+108|        ac.find_overlapping(bytes, &mut state);
+109|        let m = match state.get_match() {
+110|            None => break,
+111|            Some(m) => m,
+112|        };
+113|
+114|        let marker = syntax_config.pattern_to_marker(m.pattern());
+115|        let ws = if matches!(marker, StartMarker::LineStatement) {
+116|            let prefix = &a.as_bytes()[..offset + m.start()];
+117|            if matches!(
+118|                prefix
+119|                    .iter()
+120|                    .copied()
+121|                    .rev()
+122|                    .find(|&x| x != b' ' && x != b'\t'),
+123|                None | Some(b'\r') | Some(b'\n')
+124|            ) {
+125|                Whitespace::Default
+126|            } else {
+127|                continue;
+128|            }
+129|        } else {
+130|            Whitespace::from_byte(bytes.get(m.start() + m.len()).copied())
+131|        };
+132|        let new_match = (m.start(), marker, m.len() + ws.len(), ws);
+133|
+134|        if longest_match.as_ref().is_some_and(|x| new_match.0 > x.0) {
+135|            break;
+136|        }
+137|        longest_match = Some(new_match);
+138|    }
+139|
+140|    longest_match
+141|}
+142|
+143|#[cfg(not(feature = "custom_syntax"))]
+144|fn find_start_marker(
+145|    a: &str,
+146|    offset: usize,
+147|    _syntax_config: &SyntaxConfig,
+148|) -> Option<(usize, StartMarker, usize, Whitespace)> {
+149|    find_start_marker_memchr(&a[offset..])
+150|}
+151|
+152|#[cfg(feature = "unicode")]
+153|fn lex_identifier(s: &str) -> usize {
+154|    s.chars()
+155|        .enumerate()
+156|        .map_while(|(idx, c)| {
+157|            let cont = if c == '_' {
+158|                true
+159|            } else if idx == 0 {
+160|                unicode_ident::is_xid_start(c)
+161|            } else {
+162|                unicode_ident::is_xid_continue(c)
+163|            };
+164|            cont.then(|| c.len_utf8())
+165|        })
+166|        .sum::<usize>()
+167|}
+168|
+169|#[cfg(not(feature = "unicode"))]
+170|fn lex_identifier(s: &str) -> usize {
+171|    s.as_bytes()
+172|        .iter()
+173|        .enumerate()
+174|        .take_while(|&(idx, &c)| {
+175|            if c == b'_' {
+176|                true
+177|            } else if idx == 0 {
+178|                c.is_ascii_alphabetic()
+179|            } else {
+180|                c.is_ascii_alphanumeric()
+181|            }
+182|        })
+183|        .count()
+184|}
+(more lines below)

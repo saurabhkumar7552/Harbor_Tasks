@@ -1,0 +1,476 @@
+Read text file `/workspace/spec/RELEASE-NOTES.md`.
+(499 line(s) above)
+500|let mut items = Vec::new();
+501|for item in value.try_iter()?.checked() {
+502|    items.push(item?);
+503|}
+504|```
+505|
+506|## JSON Serialization
+507|
+508|The `tojson` filter and JSON auto escaping use a built-in serializer instead of
+509|`serde_json`.  The output is the same except for the following:
+510|
+511|* Invalid values fail the serialization instead of being emitted as `null`.
+512|  Undefined and none values, as well as non-finite floats, are still
+513|  serialized as `null`.
+514|* Floats are formatted like recent versions of `serde_json` do, which uses an
+515|  explicit exponent sign (`1e+16` instead of `1e16`).
+516|
+517|## Keyword Arguments
+518|
+519|`Value`, `&Value`, `&[Value]`, and `Rest<Value>` function arguments no longer
+520|accept the internal keyword-argument map.  You now need to use an explicit
+521|`Kwargs` parameter for normal keyword arguments.  Variadic forwarding functions
+522|can use `Rest<ValueOrKwargs>` and call `into_values()` before manually splitting
+523|or forwarding the arguments.
+524|
+525|## Date and Time Filters in `minijinja-contrib`
+526|
+527|The `datetimeformat`, `dateformat` and `timeformat` filters and the `now()`
+528|function now use [Jiff](https://docs.rs/jiff) instead of `time` and `time-tz`.
+529|The `datetime` feature also no longer pulls in `serde`.
+530|
+531|Custom formats now use `strftime`-style syntax instead of the format
+532|descriptions of the `time` crate.  This affects the `format` argument as well
+533|as the `DATETIME_FORMAT`, `DATE_FORMAT` and `TIME_FORMAT` globals:
+534|
+535|```jinja
+536|{# Old #}
+537|{{ value|datetimeformat(format="[year]-[month]-[day] [hour]:[minute]") }}
+538|
+539|{# New #}
+540|{{ value|datetimeformat(format="%Y-%m-%d %H:%M") }}
+541|```
+542|
+543|The named formats (`short`, `medium`, `long`, `full`, `iso` and `unix`) are
+544|unchanged.  See the [`strtime`
+545|documentation](https://docs.rs/jiff/latest/jiff/fmt/strtime/) for the
+546|supported directives.
+547|
+548|The accepted inputs changed as well:
+549|
+550|* Unix timestamps and ISO 8601 strings work as before.  Strings can now also
+551|  carry a time zone annotation (for instance
+552|  `2023-06-24T16:37:22-04:00[America/New_York]`), which is honored when the
+553|  `timezone` feature is enabled and `tz` is `"original"`.
+554|* Sequences of integers (the non human-readable Serde representation of
+555|  `time` values, for instance `[2023, 175]` for a date) are no longer
+556|  accepted.  Pass values as ISO 8601 strings or Unix timestamps instead, or
+557|  pass Jiff or `chrono` values through `value::Serde`, both of which serialize
+558|  to ISO 8601 strings.
+559|
+560|With the `timezone` feature, time zones are looked up through Jiff which uses
+561|the time zone database of the operating system when available and falls back to
+562|a bundled copy on platforms without one (such as Windows and WASM).
+563|Previously the database was always compiled into the binary, so results can
+564|differ slightly if the system database is outdated.
+565|
+566|## Python Bindings
+567|
+568|* Python 3.10 or later is required.  Building from source requires maturin
+569|  1.9.4 or later.
+570|* Renders no longer release the GIL.  Re-acquiring it for every callback into
+571|  Python made renders orders of magnitude slower when other threads were busy.
+572|  Other Python threads still run while the render calls back into Python, but
+573|  a long render that does not call into Python blocks them until it finishes.
+574|  Free-threaded builds of Python are unaffected and renders scale with the
+575|  number of threads there.
+576|* Renders work on a snapshot of the environment.  Modifying the environment
+577|  from another thread or from within a callback no longer deadlocks, but the
+578|  change only becomes visible to renders started afterwards.
+579|* Exceptions raised by Python iterators during a render are now raised from
+580|  the render instead of being skipped (which could loop forever).
+581|* Tuples remain tuples when passed through templates (see above).
+582|
+583|## JavaScript Bindings
+584|
+585|The JavaScript bindings were largely rewritten.
+586|
+587|The npm package is now a single ES module with an `exports` map and the
+588|`dist/node`, `dist/web` and `dist/bundler` paths are gone.  Import from
+589|`minijinja-js` in all environments and drop the explicit initialization:
+590|
+591|```javascript
+592|// Old
+593|import init, { Environment } from "minijinja-js/dist/web";
+594|await init();
+595|
+596|// New
+597|import { Environment } from "minijinja-js";
+598|```
+599|
+600|In Node.js the wasm module is loaded synchronously and `require()` works on
+601|versions that support `require(esm)`.  Browsers, bundlers, Deno and Bun load it
+602|with top-level await.  If you need to control how the wasm module is loaded,
+603|use the `minijinja-js/init` entry point which exports `init` and `initSync`.
+604|
+605|Value conversion no longer goes through Serde, which changes what callbacks and
+606|`evalExpr` receive:
+607|
+608|* Keyword arguments are passed to filters, tests and functions as a trailing
+609|  plain object (previously a `Map`):
+610|
+611|  ```javascript
+612|  env.addFilter("repeat", (value, times, { sep = "" } = {}) =>
+613|    Array(times).fill(value).join(sep)
+614|  );
+615|  ```
+616|
+617|  Callbacks that take a variable number of positional arguments need to be
+618|  aware that the last argument might be this object.
+619|* Maps with only string keys are returned as plain objects instead of `Map`s.
+620|  Other maps are still returned as `Map`s.
+621|* None is returned as `null` and undefined as `undefined`.
+622|* Integers outside of the safe integer range are returned as `BigInt`s.
+623|* Objects and functions passed in from JavaScript are returned unchanged.
+624|  Class instances are no longer copied into maps but accessed lazily, so
+625|  getters work and methods are called on the instance.
+626|* `Date`s are converted to ISO 8601 strings, `Map`, `Set`, `BigInt`,
+627|  `Uint8Array` and typed arrays are supported, and cyclic structures fail with
+628|  an error.
+629|
+630|Errors are now raised as `TemplateError` (with `kind`, `detail`, `line` and
+631|other properties) and exceptions thrown by callbacks fail the render with the
+632|original exception as `cause` instead of breaking the environment.  Modifying
+633|the environment while it renders, for instance from within a filter, now
+634|raises an error.  The semi-strict undefined behavior is now spelled
+635|`"semi_strict"` (was `"semi_strct"`).
+636|
+637|# Updating to MiniJinja 2
+638|
+639|MiniJinja 2.0 is a major update to MiniJinja that changes a lot of core
+640|internals and cleans up some APIs.  In particular it resolves some limitations
+641|in the engine in relation to working with dynamic objects, unlocks potentials
+642|for future performance improvements and enhancements.  This document helps with
+643|upgrading to that version.
+644|
+645|## Syntax Config
+646|
+647|If you want to use custom delimiters, the way to configure this was slightly
+648|changed to enable future improvements to this feature.
+649|
+650|**Old:**
+651|
+652|```rust
+653|use minijinja::{Environment, Syntax};
+654|
+655|let mut env = Environment::new();
+656|env.set_syntax(minijinja::Syntax {
+657|    block_start: "{".into(),
+658|    block_end: "}".into(),
+659|    variable_start: "${".into(),
+660|    variable_end: "}".into(),
+661|    comment_start: "{*".into(),
+662|    comment_end: "*}".into(),
+663|})
+664|.unwrap();
+665|```
+666|
+667|**New:**
+668|
+669|```rust
+670|use minijinja::{Environment, syntax::SyntaxConfig};
+671|
+672|let mut env = Environment::new();
+673|env.set_syntax(
+674|    SyntaxConfig::builder()
+675|        .block_delimiters("{", "}")
+676|        .variable_delimiters("${", "}")
+677|        .comment_delimiters("{*", "*}")
+678|        .build()
+679|        .unwrap(),
+680|);
+681|```
+682|
+683|## Iterators
+684|
+685|In MiniJinja 1.x you could create iterators with the `Value::from_iterator`
+686|function.  That same function is now called `Value::make_one_shot_iterator` and
+687|the use is _discouraged_.  Instead most uses should instead use
+688|`Value::make_iterable` which takes a function returning an iterator.  This has
+689|the advantage that the value can be iterated over multiple times.
+690|
+691|**Old:**
+692|
+693|```rust
+694|let value = Value::from_iterator(1..10);
+695|```
+696|
+697|**New Preferred:**
+698|
+699|```rust
+700|let value = Value::make_iterable(|| 1..10);
+701|```
+702|
+703|Additionally you can now also make iterables that borrow from other values
+704|by using `Value::make_object_iterable`:
+705|
+706|```rust
+707|let value = Value::make_iterable(vec![1, 2, 3], |obj| {
+708|    Box::new(obj.iter().map(|x| Value::from(*x * 2)))
+709|});
+710|```
+711|
+712|## Objects
+713|
+714|The largest change is the new object systems.  In MiniJinja 2, Objects are now
+715|using an entire new trait.  (`Object`, `SeqObject` and `StructObject`) were
+716|replaced by a single trait called `Object`.  It is however a completely new trait
+717|unrelated to the old one, though it retains some common ideas.
+718|
+719|In a nutshell:
+720|
+721|* All method use `&Arc<Self>` instead of `&self` as receiver.  This allows one
+722|  to clone out of the object when needed.
+723|* `Object::kind` is gone and was replaced with `Object::repr` in spirit
+724|* All trait methods are directly on the `Object` trait and the `StructObject`
+725|  and `SeqObject` functionality is moved onto the object trait.
+726|* Formatting is done via `Object::render` rather than `fmt::Display`.
+727|* `fmt::Debug` is required in all cases now.
+728|* Iteration now is implemented via `Object::enumerate`.
+729|
+730|When working with objects of an unknown type, you can use the new `DynObject`
+731|struct which is a type erased box over `Arc<Object>`.  `Value::as_object` now
+732|returns an `Option<&DynObject>` compared to previously an `Option<&dyn Object>`
+733|as an example.  The `DynObject` can be cheaply cloned which bumps the reference
+734|count.
+735|
+736|On the value type, the object related APIs were changed a bit to better
+737|accommodate for the new trait:
+738|
+739|* `Value::as_struct` was removed, use `Value::as_object` instead.
+740|* `Value::as_seq` was removed, use `Value::as_object` instead.
+741|* `Value::as_object` now returns a `Option<&DynObject>`.
+742|* `Value::downcast_object` was added which returns an `Option<Arc<T>>`
+743|* `ValueKind` is now non exhaustive and has more variants.
+744|
+745|### Structs and Maps
+746|
+747|Objects can now directly implement structs and maps.  That gives them greater
+748|flexibility.  Because the receiver is an `Arc<Self>` we can also efficiently
+749|borrow from them.
+750|
+751|```rust
+752|#[derive(Debug)]
+753|struct User {
+754|    username: String,
+755|    roles: Vec<String>,
+756|}
+757|```
+758|
+759|**Old:**
+760|
+761|```rust
+762|use minijinja::value::{Value, StructObject};
+763|
+764|impl StructObject for User {
+765|    fn get_field(&self, field: &str) -> Option<Value> {
+766|        Some(match field {
+767|            "username" => Value::from(&self.username),
+768|            "roles" => Value::from(self.roles.clone()),
+769|            _ => return None,
+770|        })
+771|    }
+772|
+773|    fn static_fields(&self) -> Option<&'static [&'static str]> {
+774|        Some(&["username", "roles"])
+775|    }
+776|}
+777|
+778|let user = Value::from_struct_object(User { ... });
+779|```
+780|
+781|**New:**
+782|
+783|The big changes are that `get_value` is now used instead of `get_field` and the
+784|field that is looked up is a `&Value`.  To match on a string we need to call
+785|`as_str()` on it.  For the `roles` here we can keep using the old pattern, or
+786|use the more efficient `Value::make_object_iterable` which can borrow from the
+787|object and make a lazy iterable.  For iteration an `Enumerator::Str` over all
+788|keys is returned from `Object::enumerate`.
+789|
+790|```rust
+791|use std::sync::Arc;
+792|use minijinja::value::{Value, Object, Enumerator};
+793|
+794|impl Object for User {
+795|    fn get_value(self: &Arc<Self>, field: &Value) -> Option<Value> {
+796|        Some(match field.as_str()? {
+797|            "username" => Value::from(&self.username),
+798|            "roles" => Value::make_object_iterable(self.clone(), |o| {
+799|                Box::new(o.roles.iter().map(Value::from))
+800|            }),
+801|            _ => return None,
+802|        })
+803|    }
+804|
+805|    fn enumerate(self: &Arc<Self>) -> Enumerator {
+806|        Enumerator::Str(&["foo", "bar"])
+807|    }
+808|}
+809|
+810|let value = Value::from_object(User { ... });
+811|```
+812|
+813|### Sequences
+814|
+815|Sequences are now also just an `Object`.
+816|
+817|```rust
+818|#[derive(Debug)]
+819|struct SimpleDynamicSeq([char; 4]);
+820|```
+821|
+822|**Old:**
+823|
+824|```rust
+825|use minijinja::value::SeqObject;
+826|
+827|impl SeqObject for SimpleDynamicSeq {
+828|    fn get_item(&self, idx: usize) -> Option<Value> {
+829|        self.0.get(idx).copied().map(Value::from)
+830|    }
+831|
+832|    fn item_count(&self) -> usize {
+833|        4
+834|    }
+835|}
+836|
+837|let value = Value::from_seq_object(SimpleDynamicSeq(...));
+838|```
+839|
+840|**New:**
+841|
+842|Because the default object representation is a `Map`, we need to
+843|change it to `ObjectRepr::seq` in the `repr` method.  As sequences
+844|iterate over their values, we can use the convenient `Enumerator::Seq`
+845|enumerator which instructs the engine to sequentially iterate over
+846|the object from `0` to the given `length`.  Otherwise the interface
+847|is the same as with the map above, which means that rather than
+848|implementing `get_item` you now also implement `get_value` which
+849|replaces it.  To match over the index, use `as_usize()` on the value.
+850|
+851|```rust
+852|use minijinja::value::{Object, ObjectRepr, Enumerator, Value};
+853|
+854|#[derive(Debug)]
+855|struct SimpleDynamicSeq([char; 4]);
+856|
+857|impl Object for SimpleDynamicSeq {
+858|    fn repr(self: &Arc<Self>) -> ObjectRepr {
+859|        ObjectRepr::Seq
+860|    }
+861|
+862|    fn get_value(self: &Arc<Self>, idx: &Value) -> Option<Value> {
+863|        self.0.get(idx.as_usize()?).copied().map(Value::from)
+864|    }
+865|
+866|    fn enumerate(self: &Arc<Self>) -> Enumerator {
+867|        Enumerator::Seq(self.0.len())
+868|    }
+869|}
+870|
+871|let value = Value::from_object(SimpleDynamicSeq(...));
+872|```
+873|
+874|### Methods, Callables and Rendering
+875|
+876|The interface for callables is largely unchanged other than the new
+877|receiver.
+878|
+879|**Old:**
+880|
+881|```rust
+882|use minijinja::{Error, ErrorKind};
+883|use minijinja::value::Object;
+884|
+885|#[derive(Debug)]
+886|struct Markdown(String);
+887|
+888|impl fmt::Display for Markdown {
+889|    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+890|        write!(f, "{}", &self.0)
+891|    }
+892|}
+893|
+894|impl Object for Markdown {
+895|    fn call_method(
+896|        &self,
+897|        _state: &State,
+898|        name: &str,
+899|        args: &[Value],
+900|    ) -> Result<Value, Error> {
+901|        if name == "render" {
+902|            // assert no arguments
+903|            from_args(args)?;
+904|            Ok(Value::from(render_markdown(&self.0)))
+905|        } else {
+906|            Err(Error::new(
+907|                ErrorKind::UnknownMethod,
+908|                format!("object has no method named {name}"),
+909|            ))
+910|        }
+911|    }
+912|}
+913|```
+914|
+915|**New:**
+916|
+917|The replacement for `fmt::Display` is the new `Object::render` method.
+918|If you implement it, it overrides the implied default.  Additionally
+919|if you leave out the error message in the `UnknownMethod` error the
+920|engine provides a useful one by default.
+921|
+922|```rust
+923|use minijinja::{Error, ErrorKind};
+924|use minijinja::value::Object;
+925|
+926|#[derive(Debug)]
+927|struct Markdown(String);
+928|
+929|impl Object for Markdown {
+930|    fn call_method(
+931|        self: &Arc<Self>,
+932|        _state: &State,
+933|        name: &str,
+934|        args: &[Value],
+935|    ) -> Result<Value, Error> {
+936|        if name == "render" {
+937|            from_args(args)?;
+938|            Ok(Value::from(render_markdown(&self.0)))
+939|        } else {
+940|            Err(Error::from(ErrorKind::UnknownMethod))
+941|        }
+942|    }
+943|
+944|    fn render(&self, f: &mut fmt::Formatter) -> fmt::Result {
+945|        write!(f, "{}", &self.0)
+946|    }
+947|}
+948|```
+949|
+950|## Stack Ref
+951|
+952|The old `minijinja-stack-ref` module was removed as it can no longer accommodate the
+953|new object model.  However that module largely is no longer useful as the new object
+954|system is powerful enough to support it _for the most part_.  While it's not possible
+955|any more to return references to objects on the stack, you can now trivially work with
+956|reference counted externally held objects which should resolve a lot of the needs for
+957|the stack-ref module.
+958|
+959|For examples of how to do that, look at the new
+960|[`object-ref`](https://github.com/mitsuhiko/minijinja/tree/main/examples/object-ref)
+961|example that is modelled after the old
+962|[`stack-ref`](https://github.com/mitsuhiko/minijinja/tree/1.0.16/examples/stack-ref)
+963|example where you can see the differences between the two.
+964|
+965|## Lazy Iterables
+966|
+967|With MiniJinja 2 various things that were previously sequences, are now just iterables.
+968|For instance using `|reverse` will only return an iterable, not a sequence.  This means
+969|that you cannot index into this for instance.  On the other hand it performs better
+970|and more efficiently.  The same is now true for slicing into things that are not strings
+971|with the `[:]` operator.
+972|
+973|If you do still want a list, you can force it into a list with the `|list` operator.

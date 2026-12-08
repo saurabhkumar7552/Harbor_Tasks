@@ -1,0 +1,63 @@
+1233:    fn push_loop(
+1234-        &self,
+1235-        state: &mut State<'_, 'env>,
+1236-        iterable: Value,
+1237-        flags: u8,
+1238-        pc: u32,
+1239-        current_recursion_jump: Option<(u32, bool)>,
+1240-    ) -> Result<(), Error> {
+1241-        let iter = ok!(state
+1242-            .undefined_behavior()
+1243-            .try_iter(iterable)
+1244-            .map_err(|mut err| {
+1245-                if let Some((jump_instr, _)) = current_recursion_jump {
+1246-                    // When a recursion error happens, we need to process the error at both the
+1247-                    // recursion call site and the loop definition.  This is because the error
+1248-                    // happens at the recursion call site, but the loop definition is where the
+1249-                    // recursion is defined.  This helps provide a more helpful error message.
+1250-                    // For better reporting we basically turn this around.  jump_pc - 1 is the
+1251-                    // location of FastRecurse or CallFunction.
+1252-                    process_err(&mut err, pc, state);
+1253-                    let mut call_err = Error::new(
+1254-                        ErrorKind::InvalidOperation,
+1255-                        "cannot recurse because of non-iterable value",
+1256-                    );
+1257-                    process_err(&mut call_err, jump_instr - 1, state);
+1258-                    call_err.with_source(err)
+1259-                } else {
+1260-                    err
+1261-                }
+1262-            }));
+1263-        let depth = state
+--
+1280:    fn unpack_list(&self, stack: &mut Stack, count: usize) -> Result<(), Error> {
+1281-        let top = stack.pop();
+1282-        let iter = ok!(top
+1283-            .as_object()
+1284-            .and_then(|x| x.try_iter())
+1285-            .ok_or_else(|| Error::new(ErrorKind::CannotUnpack, "value is not iterable")));
+1286-
+1287-        let mut n = 0;
+1288-        for item in iter {
+1289-            stack.push(item);
+1290-            n += 1;
+1291-        }
+1292-
+1293-        if n == count {
+1294-            stack.reverse_top(n);
+1295-            Ok(())
+1296-        } else {
+1297-            Err(Error::new(
+1298-                ErrorKind::CannotUnpack,
+1299-                format!("sequence of wrong length (expected {count}, got {n})",),
+1300-            ))
+1301-        }
+1302-    }
+1303-
+1304-    #[cfg(feature = "macros")]
+1305-    fn build_macro(
+1306-        &self,
+1307-        stack: &mut Stack,
+1308-        state: &mut State,
+1309-        offset: u32,
+1310-        name: &str,

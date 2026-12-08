@@ -1,0 +1,143 @@
+Read text file `/workspace/repo/minijinja/src/value/mod.rs`.
+(1201 line(s) above)
+1202|    /// Returns the kind of the value.
+1203|    ///
+1204|    /// This can be used to determine what's in the value before trying to
+1205|    /// perform operations on it.
+1206|    pub fn kind(&self) -> ValueKind {
+1207|        match self.0 {
+1208|            ValueRepr::Undefined(_) => ValueKind::Undefined,
+1209|            ValueRepr::Bool(_) => ValueKind::Bool,
+1210|            ValueRepr::U64(_) | ValueRepr::I64(_) | ValueRepr::F64(_) => ValueKind::Number,
+1211|            ValueRepr::None => ValueKind::None,
+1212|            ValueRepr::I128(_) => ValueKind::Number,
+1213|            ValueRepr::String(..) | ValueRepr::SmallStr(_) => ValueKind::String,
+1214|            ValueRepr::Bytes(_) => ValueKind::Bytes,
+1215|            ValueRepr::U128(_) => ValueKind::Number,
+1216|            ValueRepr::Invalid(_) => ValueKind::Invalid,
+1217|            ValueRepr::Object(ref obj) => match obj.repr() {
+1218|                ObjectRepr::Map => ValueKind::Map,
+1219|                ObjectRepr::Seq => ValueKind::Seq,
+1220|                ObjectRepr::Iterable => ValueKind::Iterable,
+1221|                ObjectRepr::Plain => ValueKind::Plain,
+1222|            },
+1223|        }
+1224|    }
+1225|
+1226|    /// Returns `true` if the value is a number.
+1227|    ///
+1228|    /// To convert a value into a primitive number, use [`TryFrom`] or [`TryInto`].
+1229|    pub fn is_number(&self) -> bool {
+1230|        matches!(
+1231|            self.0,
+1232|            ValueRepr::U64(_)
+1233|                | ValueRepr::I64(_)
+1234|                | ValueRepr::F64(_)
+1235|                | ValueRepr::I128(_)
+1236|                | ValueRepr::U128(_)
+1237|        )
+1238|    }
+1239|
+1240|    /// Returns true if the number is a real integer.
+1241|    ///
+1242|    /// This can be used to distinguish `42` from `42.0`.  For the most part
+1243|    /// the engine keeps these the same.
+1244|    pub fn is_integer(&self) -> bool {
+1245|        matches!(
+1246|            self.0,
+1247|            ValueRepr::U64(_) | ValueRepr::I64(_) | ValueRepr::I128(_) | ValueRepr::U128(_)
+1248|        )
+1249|    }
+1250|
+1251|    /// Returns `true` if the map represents keyword arguments.
+1252|    pub fn is_kwargs(&self) -> bool {
+1253|        Kwargs::extract(self).is_some()
+1254|    }
+1255|
+1256|    /// Is this value considered true?
+1257|    ///
+1258|    /// The engine inherits the same behavior as Jinja2 when it comes to
+1259|    /// considering objects true.  Empty objects are generally not considered
+1260|    /// true.  For custom objects this is customized by [`Object::is_true`].
+1261|    pub fn is_true(&self) -> bool {
+1262|        match self.0 {
+1263|            ValueRepr::Bool(val) => val,
+1264|            ValueRepr::U64(x) => x != 0,
+1265|            ValueRepr::U128(x) => x.0 != 0,
+1266|            ValueRepr::I64(x) => x != 0,
+1267|            ValueRepr::I128(x) => x.0 != 0,
+1268|            ValueRepr::F64(x) => x != 0.0,
+1269|            ValueRepr::String(ref x, _) => !x.is_empty(),
+1270|            ValueRepr::SmallStr(ref x) => !x.is_empty(),
+1271|            ValueRepr::Bytes(ref x) => !x.is_empty(),
+1272|            ValueRepr::None | ValueRepr::Undefined(_) | ValueRepr::Invalid(_) => false,
+1273|            ValueRepr::Object(ref x) => x.is_true(),
+1274|        }
+1275|    }
+1276|
+1277|    /// Returns `true` if this value is safe.
+1278|    pub fn is_safe(&self) -> bool {
+1279|        matches!(&self.0, ValueRepr::String(_, StringType::Safe))
+1280|    }
+1281|
+1282|    /// Returns `true` if this value is undefined.
+1283|    pub fn is_undefined(&self) -> bool {
+1284|        matches!(&self.0, ValueRepr::Undefined(_))
+1285|    }
+1286|
+1287|    /// Returns `true` if this value is none.
+1288|    pub fn is_none(&self) -> bool {
+1289|        matches!(&self.0, ValueRepr::None)
+1290|    }
+1291|
+1292|    /// If the value is a string, return it.
+1293|    ///
+1294|    /// This will also perform a lossy string conversion of bytes from utf-8.
+1295|    pub fn to_str(&self) -> Option<Arc<str>> {
+1296|        match self.0 {
+1297|            ValueRepr::String(ref s, _) => Some(s.clone()),
+1298|            ValueRepr::SmallStr(ref s) => Some(Arc::from(s.as_str())),
+1299|            ValueRepr::Bytes(ref b) => Some(Arc::from(String::from_utf8_lossy(b))),
+1300|            _ => None,
+1301|        }
+1302|    }
+1303|
+1304|    /// If the value is a string, return it.
+1305|    ///
+1306|    /// This will also return well formed utf-8 bytes as string.
+1307|    pub fn as_str(&self) -> Option<&str> {
+1308|        match self.0 {
+1309|            ValueRepr::String(ref s, _) => Some(s as &str),
+1310|            ValueRepr::SmallStr(ref s) => Some(s.as_str()),
+1311|            ValueRepr::Bytes(ref b) => str::from_utf8(b).ok(),
+1312|            _ => None,
+1313|        }
+1314|    }
+1315|
+1316|    /// If this is an usize return it
+1317|    #[inline]
+1318|    pub fn as_usize(&self) -> Option<usize> {
+1319|        // This is manually implemented as the engine calls as_usize a few times
+1320|        // during execution on hotter paths.  This way we can avoid an unnecessary clone.
+1321|        match self.0 {
+1322|            ValueRepr::I64(val) => TryFrom::try_from(val).ok(),
+1323|            ValueRepr::U64(val) => TryFrom::try_from(val).ok(),
+1324|            _ => self.clone().try_into().ok(),
+1325|        }
+1326|    }
+1327|
+1328|    /// If this is an i64 return it
+1329|    pub fn as_i64(&self) -> Option<i64> {
+1330|        i64::try_from(self.clone()).ok()
+1331|    }
+1332|
+1333|    /// Returns the bytes of this value if they exist.
+1334|    pub fn as_bytes(&self) -> Option<&[u8]> {
+1335|        match self.0 {
+1336|            ValueRepr::String(ref s, _) => Some(s.as_bytes()),
+1337|            ValueRepr::SmallStr(ref s) => Some(s.as_str().as_bytes()),
+1338|            ValueRepr::Bytes(ref b) => Some(&b[..]),
+1339|            _ => None,
+1340|        }
+1341|    }
+(more lines below)

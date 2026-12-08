@@ -1,0 +1,126 @@
+edited
+changed lines: lines 2103-2144
+--- original
++++ updated
+@@
+-/// Utility to iterate over values.
+-pub struct ValueIter {
+-    imp: ValueIterImpl,
+-}
+-
+-impl Iterator for ValueIter {
+-    type Item = Value;
+-
+-    fn next(&mut self) -> Option<Self::Item> {
+-        match self.imp {
+-            ValueIterImpl::Empty => None,
+-            ValueIterImpl::Chars(ref mut offset, ref mut len, ref s) => {
+-                (s as &str)[*offset..].chars().next().map(|c| {
+-                    *offset += c.len_utf8();
+-                    *len -= 1;
+-                    Value::from(c)
+-                })
+-            }
+-            ValueIterImpl::Dyn(ref mut iter) => iter.next(),
+-        }
+-    }
+-
+-    fn size_hint(&self) -> (usize, Option<usize>) {
+-        match self.imp {
+-            ValueIterImpl::Empty => (0, Some(0)),
+-            ValueIterImpl::Chars(_, len, _) => (0, Some(len)),
+-            ValueIterImpl::Dyn(ref iter) => iter.size_hint(),
+-        }
+-    }
+-}
+-
+-impl fmt::Debug for ValueIter {
+-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        f.debug_struct("ValueIterator").finish()
+-    }
+-}
+-
+-enum ValueIterImpl {
+-    Empty,
+-    Chars(usize, usize, Arc<str>),
+-    Dyn(Box<dyn Iterator<Item = Value> + Send + Sync>),
+-}
++/// Utility to iterate over values.
++pub struct ValueIter {
++    imp: ValueIterImpl,
++}
++
++impl ValueIter {
++    /// Returns an iterator that fails on invalid values.
++    ///
++    /// Iterators can report failures by yielding invalid values (for instance
++    /// when a Python iterator raises during iteration).  This helper turns such
++    /// invalid values into the original error instead of silently processing
++    /// them like other items.  This is what the engine itself uses when it
++    /// iterates over values in loops, filters such as `list`, `join` or
++    /// `sort`, the `in` operator and serialization.
++    ///
++    /// ```
++    /// # use minijinja::value::Value;
++    /// # fn test() -> Result<(), minijinja::Error> {
++    /// let mut items = Vec::new();
++    /// for item in Value::from(vec![1, 2, 3]).try_iter()?.checked() {
++    ///     items.push(item?);
++    /// }
++    /// assert_eq!(items.len(), 3);
++    /// # Ok(()) }
++    /// ```
++    pub fn checked(self) -> impl Iterator<Item = Result<Value, Error>> {
++        self.map(Value::validate)
++    }
++}
++
++impl Iterator for ValueIter {
++    type Item = Value;
++
++    fn next(&mut self) -> Option<Self::Item> {
++        match self.imp {
++            ValueIterImpl::Empty => None,
++            ValueIterImpl::Chars(ref mut offset, ref mut len, ref s) => {
++                (s as &str)[*offset..].chars().next().map(|c| {
++                    *offset += c.len_utf8();
++                    *len -= 1;
++                    Value::from(c)
++                })
++            }
++            ValueIterImpl::Seq(ref mut offset, ref items) => {
++                let rv = items.get(*offset).cloned();
++                if rv.is_some() {
++                    *offset += 1;
++                }
++                rv
++            }
++            ValueIterImpl::Dyn(ref mut iter) => iter.next(),
++        }
++    }
++
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        match self.imp {
++            ValueIterImpl::Empty => (0, Some(0)),
++            ValueIterImpl::Chars(_, len, _) => (0, Some(len)),
++            ValueIterImpl::Seq(offset, ref items) => {
++                let remaining = items.len().saturating_sub(offset);
++                (remaining, Some(remaining))
++            }
++            ValueIterImpl::Dyn(ref iter) => iter.size_hint(),
++        }
++    }
++}
++
++impl fmt::Debug for ValueIter {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("ValueIterator").finish()
++    }
++}
++
++enum ValueIterImpl {
++    Empty,
++    Chars(usize, usize, Arc<str>),
++    Seq(usize, Arc<[Value]>),
++    Dyn(Box<dyn Iterator<Item = Value> + Send + Sync>),
++}

@@ -1,0 +1,283 @@
+Read text file `/workspace/repo/minijinja/src/compiler/lexer.rs`.
+(519 line(s) above)
+520|            Err(self.syntax_error("unexpected character"))
+521|        }
+522|    }
+523|
+524|    fn eat_string(&mut self, delim: u8) -> Result<(Token<'s>, Span), Error> {
+525|        let old_loc = self.loc();
+526|        let mut escaped = false;
+527|        let mut has_escapes = false;
+528|        let str_len = self
+529|            .rest_bytes()
+530|            .iter()
+531|            .skip(1)
+532|            .take_while(|&&c| match (escaped, c) {
+533|                (true, _) => {
+534|                    escaped = false;
+535|                    true
+536|                }
+537|                (_, b'\\') => {
+538|                    escaped = true;
+539|                    has_escapes = true;
+540|                    true
+541|                }
+542|                (_, c) if c == delim => false,
+543|                _ => true,
+544|            })
+545|            .count();
+546|        if escaped || self.rest_bytes().get(str_len + 1) != Some(&delim) {
+547|            self.advance(str_len + 1);
+548|            return Err(self.syntax_error("unexpected end of string"));
+549|        }
+550|        let s = self.advance(str_len + 2);
+551|        Ok(if has_escapes {
+552|            (
+553|                Token::String(ok!(unescape(&s[1..s.len() - 1])).into_boxed_str()),
+554|                self.span(old_loc),
+555|            )
+556|        } else {
+557|            (Token::Str(&s[1..s.len() - 1]), self.span(old_loc))
+558|        })
+559|    }
+560|
+561|    fn skip_whitespace(&mut self) {
+562|        let skipped = self
+563|            .rest()
+564|            .chars()
+565|            .map_while(|c| c.is_whitespace().then(|| c.len_utf8()))
+566|            .sum();
+567|        if skipped > 0 {
+568|            self.advance(skipped);
+569|        }
+570|    }
+571|
+572|    fn skip_newline_if_trim_blocks(&mut self) {
+573|        if self.ws_config.trim_blocks {
+574|            if self.rest_bytes().get(0) == Some(&b'\r') {
+575|                self.advance(1);
+576|            }
+577|            if self.rest_bytes().get(0) == Some(&b'\n') {
+578|                self.advance(1);
+579|            }
+580|        }
+581|    }
+582|
+583|    fn handle_tail_ws(&mut self, ws: Whitespace) {
+584|        match ws {
+585|            Whitespace::Preserve => {}
+586|            Whitespace::Default => {
+587|                self.skip_newline_if_trim_blocks();
+588|            }
+589|            Whitespace::Remove => {
+590|                self.trim_leading_whitespace = true;
+591|            }
+592|        }
+593|    }
+594|
+595|    fn variable_end(&self) -> &str {
+596|        self.syntax_config.variable_delimiters().1
+597|    }
+598|
+599|    fn block_start(&self) -> &str {
+600|        self.syntax_config.block_delimiters().0
+601|    }
+602|
+603|    fn block_end(&self) -> &str {
+604|        self.syntax_config.block_delimiters().1
+605|    }
+606|
+607|    fn comment_end(&self) -> &str {
+608|        self.syntax_config.comment_delimiters().1
+609|    }
+610|
+611|    fn tokenize_root(&mut self) -> Result<ControlFlow<(Token<'s>, Span)>, Error> {
+612|        if let Some((marker, len)) = self.pending_start_marker.take() {
+613|            return self.handle_start_marker(marker, len);
+614|        }
+615|        if self.trim_leading_whitespace {
+616|            self.trim_leading_whitespace = false;
+617|            self.skip_whitespace();
+618|        }
+619|        let old_loc = self.loc();
+620|        let (lead, span) =
+621|            match find_start_marker(self.source, self.current_offset, &self.syntax_config) {
+622|                Some((start, marker, len, whitespace)) => {
+623|                    self.pending_start_marker = Some((marker, len));
+624|                    match whitespace {
+625|                        Whitespace::Default
+626|                            if should_lstrip_block(
+627|                                self.ws_config.lstrip_blocks,
+628|                                marker,
+629|                                &self.source[..self.current_offset + start],
+630|                            ) =>
+631|                        {
+632|                            let peeked = &self.rest()[..start];
+633|                            let trimmed = lstrip_block(peeked);
+634|                            let lead = self.advance(trimmed.len());
+635|                            let span = self.span(old_loc);
+636|                            self.advance(peeked.len() - trimmed.len());
+637|                            (lead, span)
+638|                        }
+639|                        Whitespace::Default | Whitespace::Preserve => {
+640|                            (self.advance(start), self.span(old_loc))
+641|                        }
+642|                        Whitespace::Remove => {
+643|                            let peeked = &self.rest()[..start];
+644|                            let trimmed = peeked.trim_end();
+645|                            let lead = self.advance(trimmed.len());
+646|                            let span = self.span(old_loc);
+647|                            self.advance(peeked.len() - trimmed.len());
+648|                            (lead, span)
+649|                        }
+650|                    }
+651|                }
+652|                None => (self.advance(self.rest().len()), self.span(old_loc)),
+653|            };
+654|
+655|        if lead.is_empty() {
+656|            Ok(ControlFlow::Continue(()))
+657|        } else {
+658|            Ok(ControlFlow::Break((Token::TemplateData(lead), span)))
+659|        }
+660|    }
+661|
+662|    fn handle_start_marker(
+663|        &mut self,
+664|        marker: StartMarker,
+665|        skip: usize,
+666|    ) -> Result<ControlFlow<(Token<'s>, Span)>, Error> {
+667|        match marker {
+668|            StartMarker::Comment => {
+669|                if let Some(end) = memstr(&self.rest_bytes()[skip..], self.comment_end().as_bytes())
+670|                {
+671|                    let ws = Whitespace::from_byte(
+672|                        self.rest_bytes().get(end.saturating_sub(1) + skip).copied(),
+673|                    );
+674|                    self.advance(end + skip + self.comment_end().len());
+675|                    self.handle_tail_ws(ws);
+676|                    Ok(ControlFlow::Continue(()))
+677|                } else {
+678|                    self.advance(self.rest_bytes().len());
+679|                    Err(self.syntax_error("unexpected end of comment"))
+680|                }
+681|            }
+682|            StartMarker::Variable => {
+683|                let old_loc = self.loc();
+684|                self.advance(skip);
+685|                self.stack.push(LexerState::Variable);
+686|                Ok(ControlFlow::Break((
+687|                    Token::VariableStart,
+688|                    self.span(old_loc),
+689|                )))
+690|            }
+691|            StartMarker::Block => {
+692|                // raw blocks require some special handling.  If we are at the beginning of a raw
+693|                // block we want to skip everything until {% endraw %} completely ignoring interior
+694|                // syntax and emit the entire raw block as TemplateData.
+695|                if let Some((raw, ws_start)) =
+696|                    skip_basic_tag(&self.rest()[skip..], "raw", self.block_end(), false)
+697|                {
+698|                    self.advance(raw + skip);
+699|                    self.handle_raw_tag(ws_start)
+700|                } else {
+701|                    let old_loc = self.loc();
+702|                    self.advance(skip);
+703|                    self.stack.push(LexerState::Block);
+704|                    Ok(ControlFlow::Break((Token::BlockStart, self.span(old_loc))))
+705|                }
+706|            }
+707|            #[cfg(feature = "custom_syntax")]
+708|            StartMarker::LineStatement => {
+709|                let old_loc = self.loc();
+710|                self.advance(skip);
+711|                self.stack.push(LexerState::LineStatement);
+712|                Ok(ControlFlow::Break((Token::BlockStart, self.span(old_loc))))
+713|            }
+714|            #[cfg(feature = "custom_syntax")]
+715|            StartMarker::LineComment => {
+716|                let comment_skip = self.rest_bytes()[skip..]
+717|                    .iter()
+718|                    .take_while(|&&c| c != b'\r' && c != b'\n')
+719|                    .count();
+720|                let (_, nl_skip) = skip_nl(&self.rest()[skip + comment_skip..]);
+721|                self.advance(skip + comment_skip + nl_skip);
+722|                Ok(ControlFlow::Continue(()))
+723|            }
+724|        }
+725|    }
+726|
+727|    fn handle_raw_tag(
+728|        &mut self,
+729|        ws_start: Whitespace,
+730|    ) -> Result<ControlFlow<(Token<'s>, Span)>, Error> {
+731|        let old_loc = self.loc();
+732|        let mut ptr = 0;
+733|        while let Some(block) = memstr(&self.rest_bytes()[ptr..], self.block_start().as_bytes()) {
+734|            ptr += block + self.block_start().len();
+735|            if let Some((endraw, ws_next)) =
+736|                skip_basic_tag(&self.rest()[ptr..], "endraw", self.block_end(), true)
+737|            {
+738|                let ws = Whitespace::from_byte(self.rest_bytes().get(ptr).copied());
+739|                let end = ptr - self.block_start().len();
+740|                let mut result = &self.rest()[..end];
+741|                self.advance(end);
+742|                let span = self.span(old_loc);
+743|                self.advance(self.block_start().len() + endraw);
+744|                match ws_start {
+745|                    Whitespace::Default if self.ws_config.trim_blocks => {
+746|                        if result.starts_with('\r') {
+747|                            result = &result[1..];
+748|                        }
+749|                        if result.starts_with('\n') {
+750|                            result = &result[1..];
+751|                        }
+752|                    }
+753|                    Whitespace::Remove => {
+754|                        result = result.trim_start();
+755|                    }
+756|                    _ => {}
+757|                }
+758|                result = match ws {
+759|                    Whitespace::Default if self.ws_config.lstrip_blocks => lstrip_block(result),
+760|                    Whitespace::Remove => result.trim_end(),
+761|                    _ => result,
+762|                };
+763|                self.handle_tail_ws(ws_next);
+764|                return Ok(ControlFlow::Break((Token::TemplateData(result), span)));
+765|            }
+766|        }
+767|        self.advance(self.rest_bytes().len());
+768|        Err(self.syntax_error("unexpected end of raw block"))
+769|    }
+770|
+771|    fn tokenize_block_or_var(
+772|        &mut self,
+773|        sentinel: BlockSentinel,
+774|    ) -> Result<ControlFlow<(Token<'s>, Span)>, Error> {
+775|        let old_loc = self.loc();
+776|        let rest = self.rest();
+777|
+778|        // special case for looking for the end of a line statements if there are no
+779|        // open parens, braces etc.  This can only happen with custom syntax
+780|        #[cfg(feature = "custom_syntax")]
+781|        {
+782|            if matches!(sentinel, BlockSentinel::LineStatement)
+783|                && self.paren_balance == 0
+784|                && self.syntax_config.line_statement_prefix().is_some()
+785|            {
+786|                let skip = rest
+787|                    .chars()
+788|                    .take_while(|&x| x.is_whitespace() && !is_nl(x))
+789|                    .map(|x| x.len_utf8())
+790|                    .sum();
+791|                let (was_nl, nl_skip) = skip_nl(&rest[skip..]);
+792|                if was_nl {
+793|                    self.advance(skip + nl_skip);
+794|                    self.stack.pop();
+795|                    return Ok(ControlFlow::Break((Token::BlockEnd, self.span(old_loc))));
+796|                }
+797|            }
+798|        }
+799|
+(more lines below)

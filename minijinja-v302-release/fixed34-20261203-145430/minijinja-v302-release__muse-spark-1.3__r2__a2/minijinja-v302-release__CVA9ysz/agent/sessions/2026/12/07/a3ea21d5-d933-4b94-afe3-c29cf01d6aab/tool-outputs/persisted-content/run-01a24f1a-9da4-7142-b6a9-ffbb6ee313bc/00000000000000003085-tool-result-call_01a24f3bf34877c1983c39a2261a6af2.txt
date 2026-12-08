@@ -1,0 +1,92 @@
+edited
+changed lines: lines 139-186
+--- original
++++ updated
+@@
+-    /// Evaluate a macro in a state.
+-    ///
+-    /// The macro runs with the same [`State`] object as its caller: only the
+-    /// evaluation context, the instructions and the blocks are swapped out for
+-    /// the duration of the call and restored afterwards.  Everything else
+-    /// (temps, extensions, macros and so on) is shared.
+-    #[cfg(feature = "macros")]
+-    pub fn eval_macro(
+-        &self,
+-        state: &mut State<'_, 'env>,
+-        instructions: InstructionsRef<'_, 'env>,
+-        out: &mut Output,
+-        closure: Value,
+-        caller: Option<Value>,
+-        args: Vec<Value>,
+-    ) -> Result<Option<Value>, Error> {
+-        let context_base = state.ctx.clone_base();
+-        let mut ctx = Context::new_with_frame(self.env, Frame::new(context_base));
+-        ok!(ctx.push_frame(Frame::new(closure)));
+-        if let Some(caller) = caller {
+-            ctx.store("caller", caller);
+-        }
+-        ok!(ctx.incr_depth(state.ctx.depth() + MACRO_RECURSION_COST));
+-        // swap in the macro evaluation context, instructions and blocks.  The
+-        // state object itself stays the same.
+-        let old_ctx = mem::replace(&mut state.ctx, ctx);
+-        let old_instructions = mem::replace(&mut state.instructions, instructions);
+-        let old_current_block = state.current_block.take();
+-        let old_blocks = mem::replace(&mut state.blocks, BTreeMap::default());
+-        let old_loaded_templates =
+-            mem::replace(&mut state.loaded_templates, BTreeSet::default());
+-        let pc = match state.instructions {
+-            InstructionsRef::Borrowed(_) => {
+-                // the macro call passes the jump target separately; encode it
+-                // in the instruction stream position instead.
+-                0
+-            }
+-            _ => 0,
+-        };
+-        let _ = pc;
+-        let rv = self.do_eval(state, out, Stack::from(args), macro_pc(state));
+-        state.ctx = old_ctx;
+-        state.instructions = old_instructions;
+-        state.current_block = old_current_block;
+-        state.blocks = old_blocks;
+-        state.loaded_templates = old_loaded_templates;
+-        rv
+-    }
++    /// Evaluate a macro in a state.
++    ///
++    /// The macro runs with the same [`State`] object as its caller: only the
++    /// evaluation context, the instructions and the blocks are swapped out for
++    /// the duration of the call and restored afterwards.  Everything else
++    /// (temps, extensions, macros and so on) is shared.
++    #[cfg(feature = "macros")]
++    pub fn eval_macro(
++        &self,
++        state: &mut State<'_, 'env>,
++        macro_id: usize,
++        out: &mut Output,
++        closure: Value,
++        caller: Option<Value>,
++        args: Vec<Value>,
++    ) -> Result<Option<Value>, Error> {
++        let (instructions, pc) = state.macros[macro_id].clone();
++        let context_base = state.ctx.clone_base();
++        let mut ctx = Context::new_with_frame(self.env, Frame::new(context_base));
++        ok!(ctx.push_frame(Frame::new(closure)));
++        if let Some(caller) = caller {
++            ctx.store("caller", caller);
++        }
++        ok!(ctx.incr_depth(state.ctx.depth() + MACRO_RECURSION_COST));
++        // swap in the macro evaluation context, instructions and blocks.  The
++        // state object itself stays the same.
++        let old_ctx = mem::replace(&mut state.ctx, ctx);
++        let old_instructions = mem::replace(&mut state.instructions, instructions);
++        let old_current_block = state.current_block.take();
++        let old_blocks = mem::replace(&mut state.blocks, BTreeMap::default());
++        let old_loaded_templates = mem::replace(&mut state.loaded_templates, BTreeSet::default());
++        let rv = self.do_eval(state, out, Stack::from(args), pc);
++        state.ctx = old_ctx;
++        state.instructions = old_instructions;
++        state.current_block = old_current_block;
++        state.blocks = old_blocks;
++        state.loaded_templates = old_loaded_templates;
++        rv
++    }

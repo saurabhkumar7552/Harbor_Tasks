@@ -1,0 +1,41 @@
+                Value::from_safe_string("<i>x</i>".into())
+            )
+            .to_vec(),
+        ),
+    ] {
+        assert!(!state.apply_filter(filter, &args).unwrap().is_safe());
+    }
+}
+
+#[test]
+fn test_join_streams_when_safety_is_known() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use minijinja::value::Object;
+
+    #[derive(Debug)]
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Object for DropSignal {}
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn make_iterable() -> Value {
+        Value::make_iterable(|| {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let mut index = 0;
+            std::iter::from_fn(move || {
+                let item = match index {
+                    0 => Value::from_object(DropSignal(dropped.clone())),
+                    1 => {
+                        assert!(dropped.load(Ordering::SeqCst));
+                        Value::from("done")
+                    }
+                    _ => return None,
+                };
+                index += 1;

@@ -1,0 +1,83 @@
+Read text file `/workspace/repo/minijinja/src/compiler/parser.rs`.
+(1039 line(s) above)
+1040|    fn parse_set(&mut self) -> Result<SetParseResult<'a>, Error> {
+1041|        let target = ok!(self.parse_assignment(true));
+1042|
+1043|        if matches_token!(self, Token::BlockEnd | Token::Pipe) {
+1044|            let filter = if skip_token!(self, Token::Pipe) {
+1045|                Some(ok!(self.parse_filter_chain()))
+1046|            } else {
+1047|                None
+1048|            };
+1049|            expect_token!(self, Token::BlockEnd, "end of block");
+1050|            let body = ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endset"))));
+1051|            ok!(self.stream.next());
+1052|            Ok(SetParseResult::SetBlock(ast::SetBlock {
+1053|                target,
+1054|                filter,
+1055|                body,
+1056|            }))
+1057|        } else {
+1058|            expect_token!(self, Token::Assign, "assignment operator");
+1059|
+1060|            // Parse RHS - single expression or comma-separated tuple
+1061|            let expr = ok!(self.parse_expr());
+1062|            let expr = if skip_token!(self, Token::Comma) {
+1063|                let span = self.stream.current_span();
+1064|                let mut items = vec![expr];
+1065|                loop {
+1066|                    if matches_token!(self, Token::BlockEnd) {
+1067|                        break;
+1068|                    }
+1069|                    items.push(ok!(self.parse_expr()));
+1070|                    if !skip_token!(self, Token::Comma) {
+1071|                        break;
+1072|                    }
+1073|                }
+1074|                ast::Expr::List(Spanned::new(
+1075|                    ast::List { items },
+1076|                    self.stream.expand_span(span),
+1077|                ))
+1078|            } else {
+1079|                expr
+1080|            };
+1081|
+1082|            Ok(SetParseResult::Set(ast::Set { target, expr }))
+1083|        }
+1084|    }
+1085|
+1086|    #[cfg(feature = "multi_template")]
+1087|    fn parse_block(&mut self) -> Result<ast::Block<'a>, Error> {
+1088|        if self.in_macro {
+1089|            syntax_error!("block tags in macros are not allowed");
+1090|        }
+1091|        let old_in_loop = std::mem::replace(&mut self.in_loop, false);
+1092|        let (name, _) = expect_token!(self, Token::Ident(name) => name, "identifier");
+1093|        if matches_token!(self, Token::Ident("scoped")) {
+1094|            ok!(self.stream.next());
+1095|        }
+1096|        let required = if matches_token!(self, Token::Ident("required")) {
+1097|            ok!(self.stream.next());
+1098|            true
+1099|        } else {
+1100|            false
+1101|        };
+1102|        if !self.blocks.insert(name) {
+1103|            syntax_error!("block '{}' defined twice", name);
+1104|        }
+1105|
+1106|        expect_token!(self, Token::BlockEnd, "end of block");
+1107|        let body = ok!(self.subparse(&|tok| matches!(tok, Token::Ident("endblock"))));
+1108|        ok!(self.stream.next());
+1109|
+1110|        if required
+1111|            && !body.iter().all(|stmt| match stmt {
+1112|                ast::Stmt::EmitRaw(raw) => raw.raw.trim().is_empty(),
+1113|                _ => false,
+1114|            })
+1115|        {
+1116|            syntax_error!("Required blocks can only contain comments or whitespace");
+1117|        }
+1118|
+1119|        if let Some((Token::Ident(trailing_name), _)) = ok!(self.stream.current()) {
+(more lines below)

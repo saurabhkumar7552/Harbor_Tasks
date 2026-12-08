@@ -1,0 +1,223 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(829 line(s) above)
+830|    #[cfg(feature = "multi_template")]
+831|    fn perform_include(
+832|        &self,
+833|        name: Value,
+834|        state: &mut State<'_, 'env>,
+835|        out: &mut Output,
+836|        ignore_missing: bool,
+837|    ) -> Result<(), Error> {
+838|        let obj = name.as_object();
+839|        let choices = obj
+840|            .as_ref()
+841|            .and_then(|d| d.try_iter())
+842|            .into_iter()
+843|            .flatten()
+844|            .chain(obj.is_none().then(|| name.clone()));
+845|
+846|        let mut templates_tried = vec![];
+847|        for choice in choices {
+848|            let name = ok!(choice.as_str().ok_or_else(|| {
+849|                Error::new(
+850|                    ErrorKind::InvalidOperation,
+851|                    "template name was not a string",
+852|                )
+853|            }));
+854|            let tmpl = match state.get_template(name) {
+855|                Ok(tmpl) => tmpl,
+856|                Err(err) => {
+857|                    if err.kind() == ErrorKind::TemplateNotFound {
+858|                        templates_tried.push(choice);
+859|                    } else {
+860|                        return Err(err);
+861|                    }
+862|                    continue;
+863|                }
+864|            };
+865|
+866|            let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+867|            let old_escape = state.auto_escape.replace(tmpl.initial_auto_escape());
+868|            let old_instructions = mem::replace(&mut state.instructions, new_instructions);
+869|            let old_blocks = mem::replace(&mut state.blocks, prepare_blocks(new_blocks));
+870|            // we need to make a copy of the loaded templates here as we want
+871|            // to forget about the templates that an include triggered by the
+872|            // time the include finishes.
+873|            let old_loaded_templates = state.loaded_templates.clone();
+874|            ok!(state.ctx.incr_depth(INCLUDE_RECURSION_COST));
+875|            let rv;
+876|            #[cfg(feature = "macros")]
+877|            {
+878|                let old_closure = state.ctx.take_closure();
+879|                rv = self.eval_state(state, out);
+880|                state.ctx.reset_closure(old_closure);
+881|            }
+882|            #[cfg(not(feature = "macros"))]
+883|            {
+884|                rv = self.eval_state(state, out);
+885|            }
+886|            state.ctx.decr_depth(INCLUDE_RECURSION_COST);
+887|            state.loaded_templates = old_loaded_templates;
+888|            state.auto_escape.set(old_escape);
+889|            state.instructions = old_instructions;
+890|            state.blocks = old_blocks;
+891|            ok!(rv.map_err(|err| {
+892|                Error::new(
+893|                    ErrorKind::BadInclude,
+894|                    format!("error in \"{}\"", tmpl.name()),
+895|                )
+896|                .with_source(err)
+897|            }));
+898|            return Ok(());
+899|        }
+900|        if !templates_tried.is_empty() && !ignore_missing {
+901|            Err(Error::new(
+902|                ErrorKind::TemplateNotFound,
+903|                if templates_tried.len() == 1 {
+904|                    format!(
+905|                        "tried to include non-existing template {:?}",
+906|                        templates_tried[0]
+907|                    )
+908|                } else {
+909|                    format!(
+910|                        "tried to include one of multiple templates, none of which existed {}",
+911|                        Value::from(templates_tried)
+912|                    )
+913|                },
+914|            ))
+915|        } else {
+916|            Ok(())
+917|        }
+918|    }
+919|
+920|    fn perform_super(
+921|        &self,
+922|        state: &mut State<'_, 'env>,
+923|        out: &mut Output,
+924|        capture: bool,
+925|    ) -> Result<Value, Error> {
+926|        let name = ok!(state.current_block.ok_or_else(|| {
+927|            Error::new(ErrorKind::InvalidOperation, "cannot super outside of block")
+928|        }));
+929|
+930|        let block_stack = state.blocks.get_mut(name).unwrap();
+931|        if !block_stack.push() {
+932|            return Err(Error::new(
+933|                ErrorKind::InvalidOperation,
+934|                "no parent block exists",
+935|            ));
+936|        }
+937|
+938|        if capture {
+939|            out.begin_capture(CaptureMode::Capture);
+940|        }
+941|
+942|        let old_instructions = mem::replace(&mut state.instructions, block_stack.instructions());
+943|        ok!(state.ctx.push_frame(Frame::default()));
+944|        let rv = self.eval_state(state, out);
+945|        state.ctx.pop_frame();
+946|        state.instructions = old_instructions;
+947|        state.blocks.get_mut(name).unwrap().pop();
+948|
+949|        ok!(rv.map_err(|err| {
+950|            Error::new(ErrorKind::EvalBlock, "error in super block").with_source(err)
+951|        }));
+952|        if capture {
+953|            Ok(out.end_capture(state.auto_escape.get()))
+954|        } else {
+955|            Ok(Value::UNDEFINED)
+956|        }
+957|    }
+958|
+959|    #[cfg(feature = "multi_template")]
+960|    fn load_blocks(
+961|        &self,
+962|        name: Value,
+963|        state: &mut State<'_, 'env>,
+964|    ) -> Result<&'env Instructions<'env>, Error> {
+965|        let Some(name) = name.as_str() else {
+966|            return Err(Error::new(
+967|                ErrorKind::InvalidOperation,
+968|                "template name was not a string",
+969|            ));
+970|        };
+971|        if state.loaded_templates.contains(&name) {
+972|            return Err(Error::new(
+973|                ErrorKind::InvalidOperation,
+974|                format!("cycle in template inheritance. {name:?} was referenced more than once"),
+975|            ));
+976|        }
+977|        let tmpl = ok!(state.get_template(name));
+978|        let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+979|        state.loaded_templates.insert(new_instructions.name());
+980|        for (name, instr) in new_blocks.iter() {
+981|            state
+982|                .blocks
+983|                .entry(name)
+984|                .or_default()
+985|                .append_instructions(instr);
+986|        }
+987|        Ok(new_instructions)
+988|    }
+989|
+990|    #[cfg(feature = "multi_template")]
+991|    pub(crate) fn call_block(
+992|        &self,
+993|        name: &str,
+994|        state: &mut State<'_, 'env>,
+995|        out: &mut Output,
+996|    ) -> Result<Option<Value>, Error> {
+997|        if let Some((name, block_stack)) = state.blocks.get_key_value(name) {
+998|            if block_stack.len() == 1 && block_stack.instructions().is_required_block() {
+999|                return Err(Error::new(
+1000|                    ErrorKind::InvalidOperation,
+1001|                    format!("Required block '{name}' not found"),
+1002|                ));
+1003|            }
+1004|            let old_block = state.current_block.replace(name);
+1005|            let old_instructions =
+1006|                mem::replace(&mut state.instructions, block_stack.instructions());
+1007|            state.ctx.push_frame(Frame::default())?;
+1008|            let rv = self.eval_state(state, out);
+1009|            state.ctx.pop_frame();
+1010|            state.instructions = old_instructions;
+1011|            state.current_block = old_block;
+1012|            rv
+1013|        } else {
+1014|            Err(Error::new(
+1015|                ErrorKind::UnknownBlock,
+1016|                format!("block '{name}' not found"),
+1017|            ))
+1018|        }
+1019|    }
+1020|
+1021|    fn derive_auto_escape(
+1022|        &self,
+1023|        value: Value,
+1024|        initial_auto_escape: AutoEscape,
+1025|    ) -> Result<AutoEscape, Error> {
+1026|        match (value.as_str(), value == Value::from(true)) {
+1027|            (Some("html"), _) => Ok(AutoEscape::Html),
+1028|            #[cfg(feature = "json")]
+1029|            (Some("json"), _) => Ok(AutoEscape::Json),
+1030|            (Some("none"), _) | (None, false) => Ok(AutoEscape::None),
+1031|            (None, true) => Ok(if matches!(initial_auto_escape, AutoEscape::None) {
+1032|                AutoEscape::Html
+1033|            } else {
+1034|                initial_auto_escape
+1035|            }),
+1036|            _ => Err(Error::new(
+1037|                ErrorKind::InvalidOperation,
+1038|                "invalid value to autoescape tag",
+1039|            )),
+1040|        }
+1041|    }
+1042|
+1043|    fn push_loop(
+1044|        &self,
+1045|        state: &mut State<'_, 'env>,
+1046|        iterable: Value,
+1047|        flags: u8,
+1048|        pc: u32,
+1049|        current_recursion_jump: Option<(u32, bool)>,
+(more lines below)

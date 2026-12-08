@@ -1,0 +1,178 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(757 line(s) above)
+758|                Instruction::ApplyFilter(name, arg_count, local_id) => {
+759|                    let normalized_name = normalize_filter_test_name(name);
+760|                    let filter =
+761|                        ctx_ok!(get_or_lookup_local(&mut loaded_filters, *local_id, || {
+762|                            state.env().get_filter(normalized_name.as_ref())
+763|                        })
+764|                        .ok_or_else(|| {
+765|                            Error::new(
+766|                                ErrorKind::UnknownFilter,
+767|                                format!("filter {} is unknown", normalized_name.as_ref()),
+768|                            )
+769|                        }));
+770|                    let args = stack.get_call_args(*arg_count);
+771|                    let arg_count = args.len();
+772|                    a = ctx_ok!(filter.call(state, args));
+773|                    stack.drop_top(arg_count);
+774|                    stack.push(a);
+775|                }
+776|                Instruction::PerformTest(name, arg_count, local_id) => {
+777|                    let normalized_name = normalize_filter_test_name(name);
+778|                    let test = ctx_ok!(get_or_lookup_local(&mut loaded_tests, *local_id, || {
+779|                        state.env().get_test(normalized_name.as_ref())
+780|                    })
+781|                    .ok_or_else(|| {
+782|                        Error::new(
+783|                            ErrorKind::UnknownTest,
+784|                            format!("test {} is unknown", normalized_name.as_ref()),
+785|                        )
+786|                    }));
+787|                    let args = stack.get_call_args(*arg_count);
+788|                    let arg_count = args.len();
+789|                    a = ctx_ok!(test.call(state, args));
+790|                    stack.drop_top(arg_count);
+791|                    stack.push(Value::from(a.is_true()));
+792|                }
+793|                Instruction::CallFunction(name, arg_count) => {
+794|                    let args = stack.get_call_args(*arg_count);
+795|                    // super is a special function reserved for super-ing into blocks.
+796|                    let rv = if *name == "super" {
+797|                        if !args.is_empty() {
+798|                            bail!(Error::new(
+799|                                ErrorKind::InvalidOperation,
+800|                                "super() takes no arguments",
+801|                            ));
+802|                        }
+803|                        ctx_ok!(self.perform_super(state, out, true))
+804|                    } else if let Some(func) = state.lookup(name) {
+805|                        // calling loops is a special operation that starts the recursion process.
+806|                        // this bypasses the actual `call` implementation which would just fail
+807|                        // with an error.
+808|                        if let Some(loop_object) = func.downcast_object_ref::<Loop>() {
+809|                            if args.len() != 1 {
+810|                                bail!(Error::new(
+811|                                    ErrorKind::InvalidOperation,
+812|                                    "loop() takes one argument"
+813|                                ));
+814|                            }
+815|                            recurse_loop!(true, loop_object);
+816|                        } else {
+817|                            ctx_ok!(func.call(state, args))
+818|                        }
+819|                    } else {
+820|                        bail!(Error::new(
+821|                            ErrorKind::UnknownFunction,
+822|                            format!("{name} is unknown"),
+823|                        ));
+824|                    };
+825|                    let arg_count = args.len();
+826|                    stack.drop_top(arg_count);
+827|                    stack.push(rv);
+828|                }
+829|                Instruction::CallMethod(name, arg_count) => {
+830|                    let args = stack.get_call_args(*arg_count);
+831|                    let arg_count = args.len();
+832|                    a = ctx_ok!(args[0].call_method(state, name, &args[1..]));
+833|                    stack.drop_top(arg_count);
+834|                    stack.push(a);
+835|                }
+836|                Instruction::CallObject(arg_count) => {
+837|                    let args = stack.get_call_args(*arg_count);
+838|                    let arg_count = args.len();
+839|                    a = ctx_ok!(args[0].call(state, &args[1..]));
+840|                    stack.drop_top(arg_count);
+841|                    stack.push(a);
+842|                }
+843|                Instruction::DupTop => {
+844|                    stack.push(stack.peek().clone());
+845|                }
+846|                Instruction::DiscardTop => {
+847|                    stack.pop();
+848|                }
+849|                Instruction::FastSuper => {
+850|                    ctx_ok!(self.perform_super(state, out, false));
+851|                }
+852|                Instruction::FastRecurse => match state.ctx.current_loop() {
+853|                    Some(l) => recurse_loop!(false, &l.object),
+854|                    None => bail!(Error::new(ErrorKind::UnknownFunction, "loop is unknown")),
+855|                },
+856|                // Explanation on the behavior of `LoadBlocks` and rendering of
+857|                // inherited templates:
+858|                //
+859|                // MiniJinja inherits the behavior from Jinja2 where extending
+860|                // loads the blocks (`LoadBlocks`) and the rest of the template
+861|                // keeps executing but with output disabled, only at the end the
+862|                // parent template is then invoked.  This has the effect that
+863|                // you can still set variables or declare macros and that they
+864|                // become visible in the blocks.
+865|                //
+866|                // This behavior has a few downsides.  First of all what happens
+867|                // in the parent template overrides what happens in the child.
+868|                // For instance if you declare a macro named `foo` after `{%
+869|                // extends %}` and then a variable with that named is also set
+870|                // in the parent template, then you won't be able to call that
+871|                // macro in the body.
+872|                //
+873|                // The reason for this is that blocks unlike macros do not have
+874|                // closures in Jinja2/MiniJinja.
+875|                //
+876|                // However for the common case this is convenient because it
+877|                // lets you put some imports there and for as long as you do not
+878|                // create name clashes this works fine.
+879|                #[cfg(feature = "multi_template")]
+880|                Instruction::LoadBlocks => {
+881|                    a = stack.pop();
+882|                    if parent_instructions.is_some() {
+883|                        bail!(Error::new(
+884|                            ErrorKind::InvalidOperation,
+885|                            "tried to extend a second time in a template"
+886|                        ));
+887|                    }
+888|                    parent_instructions = Some(ctx_ok!(self.load_blocks(a, state)));
+889|                    out.begin_capture(CaptureMode::Discard);
+890|                }
+891|                #[cfg(feature = "multi_template")]
+892|                Instruction::Include(ignore_missing) => {
+893|                    a = stack.pop();
+894|                    ctx_ok!(self.perform_include(a, state, out, *ignore_missing));
+895|                }
+896|                #[cfg(feature = "multi_template")]
+897|                Instruction::ExportLocals => {
+898|                    let captured = stack.pop();
+899|                    let locals = state.ctx.current_locals_mut();
+900|                    let mut values = value_map_with_capacity(locals.len());
+901|                    for (key, value) in locals.iter() {
+902|                        values.insert(Value::from(*key), value.clone());
+903|                    }
+904|                    stack.push(Value::from_object(crate::vm::module_object::Module::new(
+905|                        values, captured,
+906|                    )));
+907|                }
+908|                #[cfg(feature = "multi_template")]
+909|                Instruction::CallBlock(name) => {
+910|                    if parent_instructions.is_none() && !out.is_discarding() {
+911|                        ctx_ok!(self.call_block(name, state, out));
+912|                    }
+913|                }
+914|                #[cfg(feature = "macros")]
+915|                Instruction::BuildMacro(name, offset, flags) => {
+916|                    self.build_macro(&mut stack, state, *offset, name, *flags);
+917|                }
+918|                #[cfg(feature = "macros")]
+919|                Instruction::Return => break,
+920|                #[cfg(feature = "macros")]
+921|                Instruction::Enclose(name) => {
+922|                    // the first time we enclose a value, we need to create a closure
+923|                    // and store it on the context, and add it to the closure tracker
+924|                    // for cycle breaking.
+925|                    if state.ctx.closure().is_none() {
+926|                        let closure = Arc::new(Closure::default());
+927|                        state.closure_tracker.track_closure(closure.clone());
+928|                        state.ctx.reset_closure(Some(closure));
+929|                    }
+930|                    state.ctx.enclose(name);
+931|                }
+932|                #[cfg(feature = "macros")]
+(more lines below)

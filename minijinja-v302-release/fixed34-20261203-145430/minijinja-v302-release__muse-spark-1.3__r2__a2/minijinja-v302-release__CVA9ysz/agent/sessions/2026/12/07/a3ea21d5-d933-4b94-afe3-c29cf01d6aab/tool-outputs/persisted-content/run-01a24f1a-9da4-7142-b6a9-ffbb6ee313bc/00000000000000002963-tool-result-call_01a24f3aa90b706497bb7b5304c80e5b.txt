@@ -1,0 +1,180 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+1|use std::borrow::Cow;
+2|use std::collections::BTreeMap;
+3|use std::mem;
+4|
+5|#[cfg(feature = "macros")]
+6|use std::sync::Arc;
+7|
+8|use crate::compiler::instructions::{
+9|    CompareOp, Instruction, Instructions, LOOP_FLAG_RECURSIVE, LOOP_FLAG_WITH_LOOP_VAR, MAX_LOCALS,
+10|};
+11|use crate::environment::Environment;
+12|use crate::error::{Error, ErrorKind};
+13|use crate::output::{CaptureMode, Output};
+14|use crate::utils::{untrusted_size_hint, write_escaped, AutoEscape, UndefinedBehavior};
+15|use crate::value::namespace_object::Namespace;
+16|use crate::value::{
+17|    ops, value_map_with_capacity, Kwargs, ObjectRepr, UndefinedType, Value, ValueMap, ValueRepr,
+18|};
+19|use crate::vm::context::{Frame, Stack};
+20|use crate::vm::loop_object::{Loop, LoopState};
+21|use crate::vm::state::BlockStack;
+22|
+23|#[cfg(feature = "macros")]
+24|use crate::vm::closure_object::Closure;
+25|
+26|pub(crate) use crate::vm::context::Context;
+27|pub use crate::vm::state::State;
+28|
+29|#[cfg(feature = "macros")]
+30|mod closure_object;
+31|mod context;
+32|#[cfg(feature = "fuel")]
+33|mod fuel;
+34|mod loop_object;
+35|#[cfg(feature = "macros")]
+36|mod macro_object;
+37|#[cfg(feature = "multi_template")]
+38|mod module_object;
+39|mod state;
+40|
+41|// the cost of a single include against the stack limit.
+42|#[cfg(feature = "multi_template")]
+43|const INCLUDE_RECURSION_COST: usize = 10;
+44|
+45|// the cost of a single macro call against the stack limit.
+46|#[cfg(feature = "macros")]
+47|const MACRO_RECURSION_COST: usize = 4;
+48|
+49|/// Helps to evaluate something.
+50|#[cfg_attr(feature = "internal_debug", derive(Debug))]
+51|pub struct Vm<'env> {
+52|    env: &'env Environment<'env>,
+53|}
+54|
+55|pub(crate) fn prepare_blocks<'env, 'template>(
+56|    blocks: &'template BTreeMap<&'env str, Instructions<'env>>,
+57|) -> BTreeMap<&'env str, BlockStack<'template, 'env>> {
+58|    blocks
+59|        .iter()
+60|        .map(|(name, instr)| (*name, BlockStack::new(instr)))
+61|        .collect()
+62|}
+63|
+64|fn get_or_lookup_local<'a, F>(vec: &mut [Option<&'a Value>], idx: u8, f: F) -> Option<&'a Value>
+65|where
+66|    F: FnOnce() -> Option<&'a Value>,
+67|{
+68|    if idx == !0 {
+69|        f()
+70|    } else if let Some(Some(rv)) = vec.get(idx as usize) {
+71|        Some(*rv)
+72|    } else {
+73|        let val = some!(f());
+74|        vec[idx as usize] = Some(val);
+75|        Some(val)
+76|    }
+77|}
+78|
+79|fn normalize_filter_test_name(name: &str) -> Cow<'_, str> {
+80|    if name.as_bytes().iter().any(|b| b.is_ascii_whitespace()) {
+81|        let mut normalized = String::with_capacity(name.len());
+82|        normalized.extend(name.chars().filter(|c| !c.is_ascii_whitespace()));
+83|        Cow::Owned(normalized)
+84|    } else {
+85|        Cow::Borrowed(name)
+86|    }
+87|}
+88|
+89|impl<'env> Vm<'env> {
+90|    /// Creates a new VM.
+91|    pub fn new(env: &'env Environment<'env>) -> Vm<'env> {
+92|        Vm { env }
+93|    }
+94|
+95|    /// Evaluates the given inputs.
+96|    ///
+97|    /// It returns both the last value left on the stack as well as the state
+98|    /// at the end of the evaluation.
+99|    pub fn eval<'template>(
+100|        &self,
+101|        instructions: &'template Instructions<'env>,
+102|        root: Value,
+103|        blocks: &'template BTreeMap<&'env str, Instructions<'env>>,
+104|        out: &mut Output,
+105|        auto_escape: AutoEscape,
+106|    ) -> Result<(Option<Value>, State<'template, 'env>), Error> {
+107|        let mut state = State::new(
+108|            Context::new_with_frame(self.env, ok!(Frame::new_checked(root))),
+109|            auto_escape,
+110|            instructions,
+111|            prepare_blocks(blocks),
+112|        );
+113|        self.eval_state(&mut state, out).map(|x| (x, state))
+114|    }
+115|
+116|    /// Evaluate a macro in a state.
+117|    #[cfg(feature = "macros")]
+118|    pub fn eval_macro(
+119|        &self,
+120|        state: &State,
+121|        macro_id: usize,
+122|        out: &mut Output,
+123|        closure: Value,
+124|        caller: Option<Value>,
+125|        args: Vec<Value>,
+126|    ) -> Result<Option<Value>, Error> {
+127|        let (instructions, pc) = &state.macros[macro_id];
+128|        let context_base = state.ctx.clone_base();
+129|        let mut ctx = Context::new_with_frame(self.env, Frame::new(context_base));
+130|        ok!(ctx.push_frame(Frame::new(closure)));
+131|        if let Some(caller) = caller {
+132|            ctx.store("caller", caller);
+133|        }
+134|        ok!(ctx.incr_depth(state.ctx.depth() + MACRO_RECURSION_COST));
+135|        self.do_eval(
+136|            &mut State {
+137|                ctx,
+138|                current_block: None,
+139|                auto_escape: std::cell::Cell::new(state.auto_escape()),
+140|                instructions,
+141|                blocks: BTreeMap::default(),
+142|                temps: state.temps.clone(),
+143|                loaded_templates: Default::default(),
+144|                #[cfg(feature = "macros")]
+145|                id: state.id,
+146|                #[cfg(feature = "macros")]
+147|                macros: state.macros.clone(),
+148|                #[cfg(feature = "macros")]
+149|                closure_tracker: state.closure_tracker.clone(),
+150|                #[cfg(feature = "fuel")]
+151|                fuel_tracker: state.fuel_tracker.clone(),
+152|            },
+153|            out,
+154|            Stack::from(args),
+155|            *pc,
+156|        )
+157|    }
+158|
+159|    /// This is the actual evaluation loop that works with a specific context.
+160|    #[inline(always)]
+161|    fn eval_state(
+162|        &self,
+163|        state: &mut State<'_, 'env>,
+164|        out: &mut Output,
+165|    ) -> Result<Option<Value>, Error> {
+166|        self.do_eval(state, out, Stack::default(), 0)
+167|    }
+168|
+169|    /// Performs the actual evaluation, optionally with stack growth functionality.
+170|    fn do_eval(
+171|        &self,
+172|        state: &mut State<'_, 'env>,
+173|        out: &mut Output,
+174|        stack: Stack,
+175|        pc: u32,
+176|    ) -> Result<Option<Value>, Error> {
+177|        #[cfg(feature = "stacker")]
+178|        {
+(more lines below)

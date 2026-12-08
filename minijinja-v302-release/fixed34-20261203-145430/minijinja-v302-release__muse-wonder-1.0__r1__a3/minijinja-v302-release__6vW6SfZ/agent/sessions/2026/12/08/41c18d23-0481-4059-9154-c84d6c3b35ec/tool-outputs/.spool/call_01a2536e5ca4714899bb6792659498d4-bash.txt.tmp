@@ -1,0 +1,172 @@
+        &self,
+        state: &mut State<'_, 'env>,
+        out: &mut Output,
+        mut stack: Stack,
+        mut pc: u32,
+    ) -> Result<Option<Value>, Error> {
+        let initial_auto_escape = state.auto_escape().clone();
+        let undefined_behavior = state.undefined_behavior();
+        let strict_undefined = matches!(
+            undefined_behavior,
+            UndefinedBehavior::Strict | UndefinedBehavior::SemiStrict
+        );
+        let mut auto_escape_stack = vec![];
+        let mut next_loop_recursion_jump = None;
+        let mut loaded_filters = [None; MAX_LOCALS];
+        let mut loaded_tests = [None; MAX_LOCALS];
+
+        // If we are extending we are holding the instructions of the target parent
+        // template here.  This is used to detect multiple extends and the evaluation
+        // uses these instructions when it makes it to the end of the instructions.
+        #[cfg(feature = "multi_template")]
+        let mut parent_instructions = None;
+
+        macro_rules! recurse_loop {
+            ($capture:expr, $loop_object:expr) => {{
+                let Some(jump_target) = $loop_object.recurse_jump_target else {
+                    bail!(Error::new(
+                        ErrorKind::InvalidOperation,
+                        "cannot recurse outside of recursive loop",
+                    ))
+                };
+                // the way this works is that we remember the next instruction
+                // as loop exit jump target.  Whenever a loop is pushed, it
+                // memorizes the value in `next_loop_iteration_jump` to jump
+                // to.
+                next_loop_recursion_jump = Some((pc + 1, $capture));
+                if $capture {
+                    out.begin_capture(CaptureMode::Capture);
+                }
+                pc = jump_target;
+                continue;
+            }};
+        }
+
+        // looks nicer this way
+        #[allow(clippy::while_let_loop)]
+        loop {
+            let instr = match state.instructions.get(pc) {
+                Some(instr) => instr,
+                #[cfg(not(feature = "multi_template"))]
+                None => break,
+                #[cfg(feature = "multi_template")]
+                None => {
+                    // when an extends statement appears in a template, when we hit the
+                    // last instruction we need to check if parent instructions were
+                    // stashed away (which means we found an extends tag which invoked
+                    // `LoadBlocks`).  If we do find instructions, we reset back to 0
+                    // from the new instructions.
+                    state.instructions = match parent_instructions.take() {
+                        Some(instr) => instr,
+                        None => break,
+                    };
+                    out.end_capture(AutoEscape::None);
+                    pc = 0;
+                    // because we swap out the instructions we also need to unload all
+                    // the filters and tests to ensure that we are not accidentally
+                    // reusing the local_ids for completely different filters.
+                    loaded_filters = [None; MAX_LOCALS];
+                    loaded_tests = [None; MAX_LOCALS];
+                    continue;
+                }
+            };
+
+            // if we only have two arguments that we pull from the stack, we
+            // can assign them to a and b.  This slightly reduces the amount of
+            // code bloat generated here.  Same with the error.
+            let a;
+            let b;
+            let mut err;
+
+            macro_rules! func_binop {
+                ($method:ident) => {{
+                    b = stack.pop();
+                    a = stack.pop();
+                    stack.push(ctx_ok!(ops::$method(&a, &b)));
+                }};
+            }
+
+            macro_rules! op_binop {
+                ($op:tt) => {{
+                    b = stack.pop();
+                    a = stack.pop();
+                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&a));
+                    ctx_ok!(undefined_behavior.assert_value_not_undefined(&b));
+                    stack.push(Value::from(a $op b));
+                }};
+            }
+
+            macro_rules! bail {
+                ($err:expr) => {{
+                    err = $err;
+                .binary_search_by_key(&idx, |x| x.first_instruction)
+            {
+                Ok(idx) => &self.span_infos[idx],
+                Err(0) => return None,
+                Err(idx) => &self.span_infos[idx - 1],
+            };
+            (loc.span != Span::default()).then_some(loc.span)
+        }
+        #[cfg(not(feature = "debug"))]
+        {
+            let _ = idx;
+            None
+        }
+    }
+
+    /// Returns a list of all names referenced in the current block backwards
+    /// from the given pc.
+    #[cfg(feature = "debug")]
+    pub fn get_referenced_names(&self, idx: u32) -> Vec<&'source str> {
+        let mut rv = Vec::new();
+        // make sure we don't crash on empty instructions
+        if self.instructions.is_empty() {
+            return rv;
+        }
+        let idx = (idx as usize).min(self.instructions.len() - 1);
+        for instr in self.instructions[..=idx].iter().rev() {
+            let name = match instr {
+                Instruction::Lookup(name)
+                | Instruction::StoreLocal(name)
+                | Instruction::CallFunction(name, _) => *name,
+                Instruction::PushLoop(flags) if flags & LOOP_FLAG_WITH_LOOP_VAR != 0 => "loop",
+                Instruction::PushLoop(_) | Instruction::PushWith => break,
+                _ => continue,
+            };
+            if !rv.contains(&name) {
+                rv.push(name);
+            }
+        }
+        rv
+    }
+
+    /// Returns the number of instructions
+    pub fn len(&self) -> usize {
+        self.instructions.len()
+    }
+
+    /// Do we have any instructions?
+    #[allow(unused)]
+    pub fn is_empty(&self) -> bool {
+        self.instructions.is_empty()
+    }
+}
+
+#[cfg(feature = "internal_debug")]
+impl fmt::Debug for Instructions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct InstructionWrapper<'a>(usize, &'a Instruction<'a>, Option<usize>);
+
+        impl fmt::Debug for InstructionWrapper<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                ok!(write!(f, "{:>05} | {:?}", self.0, self.1,));
+                if let Some(line) = self.2 {
+                    ok!(write!(f, "  [line {line}]"));
+                }
+                Ok(())
+            }
+        }
+
+        let mut list = f.debug_list();
+        let mut last_line = None;
+        for (idx, instr) in self.instructions.iter().enumerate() {

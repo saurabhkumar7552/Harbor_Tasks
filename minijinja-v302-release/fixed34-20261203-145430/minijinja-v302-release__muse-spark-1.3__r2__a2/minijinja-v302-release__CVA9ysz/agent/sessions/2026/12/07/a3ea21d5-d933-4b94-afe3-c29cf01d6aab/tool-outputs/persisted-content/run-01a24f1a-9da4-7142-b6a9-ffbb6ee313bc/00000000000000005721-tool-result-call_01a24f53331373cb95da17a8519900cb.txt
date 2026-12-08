@@ -1,0 +1,87 @@
+edited
+changed lines: lines 398-421
+--- original
++++ updated
+@@
+-pub fn div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
+-    fn do_it(lhs: &Value, rhs: &Value) -> Option<Value> {
+-        let a = some!(as_f64(lhs, true));
+-        let b = some!(as_f64(rhs, true));
+-        Some((a / b).into())
+-    }
+-    do_it(lhs, rhs).ok_or_else(|| impossible_op("/", lhs, rhs))
+-}
+-
+-pub fn int_div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
+-    match coerce(lhs, rhs, true) {
+-        Some(CoerceResult::I128(a, b)) => {
+-            if b != 0 {
+-                a.checked_div_euclid(b)
+-                    .ok_or_else(|| failed_op("//", lhs, rhs))
+-                    .map(int_as_value)
+-            } else {
+-                Err(failed_op("//", lhs, rhs))
+-            }
+-        }
+-        Some(CoerceResult::F64(a, b)) => Ok(a.div_euclid(b).into()),
+-        _ => Err(impossible_op("//", lhs, rhs)),
+-    }
+-}
++pub fn div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
++    fn do_it(lhs: &Value, rhs: &Value) -> Option<Value> {
++        let a = some!(as_f64(lhs, true));
++        let b = some!(as_f64(rhs, true));
++        if b == 0.0 {
++            return None;
++        }
++        Some((a / b).into())
++    }
++    do_it(lhs, rhs).ok_or_else(|| failed_op("/", lhs, rhs))
++}
++
++/// Python-style flooring division for integers.
++///
++/// This follows Python's `//` semantics rather than Euclidean division: the
++/// result is rounded towards negative infinity.  Returns `None` on division
++/// by zero or overflow.
++fn floordiv_i128(a: i128, b: i128) -> Option<i128> {
++    if b == 0 {
++        return None;
++    }
++    let mut q = a.checked_div_euclid(b)?;
++    if a.checked_rem_euclid(b)? != 0 && b < 0 {
++        q = q.checked_sub(1)?;
++    }
++    Some(q)
++}
++
++/// Python-style modulo for integers.
++///
++/// This follows Python's `%` semantics: the result has the sign of the
++/// divisor.  Returns `None` on division by zero or overflow.
++fn floormod_i128(a: i128, b: i128) -> Option<i128> {
++    if b == 0 {
++        return None;
++    }
++    if a.checked_rem_euclid(b)? == 0 {
++        return Some(0);
++    }
++    let q = floordiv_i128(a, b)?;
++    a.checked_sub(q.checked_mul(b)?)
++}
++
++pub fn int_div(lhs: &Value, rhs: &Value) -> Result<Value, Error> {
++    match coerce(lhs, rhs, true) {
++        Some(CoerceResult::I128(a, b)) => floordiv_i128(a, b)
++            .ok_or_else(|| failed_op("//", lhs, rhs))
++            .map(int_as_value),
++        Some(CoerceResult::F64(a, b)) => {
++            if b == 0.0 {
++                Err(failed_op("//", lhs, rhs))
++            } else {
++                Ok(((a / b).floor()).into())
++            }
++        }
++        _ => Err(impossible_op("//", lhs, rhs)),
++    }
++}

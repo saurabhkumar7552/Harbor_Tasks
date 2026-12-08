@@ -1,0 +1,103 @@
+Read text file `/workspace/repo/minijinja/src/value/mod.rs`.
+(261 line(s) above)
+262|mod serde_impl;
+263|#[cfg(feature = "serde")]
+264|mod serialize;
+265|mod tuple;
+266|
+267|// We use in-band signalling to roundtrip some internal values.  This is
+268|// not ideal but unfortunately there is no better system in serde today.
+269|const VALUE_HANDLE_MARKER: &str = "\x01__minijinja_ValueHandle";
+270|
+271|#[cfg(feature = "preserve_order")]
+272|pub(crate) type ValueMap = indexmap::IndexMap<Value, Value>;
+273|
+274|#[cfg(not(feature = "preserve_order"))]
+275|pub(crate) type ValueMap = std::collections::BTreeMap<Value, Value>;
+276|
+277|#[inline(always)]
+278|pub(crate) fn value_map_with_capacity(capacity: usize) -> ValueMap {
+279|    #[cfg(not(feature = "preserve_order"))]
+280|    {
+281|        let _ = capacity;
+282|        ValueMap::new()
+283|    }
+284|    #[cfg(feature = "preserve_order")]
+285|    {
+286|        ValueMap::with_capacity(crate::utils::untrusted_size_hint(capacity))
+287|    }
+288|}
+289|
+290|pub(crate) struct ValueHandleRegistry {
+291|    single: Option<(u32, Value)>,
+292|    overflow: BTreeMap<u32, Value>,
+293|}
+294|
+295|impl ValueHandleRegistry {
+296|    const fn new() -> Self {
+297|        Self {
+298|            single: None,
+299|            overflow: BTreeMap::new(),
+300|        }
+301|    }
+302|
+303|    #[inline(always)]
+304|    pub(crate) fn insert(&mut self, handle: u32, value: Value) {
+305|        if self.single.is_none() && self.overflow.is_empty() {
+306|            self.single = Some((handle, value));
+307|            return;
+308|        }
+309|
+310|        if let Some((other_handle, other_value)) = self.single.take() {
+311|            self.overflow.insert(other_handle, other_value);
+312|        }
+313|        self.overflow.insert(handle, value);
+314|    }
+315|
+316|    #[inline(always)]
+317|    pub(crate) fn remove(&mut self, handle: u32) -> Option<Value> {
+318|        if let Some((single_handle, _)) = self.single {
+319|            if single_handle == handle {
+320|                return self.single.take().map(|(_, value)| value);
+321|            }
+322|        }
+323|        self.overflow.remove(&handle)
+324|    }
+325|}
+326|
+327|thread_local! {
+328|    static INTERNAL_SERIALIZATION: Cell<bool> = const { Cell::new(false) };
+329|
+330|    // This should be an AtomicU64 but sadly 32bit targets do not necessarily have
+331|    // AtomicU64 available.
+332|    static LAST_VALUE_HANDLE: Cell<u32> = const { Cell::new(0) };
+333|    static VALUE_HANDLES: RefCell<ValueHandleRegistry> = const { RefCell::new(ValueHandleRegistry::new()) };
+334|}
+335|
+336|/// Function that returns true when serialization for [`Value`] is taking place.
+337|///
+338|/// MiniJinja internally creates [`Value`] objects from all values passed to the
+339|/// engine.  It does this by going through the regular serde serialization trait.
+340|/// In some cases users might want to customize the serialization specifically for
+341|/// MiniJinja because they want to tune the object for the template engine
+342|/// independently of what is normally serialized to disk.
+343|///
+344|/// This function returns `true` when MiniJinja is serializing to [`Value`] and
+345|/// `false` otherwise.  You can call this within your own [`Serialize`]
+346|/// implementation to change the output format.
+347|///
+348|/// This is particularly useful as serialization for MiniJinja does not need to
+349|/// support deserialization.  So it becomes possible to completely change what
+350|/// gets sent there, even at the cost of serializing something that cannot be
+351|/// deserialized.
+352|pub fn serializing_for_value() -> bool {
+353|    INTERNAL_SERIALIZATION.with(|flag| flag.get())
+354|}
+355|
+356|struct InternalSerializationGuard<'a> {
+357|    flag: &'a Cell<bool>,
+358|    reset_on_drop: bool,
+359|}
+360|
+361|impl Drop for InternalSerializationGuard<'_> {
+(more lines below)

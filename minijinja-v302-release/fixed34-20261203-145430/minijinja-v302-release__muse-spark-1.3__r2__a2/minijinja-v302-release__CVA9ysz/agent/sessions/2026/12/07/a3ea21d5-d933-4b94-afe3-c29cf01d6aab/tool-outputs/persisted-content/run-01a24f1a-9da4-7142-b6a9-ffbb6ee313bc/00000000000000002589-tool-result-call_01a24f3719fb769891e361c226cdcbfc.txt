@@ -1,0 +1,78 @@
+Read text file `/workspace/repo/minijinja/src/vm/mod.rs`.
+(958 line(s) above)
+959|    #[cfg(feature = "multi_template")]
+960|    fn load_blocks(
+961|        &self,
+962|        name: Value,
+963|        state: &mut State<'_, 'env>,
+964|    ) -> Result<&'env Instructions<'env>, Error> {
+965|        let Some(name) = name.as_str() else {
+966|            return Err(Error::new(
+967|                ErrorKind::InvalidOperation,
+968|                "template name was not a string",
+969|            ));
+970|        };
+971|        if state.loaded_templates.contains(&name) {
+972|            return Err(Error::new(
+973|                ErrorKind::InvalidOperation,
+974|                format!("cycle in template inheritance. {name:?} was referenced more than once"),
+975|            ));
+976|        }
+977|        let tmpl = ok!(state.get_template(name));
+978|        let (new_instructions, new_blocks) = ok!(tmpl.instructions_and_blocks());
+979|        state.loaded_templates.insert(new_instructions.name());
+980|        for (name, instr) in new_blocks.iter() {
+981|            state
+982|                .blocks
+983|                .entry(name)
+984|                .or_default()
+985|                .append_instructions(instr);
+986|        }
+987|        Ok(new_instructions)
+988|    }
+989|
+990|    #[cfg(feature = "multi_template")]
+991|    pub(crate) fn call_block(
+992|        &self,
+993|        name: &str,
+994|        state: &mut State<'_, 'env>,
+995|        out: &mut Output,
+996|    ) -> Result<Option<Value>, Error> {
+997|        if let Some((name, block_stack)) = state.blocks.get_key_value(name) {
+998|            if block_stack.len() == 1 && block_stack.instructions().is_required_block() {
+999|                return Err(Error::new(
+1000|                    ErrorKind::InvalidOperation,
+1001|                    format!("Required block '{name}' not found"),
+1002|                ));
+1003|            }
+1004|            let old_block = state.current_block.replace(name);
+1005|            let old_instructions =
+1006|                mem::replace(&mut state.instructions, block_stack.instructions());
+1007|            state.ctx.push_frame(Frame::default())?;
+1008|            let rv = self.eval_state(state, out);
+1009|            state.ctx.pop_frame();
+1010|            state.instructions = old_instructions;
+1011|            state.current_block = old_block;
+1012|            rv
+1013|        } else {
+1014|            Err(Error::new(
+1015|                ErrorKind::UnknownBlock,
+1016|                format!("block '{name}' not found"),
+1017|            ))
+1018|        }
+1019|    }
+1020|
+1021|    fn derive_auto_escape(
+1022|        &self,
+1023|        value: Value,
+1024|        initial_auto_escape: AutoEscape,
+1025|    ) -> Result<AutoEscape, Error> {
+1026|        match (value.as_str(), value == Value::from(true)) {
+1027|            (Some("html"), _) => Ok(AutoEscape::Html),
+1028|            #[cfg(feature = "json")]
+1029|            (Some("json"), _) => Ok(AutoEscape::Json),
+1030|            (Some("none"), _) | (None, false) => Ok(AutoEscape::None),
+1031|            (None, true) => Ok(if matches!(initial_auto_escape, AutoEscape::None) {
+1032|                AutoEscape::Html
+1033|            } else {
+(more lines below)
