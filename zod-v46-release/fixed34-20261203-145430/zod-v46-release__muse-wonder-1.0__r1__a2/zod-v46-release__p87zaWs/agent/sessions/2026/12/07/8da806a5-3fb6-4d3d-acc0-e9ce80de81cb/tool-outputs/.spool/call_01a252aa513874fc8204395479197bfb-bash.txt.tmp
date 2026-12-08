@@ -1,0 +1,207 @@
+641:export function pick(schema: schemas.$ZodObject, mask: Record<string, unknown>): any {
+642-  const currDef = schema._zod.def;
+643-
+644-  const checks = currDef.checks;
+645-  const hasChecks = checks && checks.length > 0;
+646-  if (hasChecks) {
+647-    throw new Error(".pick() cannot be used on object schemas containing refinements");
+648-  }
+649-
+650-  const def = mergeDefs(schema._zod.def, {
+651-    get shape() {
+652-      const newShape: Writeable<schemas.$ZodShape> = {};
+653-      // `for...in` skips symbols, so a symbol in the mask would select nothing
+654-      for (const key of Reflect.ownKeys(mask)) {
+655-        if (!Object.prototype.hasOwnProperty.call(currDef.shape, key)) {
+656-          throw new Error(`Unrecognized key: "${String(key)}"`);
+657-        }
+658-        if (!mask[key as string]) continue;
+659-        assignProp(newShape, key as string, (currDef.shape as any)[key]!);
+660-      }
+661-
+662-      assignProp(this, "shape", newShape); // self-caching
+663-      return newShape;
+664-    },
+665-    checks: [],
+666-  });
+667-
+668-  return clone(schema, def) as any;
+669-}
+670-
+671:export function omit(schema: schemas.$ZodObject, mask: object): any {
+672-  const currDef = schema._zod.def;
+673-
+674-  const checks = currDef.checks;
+675-  const hasChecks = checks && checks.length > 0;
+676-  if (hasChecks) {
+677-    throw new Error(".omit() cannot be used on object schemas containing refinements");
+678-  }
+679-
+680-  const def = mergeDefs(schema._zod.def, {
+681-    get shape() {
+682-      const newShape: Writeable<schemas.$ZodShape> = { ...schema._zod.def.shape };
+683-      for (const key of Reflect.ownKeys(mask)) {
+684-        if (!Object.prototype.hasOwnProperty.call(currDef.shape, key)) {
+685-          throw new Error(`Unrecognized key: "${String(key)}"`);
+686-        }
+687-        if (!(mask as any)[key]) continue;
+688-
+689-        delete newShape[key as string];
+690-      }
+691-      assignProp(this, "shape", newShape); // self-caching
+692-      return newShape;
+693-    },
+694-    checks: [],
+695-  });
+696-
+697-  return clone(schema, def);
+698-}
+699-
+700-export function extend(schema: schemas.$ZodObject, shape: schemas.$ZodShape): any {
+701-  if (!isPlainObject(shape)) {
+702-    throw new Error("Invalid input to extend: expected a plain object");
+703-  }
+704-
+705-  const checks = schema._zod.def.checks;
+706-  const hasChecks = checks && checks.length > 0;
+707-  if (hasChecks) {
+708-    // Only throw if new shape overlaps with existing shape. Use getOwnPropertyDescriptor to check key existence without accessing values
+709-    const existingShape = schema._zod.def.shape;
+710-    for (const key of Reflect.ownKeys(shape)) {
+711-      if (Object.getOwnPropertyDescriptor(existingShape, key) !== undefined) {
+712-        throw new Error("Cannot overwrite keys on object schemas containing refinements. Use `.safeExtend()` instead.");
+713-      }
+714-    }
+715-  }
+716-
+717-  const def = mergeDefs(schema._zod.def, {
+718-    get shape() {
+719-      const _shape = { ...schema._zod.def.shape, ...shape };
+720-      assignProp(this, "shape", _shape); // self-caching
+721-      return _shape;
+722-    },
+723-  });
+724-  return clone(schema, def) as any;
+725-}
+726-
+727-export function safeExtend(schema: schemas.$ZodObject, shape: schemas.$ZodShape): any {
+728-  if (!isPlainObject(shape)) {
+729-    throw new Error("Invalid input to safeExtend: expected a plain object");
+730-  }
+731-  const def = mergeDefs(schema._zod.def, {
+--
+763:export function partial(
+764-  Class: SchemaClass<schemas.$ZodOptional> | null,
+765-  schema: schemas.$ZodObject,
+766-  mask: object | undefined,
+767-  name = "partial"
+768-): any {
+769-  const currDef = schema._zod.def;
+770-  const checks = currDef.checks;
+771-  const hasChecks = checks && checks.length > 0;
+772-  if (hasChecks) {
+773-    throw new Error(`.${name}() cannot be used on object schemas containing refinements`);
+774-  }
+775-
+776-  const def = mergeDefs(schema._zod.def, {
+777-    get shape() {
+778-      const oldShape = schema._zod.def.shape;
+779-      const shape: Writeable<schemas.$ZodShape> = { ...oldShape };
+780-
+781-      if (mask) {
+782-        for (const key of Reflect.ownKeys(mask)) {
+783-          if (!Object.prototype.hasOwnProperty.call(oldShape, key)) {
+784-            throw new Error(`Unrecognized key: "${String(key)}"`);
+785-          }
+786-          if (!(mask as any)[key]) continue;
+787-          // if (oldShape[key]!._zod.optin === "optional") continue;
+788-          (shape as any)[key] = Class
+789-            ? new Class({
+790-                type: "optional",
+791-                innerType: (oldShape as any)[key]!,
+792-              })
+793-            : (oldShape as any)[key]!;
+794-        }
+795-      } else {
+796-        // the spread copies symbol keys; `for...in` would not reach them
+797-        for (const key of Reflect.ownKeys(oldShape)) {
+798-          // if (oldShape[key]!._zod.optin === "optional") continue;
+799-          (shape as any)[key] = Class
+800-            ? new Class({
+801-                type: "optional",
+802-                innerType: (oldShape as any)[key]!,
+803-              })
+804-            : (oldShape as any)[key]!;
+805-        }
+806-      }
+807-
+808-      assignProp(this, "shape", shape); // self-caching
+809-      return shape;
+810-    },
+811-    checks: [],
+812-  });
+813-
+814-  return clone(schema, def) as any;
+815-}
+816-
+817:export function required(
+818-  Class: SchemaClass<schemas.$ZodNonOptional>,
+819-  schema: schemas.$ZodObject,
+820-  mask: object | undefined
+821-): any {
+822-  const def = mergeDefs(schema._zod.def, {
+823-    get shape() {
+824-      const oldShape = schema._zod.def.shape;
+825-      const shape: Writeable<schemas.$ZodShape> = { ...oldShape };
+826-
+827-      if (mask) {
+828-        for (const key of Reflect.ownKeys(mask)) {
+829-          if (!Object.prototype.hasOwnProperty.call(shape, key)) {
+830-            throw new Error(`Unrecognized key: "${String(key)}"`);
+831-          }
+832-          if (!(mask as any)[key]) continue;
+833-          // overwrite with non-optional
+834-          (shape as any)[key] = new Class({
+835-            type: "nonoptional",
+836-            innerType: (oldShape as any)[key]!,
+837-          });
+838-        }
+839-      } else {
+840-        for (const key of Reflect.ownKeys(oldShape)) {
+841-          // overwrite with non-optional
+842-          (shape as any)[key] = new Class({
+843-            type: "nonoptional",
+844-            innerType: (oldShape as any)[key]!,
+845-          });
+846-        }
+847-      }
+848-
+849-      assignProp(this, "shape", shape); // self-caching
+850-      return shape;
+851-    },
+852-  });
+853-
+854-  return clone(schema, def) as any;
+855-}
+856-
+857-export type Constructor<T, Def extends any[] = any[]> = new (...args: Def) => T;
+858-
+859-// invalid_type | too_big | too_small | invalid_format | not_multiple_of | unrecognized_keys | invalid_union | invalid_key | invalid_element | invalid_value | custom
+860-export function aborted(x: schemas.ParsePayload, startIndex = 0): boolean {
+861-  if (x.aborted === true) return true;
+862-  for (let i = startIndex; i < x.issues.length; i++) {
+863-    if (x.issues[i]?.continue !== true) {
+864-      return true;
+865-    }
+866-  }
+867-  return false;
+868-}
+869-
+870-// Checks for explicit abort (continue === false), as opposed to implicit abort (continue === undefined). Used to respect `abort: true` in .refine() even for checks that have a `when` function.
+871-export function explicitlyAborted(x: schemas.ParsePayload, startIndex = 0): boolean {
+872-  if (x.aborted === true) return true;
+873-  for (let i = startIndex; i < x.issues.length; i++) {
+874-    if (x.issues[i]?.continue === false) {
+875-      return true;
+876-    }
+877-  }

@@ -1,0 +1,140 @@
+69:export const numberProcessor: Processor<schemas.$ZodNumber> = (schema, ctx, _json, params) => {
+70-  const json = _json as JSONSchema.NumberSchema | JSONSchema.IntegerSchema;
+71-  const { minimum, maximum, format, multipleOf, exclusiveMaximum, exclusiveMinimum } = schema._zod.bag;
+72-  if (typeof format === "string" && format.includes("int")) json.type = "integer";
+73-  else json.type = "number";
+74-
+75-  // when both minimum and exclusiveMinimum exist, pick the more restrictive one
+76-  const exMin = typeof exclusiveMinimum === "number" && exclusiveMinimum >= (minimum ?? Number.NEGATIVE_INFINITY);
+77-  const exMax = typeof exclusiveMaximum === "number" && exclusiveMaximum <= (maximum ?? Number.POSITIVE_INFINITY);
+78-  const legacy = ctx.target === "draft-04" || ctx.target === "openapi-3.0";
+79-
+80-  if (exMin) {
+81-    if (legacy) {
+82-      json.minimum = exclusiveMinimum;
+83-      json.exclusiveMinimum = true;
+84-    } else {
+85-      json.exclusiveMinimum = exclusiveMinimum;
+86-    }
+87-  } else if (typeof minimum === "number") {
+88-    json.minimum = minimum;
+89-  }
+90-
+91-  if (exMax) {
+92-    if (legacy) {
+93-      json.maximum = exclusiveMaximum;
+94-      json.exclusiveMaximum = true;
+95-    } else {
+96-      json.exclusiveMaximum = exclusiveMaximum;
+97-    }
+98-  } else if (typeof maximum === "number") {
+99-    json.maximum = maximum;
+100-  }
+101-
+102-  const multipleOfValues: unknown[] = Array.isArray((schema._zod.bag as any).multipleOfValues)
+103-    ? (schema._zod.bag as any).multipleOfValues
+104-    : typeof multipleOf === "number"
+105-      ? [multipleOf]
+106-      : [];
+107-  if (typeof multipleOf === "number") {
+108-    // JSON Schema requires a divisor strictly greater than zero, and a non-finite one does not survive JSON at all. A negative divisor accepts exactly what its absolute value accepts, so it still maps; zero, NaN and Infinity have no keyword form.
+109-    if (Number.isFinite(multipleOf) && multipleOf !== 0) {
+--
+174:export const enumProcessor: Processor<schemas.$ZodEnum> = (schema, _ctx, json, _params) => {
+175-  const def = schema._zod.def as schemas.$ZodEnumDef;
+176-  const values = getEnumValues(def.entries);
+177-
+178-  // an empty enum accepts nothing, same as z.never()
+179-  if (values.length === 0) {
+180-    json.not = {};
+181-    return;
+182-  }
+183-
+184-  // Number enums can have both string and number values
+185-  if (values.every((v) => typeof v === "number")) json.type = "number";
+186-  if (values.every((v) => typeof v === "string")) json.type = "string";
+187-  json.enum = values;
+188-};
+189-
+190:export const literalProcessor: Processor<schemas.$ZodLiteral> = (schema, ctx, json, params) => {
+191-  const def = schema._zod.def as schemas.$ZodLiteralDef<any>;
+192-
+193-  // a literal with no values accepts nothing, same as z.never()
+194-  if (def.values.length === 0) {
+195-    json.not = {};
+196-    return;
+197-  }
+198-
+199-  const vals: (string | number | boolean | null)[] = [];
+200-  for (const val of def.values) {
+201-    if (val === undefined) {
+202-      // a custom schema replaces the whole literal, so there is nothing left to accumulate
+203-      if (handleUnrepresentable(schema, ctx, json, params, "Literal `undefined` cannot be represented in JSON Schema"))
+204-        return;
+205-      // otherwise do not add to vals
+206-    } else if (typeof val === "bigint") {
+207-      if (handleUnrepresentable(schema, ctx, json, params, "BigInt literals cannot be represented in JSON Schema"))
+208-        return;
+209-      vals.push(Number(val));
+210-    } else {
+211-      vals.push(val);
+212-    }
+213-  }
+214-  if (vals.length === 0) {
+215-    // do nothing (an undefined literal was stripped)
+216-  } else if (vals.length === 1) {
+217-    const val = vals[0]!;
+218-    json.type = val === null ? ("null" as const) : (typeof val as any);
+219-    if (ctx.target === "draft-04" || ctx.target === "openapi-3.0") {
+220-      json.enum = [val];
+221-    } else {
+222-      json.const = val;
+223-    }
+224-  } else {
+225-    if (vals.every((v) => typeof v === "number")) json.type = "number";
+226-    if (vals.every((v) => typeof v === "string")) json.type = "string";
+227-    if (vals.every((v) => typeof v === "boolean")) json.type = "boolean";
+228-    if (vals.every((v) => v === null)) json.type = "null";
+229-    json.enum = vals;
+230-  }
+--
+386:export const unionProcessor: Processor<schemas.$ZodUnion> = (schema, ctx, json, params) => {
+387-  const def = schema._zod.def as schemas.$ZodUnionDef;
+388-  // Exclusive unions (inclusive === false) use oneOf (exactly one match) instead of anyOf (one or more matches). This includes both z.xor() and discriminated unions
+389-  const isExclusive = def.inclusive === false;
+390-  const options = def.options.map((x, i) =>
+391-    processSchema(x, ctx as any, {
+392-      ...params,
+393-      path: [...params.path, isExclusive ? "oneOf" : "anyOf", i],
+394-    })
+395-  );
+396-  if (isExclusive) {
+397-    json.oneOf = options;
+398-  } else {
+399-    json.anyOf = options;
+400-  }
+401-};
+402-
+403-export const intersectionProcessor: Processor<schemas.$ZodIntersection> = (schema, ctx, json, params) => {
+404-  const def = schema._zod.def as schemas.$ZodIntersectionDef;
+405-  const a = processSchema(def.left, ctx as any, {
+406-    ...params,
+407-    path: [...params.path, "allOf", 0],
+408-  });
+409-  const b = processSchema(def.right, ctx as any, {
+410-    ...params,
+411-    path: [...params.path, "allOf", 1],
+412-  });
+413-
+414-  const isSimpleIntersection = (val: any) => "allOf" in val && Object.keys(val).length === 1;
+415-  const allOf = [
+416-    ...(isSimpleIntersection(a) ? (a.allOf as any[]) : [a]),
+417-    ...(isSimpleIntersection(b) ? (b.allOf as any[]) : [b]),
+418-  ];
+419-  json.allOf = allOf;
+420-  // Recorded innermost first, so a nested intersection has already folded by the time this one is considered. The array is the handle rather than the schema, because a wrapper that inherits this schema shares the same array; `finalize` folds every object holding it. See `foldIntersection`.
+421-  ctx.intersections.push(allOf);
+422-};
+423-
+424-export const tupleProcessor: Processor<schemas.$ZodTuple> = (schema, ctx, _json, params) => {
+425-  const json = _json as JSONSchema.ArraySchema;
