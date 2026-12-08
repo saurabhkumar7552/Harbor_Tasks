@@ -1,0 +1,429 @@
++++
+title = "serializing values"
+type  = "docs"
+weight = 40
++++
+
+# Outputting TOML Files
+
+Using `toml::format`, you can convert a `toml::value` to a string.
+
+```cpp
+#include <toml.hpp>
+#include <cassert>
+
+int main()
+{
+    const toml::value v(toml::table{
+        {"a", 42},
+        {"b", "foo"},
+    });
+    const std::string s = toml::format(v);
+
+    const toml::value u = toml::parse_str(s);
+
+    assert(u.at("a").as_integer() == 42);
+    assert(u.at("b").as_string()  == "foo");
+
+    return 0;
+}
+```
+
+If the `toml::value` contains a `table_type`, it is interpreted as the root table of the file.
+
+If a `toml::value` containing anything other than `table_type` is passed, only that value is formatted.
+
+Certain format specifications may require a key to be provided for formatting. For example, `toml::array_format::array_of_tables` formats as `[[array.of.tables]]`, which requires key access.
+
+If a format specification that requires a key is provided without a key, a `toml::serialization_error` is thrown.
+
+Additionally, if there are values that contradict the format specification, a `toml::serialization_error` is thrown. For instance, specifying `integer_format::hex` for a negative integer, or `string_format::literal` for a string containing newlines, will cause an error.
+
+The method for specifying formats is explained later.
+
+## Outputting with Keys
+
+You can pass a key to `toml::format` as a `std::string`.
+
+In this case, the key is considered to be under the root table, and the passed value corresponds to that key.
+
+For nested keys, you can pass a `std::vector<std::string>`.
+
+```cpp
+#include <toml.hpp>
+#include <cassert>
+
+int main()
+{
+    const toml::value v(toml::table{
+        {"a", 42},
+        {"b", "foo"},
+    });
+    const std::string s = toml::format("bar", v);
+
+    const toml::value u = toml::parse_str(s);
+
+    assert(u.at("bar").at("a").as_integer() == 42);
+    assert(u.at("bar").at("b").as_string()  == "foo");
+
+    return 0;
+}
+```
+
+## Specifying Formats
+
+Each type in `toml::value` has a corresponding format information type.
+
+For `toml::value::integer_type`, there is `toml::integer_format_info`.
+For `toml::value::table_type`, there is `toml::table_format_info`.
+
+These format information types are set when parsing and are retained even if the value is changed, as long as the type remains the same.
+
+You can access and directly edit these formats using member functions like `as_integer_fmt()` or `as_table_fmt()`.
+
+Below are some examples explaining how to use these formats.
+
+For more details on how to access formats, refer to the [`toml::value` reference]({{< ref "/docs/reference/value" >}}). For a complete list and detailed information on format information classes, see the [format reference]({{< ref "/docs/reference/format" >}}).
+
+### Specifying Integer Formats
+
+For integers, you can specify the radix, width, and the position of `_`.
+
+When using `hex`, `oct`, or `bin`, values are padded with zeros until the specified width is reached. For `dec`, the width specification adds spaces, which are not parsed.
+
+For more details, see the [integer format reference]({{< ref "/docs/reference/format#integer_format" >}}).
+
+### Single-Line and Multi-Line Arrays
+
+For arrays, you can specify `toml::array_format::oneline` or `toml::array_format::multiline`.
+
+```toml
+# oneline
+a = [1, 2, 3, 4, 5]
+# multiline
+a = [
+  1,
+  2,
+  3,
+  4, 
+  5
+]
+```
+
+When using `multiline`, you can specify the indentation. Each element is indented by the amount specified in `body_indent`, and the closing bracket `]` is indented by the amount specified in `closing_indent`.
+
+The type of character used for indentation is specified by `indent_type`, and you can choose between `toml::indent_char::space` or `toml::indent_char::tab`.
+
+{{<hint warning>}}
+Ensure that the same type of character is used for indentation throughout the document.
+
+If different types of characters are specified for indentation within the same file, the result is undefined. Some form of indentation will be applied, but the type of character and the depth of the indentation may be inconsistent.
+{{</hint>}}
+
+If all elements of an `array` have `table_type`, you can specify `toml::array_format::array_of_tables`.
+
+If you do not specify `array_of_tables` and use `multiline`, the tables will be formatted as inline tables.
+
+```toml
+# multiline
+a = [
+  {foo = 42},
+  {bar = "hoge"},
+]
+
+# array_of_tables
+[[a]]
+foo = 42
+
+[[a]]
+bar = "hoge"
+```
+
+By default, `toml::array_format::default_format` is used. This automatically selects an appropriate format.
+
+For example, with `default_format`, if all elements are `table_type`, it will choose `array_of_tables`. Short arrays are formatted as `oneline`, while long or nested arrays, or those with complex elements, are formatted as `multiline`.
+
+For more details, see the [array format reference]({{< ref "/docs/reference/format#array_format" >}}).
+
+### Inline Tables
+
+To format a table as an inline table, specify `toml::table_format::oneline`.
+For standard tables, use `toml::table_format::multiline`.
+
+```toml
+oneline = {a = 42, b = "foo"}
+
+[multiline]
+a = 42
+b = "foo"
+```
+
+In TOML v1.1.0, line breaks within inline tables are allowed. In this case, use `toml::table_format::multiline_oneline`. This is only applied if the corresponding feature flag is set to `true` as per the TOML version specification described later.
+
+```toml
+multiline_oneline = {
+    a = 42,
+    b = "foo"
+}
+```
+
+For more details, see the [table format reference]({{< ref "/docs/reference/format#table_format" >}}).
+
+## Specifying the TOML Language Version for Output
+
+Certain language features, such as line breaks within inline tables and `\x` escape sequences, are only available after TOML v1.1.0.
+
+The `toml::format` function accepts a `toml::spec` as its argument.
+
+This allows you to specify the version of TOML to use during serialization.
+
+When you use `toml::parse` with a `toml::spec` to leverage new features,
+the parsed values may contain format information that is only compatible with that specific version.
+Ensure that you pass the same `toml::spec` to `toml::format` to maintain compatibility.
+
+```cpp
+#include <toml.hpp>
+#include <iostream>
+
+int main()
+{
+    const auto spec = toml::spec::v(1, 1, 0);
+
+    const toml::value v = toml::parse("input.toml", spec);
+
+    std::cout << toml::format(v, spec) << std::endl;
+
+    return 0;
+}
+```
++++
+title = "toml spec"
+type  = "docs"
+weight = 70
++++
+
+# TOML Language Version
+
+You can specify the version of the TOML language and individual feature flags to use with `toml::parse` or `toml::format` through [`toml::spec`]({{< ref "docs/reference/spec#tomlspec" >}}).
+
+## Specifying TOML Version
+
+You can construct a [`toml::spec`]({{< ref "docs/reference/spec#tomlspec" >}}) from [`toml::semantic_version`]({{< ref "docs/reference/spec#tomlsemantic_version" >}}).
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec(toml::semantic_version(1, 1, 0));
+    return 0;
+}
+```
+
+However, to make this shorter, the `toml::spec::v()` function is provided.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec = toml::spec::v(1, 1, 0);
+    return 0;
+}
+```
+
+If not specified explicitly, `toml::spec::default_version()` is used to construct with default values.
+
+The default value depends on the version of toml11 and follows the latest version of the TOML language released at that time.
+
+As of v4.4.0, TOML v1.1.0 has not been released yet, so the default TOML version is v1.0.0.
+
+{{<hint warning>}}
+
+Some features of TOML v1.1.0 are still under fairly lengthy discussion and may still be reverted.
+
+If they are indeed reverted, toml11 will remove those features in a minor version upgrade or move them to a corresponding later version.
+
+As such, any features related to future versions should be considered unstable.
+
+{{</hint>}}
+
+### Parsing with Version Specification
+
+The overload of [`toml::parse`]({{< ref "docs/reference/parser#parse" >}}) takes a `toml::spec` following the file name.
+
+This allows you to change the TOML version being used.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::value input = toml::parse("input.toml", toml::spec::v(1, 1, 0));
+    return 0;
+}
+```
+
+### Serializing with Version Specification
+
+The overload of [`toml::format`]({{< ref "docs/reference/serializer" >}}) takes a `toml::spec` following the `toml::value`.
+
+This allows you to change the TOML version being used.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::value v = toml::parse("input.toml", toml::spec::v(1, 1, 0));
+    std::cout << toml::format(v, toml::spec::v(1, 1, 0)) << std::endl;
+    return 0;
+}
+```
+
+If a format is passed that is not permitted by the provided `toml::spec`, it will be ignored, and another format will be used as a fallback.
+
+## Specifying Newly Added Features in TOML
+
+With version upgrades in TOML, multiple new features are introduced, and it's possible to enable only some of them.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec = toml::spec::v(1, 0, 0);
+
+    // Allowing newlines in inline tables
+    spec.v1_1_0_allow_newlines_in_inline_tables = true;
+
+    toml::value input = toml::parse("input.toml", spec);
+    return 0;
+}
+```
+
+For a full list of all flags, refer to [`toml::spec`]({{< ref "docs/reference/spec#tomlspec" >}}).
++++
+title = "extension"
+type  = "docs"
+weight = 80
++++
+
+# TOML Language Extensions
+
+The TOML language is currently at version v1.0.0, but several new features have been discussed and merged, with ongoing discussions for v1.1.0.
+
+Among the proposed features, some were deemed to have limited use cases, some faced implementation challenges in their proposed form, and others were not adopted at all.
+
+In toml11, we have experimentally implemented a selection of these features. Please note that these features are supported in toml11 but are not supported by other parsers and are unlikely to be supported in the future.
+
+Additionally, these features are disabled by default. To use them, you must explicitly set the corresponding feature flags to `true`. This design choice ensures that non-standard features are only used intentionally.
+
+Some of these features may eventually be merged into the TOML language itself. If a feature is officially adopted, the corresponding experimental implementation in toml11 may be removed in a minor version update after the official feature is implemented.
+
+## `null`
+
+This feature allows the use of `null` as a value in TOML files.
+
+```
+a = null
+b = [ 1, 2, 3, null, 5]
+```
+
+To enable this, set the `ext_null_value` flag in `toml::spec` to `true`.
+
+When parsed, it will be treated as `toml::value_t::empty`, similar to a default-constructed value. However, the location information within the file will be set.
+
+`null` is parsed only in the context of values. Therefore, if `null` is used as a key, it will be interpreted as the string `"null"`, as it has been in the standard TOML.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec;
+    spec.ext_null_value = true;
+
+    const auto v = toml::parse_str("a = null", spec);
+
+    assert(v.at("a").is_empty());
+    assert(v.at("a").is(toml::value_t::empty));
+
+    return 0;
+}
+```
+
+## Hexadecimal Format for Floating-Point Numbers
+
+This feature allows the use of hexadecimal format for floating-point numbers in TOML files.
+
+```
+a = 0x1.91eb851eb851fp+1 # 3.14
+```
+
+To enable this, set the `ext_hex_float` flag in `toml::spec` to `true`.
+
+The format follows the `printf` specification for `%a/%A`.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec;
+    spec.ext_hex_float = true;
+
+    const auto v = toml::parse_str("a = 0x1.91eb851eb851fp+1", spec);
+
+    assert(v.at("a").is_floating());
+    assert(v.at("a").as_floating() == 3.14);
+
+    return 0;
+}
+```
+
+## Suffixes for Integers and Floating-Point Numbers
+
+This feature allows the use of suffixes for numbers in TOML files. It can be applied to integers and floating-point numbers in decimal notation.
+
+This is particularly useful for displaying units.
+
+```
+a = 86_400_sec
+b = 3.1416_rad
+c = 10_μm
+```
+
+However, these are purely suffixes and do not perform any unit conversion. If unit conversion is needed, users should implement it by referencing the suffix.
+
+To enable this, set the `ext_num_suffix` flag in `toml::spec` to `true`.
+
+The suffix must be separated from the number by an underscore (`_`).
+
+For clarity, the suffix cannot start with a digit.
+
+```
+distance = 100_m  # valid
+distance = 10_0m  # invalid
+distance = 10_0_m # valid
+```
+
+The suffix is stored as `std::string suffix` in the format information.
+
+```cpp
+#include <toml.hpp>
+
+int main()
+{
+    toml::spec spec;
+    spec.ext_hex_float = true;
+
+    const auto v = toml::parse_str("a = 86_400_sec", spec);
+
+    assert(v.at("a").is_integer());
+    assert(v.at("a").as_integer() == 86400);
+    assert(v.at("a").as_integer_fmt().suffix == "sec");
+
+    return 0;
+}
+```

@@ -1,0 +1,93 @@
+    else { return detail::convert_value<D>(v); }
+}
+template<typename T, typename TC>
+auto get(const basic_value<TC>& v) -> typename std::conditional<detail::is_exact_type<typename std::decay<T>::type, basic_value<TC>>::value || std::is_same<typename std::decay<T>::type, basic_value<TC>>::value, typename std::decay<T>::type const&, typename std::decay<T>::type>::type {
+    using D = typename std::decay<T>::type; using BV = basic_value<TC>;
+    if constexpr(std::is_same<D, BV>::value) { return v; }
+    else if constexpr(detail::is_exact_type<D, BV>::value) { return detail::get_exact<D>(v); }
+    else { return detail::convert_value<D>(v); }
+}
+template<typename T, typename TC>
+typename std::decay<T>::type get(basic_value<TC>&& v) {
+    using D = typename std::decay<T>::type;
+    return detail::convert_value<D>(v);
+}
+// get_or
+template<typename TC, typename T>
+auto get_or(const basic_value<TC>& v, const T& opt) -> typename std::conditional<detail::is_exact_type<typename std::decay<T>::type, basic_value<TC>>::value || std::is_same<typename std::decay<T>::type, basic_value<TC>>::value, typename std::decay<T>::type const&, typename std::decay<T>::type>::type {
+    using D = typename std::decay<T>::type; using BV = basic_value<TC>;
+    try {
+        if constexpr(std::is_same<D, BV>::value) { return v; }
+        else if constexpr(detail::is_exact_type<D, BV>::value) { return detail::get_exact<D>(v); }
+        else { return detail::convert_value<D>(v); }
+    } catch(const toml::type_error&) { 
+        if constexpr(std::is_same<D, BV>::value || detail::is_exact_type<D, BV>::value) { return opt; } else { return D(opt); }
+    } catch(const std::out_of_range&) {
+        if constexpr(std::is_same<D, BV>::value || detail::is_exact_type<D, BV>::value) { return opt; } else { return D(opt); }
+    }
+}
+template<typename TC, typename T>
+auto get_or(basic_value<TC>& v, T& opt) -> typename std::conditional<detail::is_exact_type<typename std::decay<T>::type, basic_value<TC>>::value || std::is_same<typename std::decay<T>::type, basic_value<TC>>::value, typename std::decay<T>::type&, typename std::decay<T>::type>::type {
+    using D = typename std::decay<T>::type; using BV = basic_value<TC>;
+    try {
+        if constexpr(std::is_same<D, BV>::value) { return v; }
+        else if constexpr(detail::is_exact_type<D, BV>::value) { return detail::get_exact<D>(v); }
+        else { return detail::convert_value<D>(v); }
+    } catch(const toml::type_error&) {
+        if constexpr(std::is_same<D, BV>::value || detail::is_exact_type<D, BV>::value) { return opt; } else { return D(opt); }
+    } catch(const std::out_of_range&) {
+        if constexpr(std::is_same<D, BV>::value || detail::is_exact_type<D, BV>::value) { return opt; } else { return D(opt); }
+    }
+}
+template<typename TC, typename T>
+typename std::decay<T>::type get_or(basic_value<TC>&& v, T&& opt) {
+    using D = typename std::decay<T>::type;
+    try { return detail::convert_value<D>(v); } catch(const toml::type_error&) { return D(std::forward<T>(opt)); } catch(const std::out_of_range&) { return D(std::forward<T>(opt)); }
+}
+template<typename TC>
+typename basic_value<TC>::string_type get_or(const basic_value<TC>& v, const typename basic_value<TC>::string_type::value_type* opt) {
+    try { return v.as_string(); } catch(const toml::type_error&) { return typename basic_value<TC>::string_type(opt); }
+}
+} // namespace toml
+#endif
+    using type = typename std::conditional<std::is_same<decay_fallback, const char*>::value || std::is_array<decay_fallback>::value, typename BV::string_type, decay_fallback>::type;
+};
+template<typename BV, typename Tuple, std::size_t... Is>
+auto find_or_apply(BV&& v, Tuple&& tup, std::index_sequence<Is...>) -> decltype(auto) {
+    // last element is fallback, first N-1 are keys; caller guarantees at least 2 elems and target computed outside
+    return tup; // placeholder, not used
+}
+} // namespace detail
+// find_or: variadic, last argument is fallback
+template<typename T = void, typename Value, typename Key, typename Fallback>
+auto find_or(Value&& v, const Key& key, Fallback&& opt) -> decltype(auto) {
+    using BV = typename std::decay<Value>::type;
+    using Target = typename std::conditional<std::is_void<T>::value, typename detail::find_or_target<Fallback, BV>::type, typename std::decay<T>::type>::type;
+    try {
+        auto& found = detail::find_one(v, key);
+        if constexpr(std::is_void<T>::value) { return get_or(found, std::forward<Fallback>(opt)); }
+        else { return detail::convert_value<Target>(found); }
+    } catch(const toml::type_error&) { return Target(std::forward<Fallback>(opt)); }
+      catch(const std::out_of_range&) { return Target(std::forward<Fallback>(opt)); }
+}
+// recursive find_or
+template<typename T = void, typename Value, typename K1, typename K2, typename K3, typename... Rest>
+auto find_or(Value&& v, const K1& k1, const K2& k2, K3&& k3, Rest&&... rest) -> decltype(auto) {
+    // Try full find with target deduced from fallback (last arg). To get fallback type, we delegate:
+    // Build by attempting recursive find_or on subvalue; if first key fails, we need fallback.
+    // We implement by trying sub lookup, and on failure constructing target from fallback via a helper call to single-key find_or on a dummy? 
+    // Simpler: try recursive, catch and then return fallback converted using last argument.
+    try {
+        auto& sub = detail::find_one(v, k1);
+        return find_or<T>(sub, k2, std::forward<K3>(k3), std::forward<Rest>(rest)...);
+    } catch(const toml::type_error&) {
+        // fallback is last of (k3, rest...)
+        return find_or<T>(v, k1, std::forward<K3>(k3), std::forward<Rest>(rest)...);
+        // Note: above will also fail and return fallback for single-key base case; for deeper packs it recurses correctly because base case is included.
+    } catch(const std::out_of_range&) {
+        return find_or<T>(v, k1, std::forward<K3>(k3), std::forward<Rest>(rest)...);
+    }
+}
+template<typename T, typename Value, typename... Keys>
+typename std::decay<T>::type find_or_default(Value&& v, const Keys&... keys) {
+    try { return find<T>(std::forward<Value>(v), keys...); }

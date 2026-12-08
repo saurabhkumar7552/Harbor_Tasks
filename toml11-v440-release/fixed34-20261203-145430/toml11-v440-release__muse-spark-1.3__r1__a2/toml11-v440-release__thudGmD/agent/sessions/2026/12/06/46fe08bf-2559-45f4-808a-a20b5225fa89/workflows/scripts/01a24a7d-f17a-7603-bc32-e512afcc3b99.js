@@ -1,0 +1,12 @@
+export default async function workflow(host) {
+  const schema = { type: "object", required: ["complete","evidence","unresolved"], properties: { complete: {type:"boolean"}, evidence: {type:"array", items:{type:"string"}}, unresolved: {type:"array", items:{type:"string"}} } };
+  const groups = [
+    "value+types+value_t+toml_fwd+ordered_map: read /workspace/spec/docs/docs/reference/value.md, types.md, value_t.md, toml_fwd.md, ordered_map.md, toml.md and /workspace/spec/docs/docs/features/value.md, configure_types.md. Report every public type alias, class/function signature, enum value, type_config/ordered_type_config members, basic_value constructors/member functions.",
+    "parser+literal+serializer+format+comments+source_location: read /workspace/spec/docs/docs/reference/parser.md, literal.md, serializer.md, format.md, comments.md, source_location.md and features parsing_files.md, serialize.md, literal.md, toml_spec.md. Report parse/try_parse/parse_str signatures, spec struct fields, format_info structs/enums and defaults, comments API, source_location struct, literal operators, serializer functions.",
+    "find+get+conversion+visit+result: read /workspace/spec/docs/docs/reference/find.md, get.md, conversion.md, from.md, into.md, visit.md, result.md and features value.md find/get sections. Report every find/find_or/find_or_default/get/get_or template signature, visit overloads, result<T,E> API, from<T>/into<T> and TOML11_DEFINE_CONVERSION macros.",
+    "error+datetime+misc: read /workspace/spec/docs/docs/reference/error_info.md, exception.md, color.md, datetime.md, spec.md, version.md and features error_message.md, extension.md, toml_spec.md and changelog. Report error_info struct/make_error_info/format_error, exception hierarchy, color API, datetime structs/functions/operators, spec struct with all flags and v() factory, version macros."
+  ];
+  const reports = await host.parallel(groups.map((input, i) => ({ input: input + " Use inherited Work tools to open each file body and cite exact signatures. Return {complete, evidence (list of exact signatures/behaviors), unresolved}.", schema, label: "survey-"+i })));
+  const synthesis = await host.agent({ input: "Synthesize these 4 survey reports into one consolidated API inventory grouped by header, preserving exact signatures. Reports: " + reports.map(r=>r.ref).join("\n"), schema });
+  return { reports, synthesis };
+}

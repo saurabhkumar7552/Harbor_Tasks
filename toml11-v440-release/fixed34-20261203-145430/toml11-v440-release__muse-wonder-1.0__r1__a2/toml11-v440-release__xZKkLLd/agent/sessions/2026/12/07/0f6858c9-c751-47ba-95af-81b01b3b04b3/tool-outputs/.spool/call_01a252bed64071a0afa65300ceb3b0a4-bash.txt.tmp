@@ -1,0 +1,1200 @@
+######## types
+title = "types.hpp"
+type  = "docs"
+
+# types.hpp
+
+This document defines classes that specifies type information.
+
+# `type_config`
+
+`type_config` is a type that encapsulates parameters given to `toml::basic_value`.
+
+When using different types within `toml::basic_value<T>`, you need to define and pass this type separately.
+All elements listed are required.
+
+If you use numerical types that cannot use standard stream operators, define and replace the equivalents for `read_int` and `read_float`.
+
+```cpp
+namespace toml
+{
+struct type_config
+{
+    using comment_type  = preserve_comments;
+
+    using boolean_type  = bool;
+    using integer_type  = std::int64_t;
+    using floating_type = double;
+    using string_type   = std::string;
+
+    template<typename T>
+    using array_type = std::vector<T>;
+    template<typename K, typename T>
+    using table_type = std::unordered_map<K, T>;
+
+    static result<integer_type, error_info>
+    parse_int(const std::string& str, const source_location src, const std::uint8_t base);
+
+    static result<floating_type, error_info>
+    parse_float(const std::string& str, const source_location src, const bool is_hex);
+};
+
+using value = basic_value<type_config>;
+using table = typename value::table_type;
+using array = typename value::array_type;
+
+} // toml
+```
+
+## `static` Member Functions
+
+### `parse_int(str, src, base)`
+
+```cpp
+static result<integer_type, error_info>
+parse_int(const std::string& str, const source_location src, const std::uint8_t base);
+```
+
+If you use a type as `integer_type` that cannot utilize standard stream operators, implement this function.
+Otherwise, use `read_int` described later.
+
+The `str` parameter receives a string with prefixes, leading zeros, and underscores removed.
+
+The `src` parameter receives a `source_location` pointing to where the string was defined.
+
+The `base` parameter receives one of `10`, `2`, `8`, or `16`.
+
+### `parse_float(str, src, is_hex)`
+
+```cpp
+static result<floating_type, error_info>
+parse_float(const std::string& str, const source_location src, const bool is_hex);
+```
+
+If you use a type as `floating_type` that cannot utilize standard stream operators, implement this function.
+Otherwise, use `read_float` described later.
+
+The `str` parameter receives a string with prefixes, leading zeros, and underscores removed.
+
+The `src` parameter receives a `source_location` pointing to where the string was defined.
+
+The `is_hex` parameter indicates whether the format is `hexfloat`. If you don't use the `hexfloat` extension, you don't need to implement this.
+
+For details on the `hexfloat` extension, refer to [spec.hpp]({{<ref "spec.md">}}).
+
+## Non-member Functions
+
+### `read_int`
+
+```cpp
+template<typename T>
+result<T, error_info>
+read_int(const std::string& str, const source_location src, const std::uint8_t base);
+```
+
+This is the default function used. It parses using `std::istringstream`.
+
+If `operator>>` and manipulators like `std::hex`, and `std::numeric_limits<T>` are defined (such as for `boost::multiprecision`), you can use this without modifications.
+
+### `read_float`
+
+```cpp
+template<typename T>
+result<T, error_info>
+read_float(const std::string& str, const source_location src, const bool is_hex);
+```
+
+This is the default function used. It parses decimals using `std::istringstream` and hexfloats using `sscanf()`.
+
+It supports `double` and `float`.
+
+For other types, if `operator>>` is defined and `hex` is not used, you can use this function.
+
+# `ordered_type_config`
+
+`ordered_type_config` is a variation of `toml::type_config` where the table type is replaced with `toml::ordered_map`.
+Additionally, it defines the `toml::ordered_value` alias.
+
+Other than these changes, it is identical to `type_config`.
+
+```cpp
+namespace toml
+{
+struct ordered_type_config
+{
+    using comment_type  = preserve_comments;
+
+    using boolean_type  = bool;
+    using integer_type  = std::int64_t;
+    using floating_type = double;
+    using string_type   = std::string;
+
+    template<typename T>
+    using array_type = std::vector<T>;
+    template<typename K, typename T>
+    using table_type = ordered_map<K, T>;
+
+    static result<integer_type, error_info>
+    parse_int(const std::string& str, const source_location src, const std::uint8_t base)
+    {
+        return read_int<integer_type>(str, src, base);
+    }
+    static result<floating_type, error_info>
+    parse_float(const std::string& str, const source_location src, const bool is_hex)
+    {
+        return read_float<floating_type>(str, src, is_hex);
+    }
+};
+
+using ordered_value = basic_value<ordered_type_config>;
+using ordered_table = typename ordered_value::table_type;
+using ordered_array = typename ordered_value::array_type;
+
+} // toml
+```
+
+######## spec
+title = "spec.hpp"
+type  = "docs"
+
+# spec.hpp
+
+`spec.hpp` defines classes for specifying the version of TOML.
+
+# `toml::semantic_version`
+
+`semantic_version` is a class that stores version information.
+
+```cpp
+namespace toml
+{
+struct semantic_version
+{
+    constexpr semantic_version(std::uint32_t mjr, std::uint32_t mnr, std::uint32_t p) noexcept;
+
+    std::uint32_t major;
+    std::uint32_t minor;
+    std::uint32_t patch;
+};
+
+constexpr semantic_version
+make_semver(std::uint32_t major, std::uint32_t minor, std::uint32_t patch) noexcept;
+
+constexpr bool operator==(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator!=(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator< (const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator<=(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator> (const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator>=(const semantic_version&, const semantic_version&) noexcept;
+
+std::ostream& operator<<(std::ostream& os, const semantic_version& ver);
+} //toml
+```
+
+## Member Functions
+
+### Constructor
+
+```cpp
+constexpr semantic_version(std::uint32_t mjr, std::uint32_t mnr, std::uint32_t p) noexcept;
+```
+
+Constructs a `semantic_version` instance with the specified `major`, `minor`, and `patch` version numbers.
+
+## Non-Member Functions
+
+### Comparison Operators
+
+```cpp
+constexpr bool operator==(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator!=(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator< (const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator<=(const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator> (const semantic_version&, const semantic_version&) noexcept;
+constexpr bool operator>=(const semantic_version&, const semantic_version&) noexcept;
+```
+
+Compares two `semantic_version` instances according to semantic versioning rules.
+
+### Stream Operator
+
+```cpp
+std::ostream& operator<<(std::ostream& os, const semantic_version& ver);
+```
+
+Outputs the version in the format `{major}.{minor}.{patch}`.
+
+### `to_string`
+
+```cpp
+std::string to_string(const semantic_version& ver);
+```
+
+Converts the version to a string in the format `{major}.{minor}.{patch}`.
+
+# `toml::spec`
+
+`spec` is a class that stores TOML version information.
+
+```cpp
+struct spec
+{
+    constexpr static spec default_version() noexcept;
+
+    constexpr static spec v(std::uint32_t mjr, std::uint32_t mnr, std::uint32_t p) noexcept;
+
+    constexpr explicit spec(const semantic_version& semver) noexcept;
+
+    semantic_version version; // toml version
+
+    // diff from v1.0.0 -> v1.1.0
+    bool v1_1_0_allow_control_characters_in_comments;
+    bool v1_1_0_allow_newlines_in_inline_tables;
+    bool v1_1_0_allow_trailing_comma_in_inline_tables;
+    bool v1_1_0_allow_non_english_in_bare_keys;
+    bool v1_1_0_add_escape_sequence_e;
+    bool v1_1_0_add_escape_sequence_x;
+    bool v1_1_0_make_seconds_optional;
+
+    // library extensions
+    bool ext_hex_float;  // allow hex float
+    bool ext_num_suffix; // allow number suffix
+    bool ext_null_value; // allow null value
+};
+```
+
+## Member Functions
+
+### Constructor
+
+```cpp
+constexpr explicit spec(const semantic_version& semver) noexcept;
+```
+
+Constructs a `spec` with the specified TOML version.
+
+Supports TOML v1.0.0 and TOML v1.1.0.
+
+### `default_version()`
+
+```cpp
+constexpr static spec default_version() noexcept;
+```
+
+Constructs a `spec` with the default version.
+
+Used as the default value for `toml::parse` and `toml::format`.
+
+In toml11 v4.4.0, the value is v1.0.0.
+
+### `v(major, minor, patch)`
+
+```cpp
+constexpr static spec v(std::uint32_t mjr, std::uint32_t mnr, std::uint32_t p) noexcept;
+```
+
+Constructs a `spec` with the specified version.
+
+## Member Variables
+
+Each flag is automatically set to `true` when the specified version includes the corresponding feature.
+
+You can modify these flags to change the behavior of `toml::parse` and `toml::format`.
+
+{{<hint warning>}}
+
+Some features of TOML v1.1.0 are still under fairly lengthy discussion and may still be reverted.
+
+If they are indeed reverted, toml11 will remove those features in a minor version upgrade or move them to a corresponding later version.
+
+As such, any features related to future versions should be considered unstable.
+
+{{</hint>}}
+
+### Example
+
+```cpp
+auto spec = toml::spec::v(1, 0, 0);
+// Allow newlines in inline tables in addition to v1.0.0 features.
+// Other v1.1.0 features are not enabled.
+spec.v1_1_0_allow_newlines_in_inline_tables = true;
+
+auto input = toml::parse("input_file.toml", spec);
+```
+
+### `v1_1_0_allow_control_characters_in_comments`
+
+```cpp
+bool v1_1_0_allow_control_characters_in_comments;
+```
+
+Allows most control characters in comments.
+
+Added in TOML v1.1.0.
+
+### `v1_1_0_allow_newlines_in_inline_tables`
+
+```cpp
+bool v1_1_0_allow_newlines_in_inline_tables;
+```
+
+Allows newlines in inline tables.
+
+Added in TOML v1.1.0.
+
+### `v1_1_0_allow_trailing_comma_in_inline_tables`
+
+```cpp
+bool v1_1_0_allow_trailing_comma_in_inline_tables;
+```
+
+Allows trailing commas in inline tables.
+
+Added in TOML v1.1.0.
+
+### `v1_1_0_add_escape_sequence_e`
+
+```cpp
+bool v1_1_0_add_escape_sequence_e;
+```
+
+Allows `\e` to represent the ESC character.
+
+Added in TOML v1.1.0.
+
+### `v1_1_0_add_escape_sequence_x`
+
+```cpp
+bool v1_1_0_add_escape_sequence_x;
+```
+
+Allows `\xHH` to represent a single byte character.
+
+Added in TOML v1.1.0.
+
+### `v1_1_0_make_seconds_optional`
+
+```cpp
+bool v1_1_0_make_seconds_optional;
+```
+
+Makes the seconds component in time optional.
+
+Unspecified seconds default to `0`.
+
+Added in TOML v1.1.0.
+
+### `ext_hex_float`
+
+```cpp
+bool ext_hex_float;
+```
+
+This is a language extension specific to toml11.
+
+It is initialized to `false` regardless of the specified version.
+You must explicitly set it to `true` if you want to use it.
+
+Allows hexadecimal representation of floating-point numbers.
+
+The hexadecimal representation conforms to the `printf` format specifier `%a/%A`.
+
+```
+hexf = 0xC0FFEEp-10
+```
+
+`toml::format` will format using hexadecimal notation only if the passed `toml::spec` has `ext_hex_float` set to `true`.
+If the format specifier indicates `hex` but the `toml::spec` passed to `toml::format` has `ext_hex_float` set to `false`, the hexadecimal specification is ignored, and the number is output in decimal notation with maximum precision.
+
+### `ext_num_suffix`
+
+```cpp
+bool ext_num_suffix;
+```
+
+This is a language extension specific to toml11.
+
+It is initialized to `false` regardless of the specified version.
+You must explicitly set it to `true` if you want to use it.
+
+Allows the addition of suffixes to decimal integers and floating-point numbers. This does not apply to hexadecimal, octal, or binary notations.
+
+There must be an `_` separator between the number and the suffix.
+
+The suffix cannot start with a digit to avoid confusion with the numeric part.
+
+```
+distance = 10_m   # valid
+distance = 10_2m  # invalid
+distance = 10_2_m # valid
+```
+
+The suffix is stored in the format information as `std::string suffix`.
+The `_` separating the number from the suffix is not included in the `suffix`.
+
+```cpp
+toml::value distance = toml::find(input, "distance");
+assert(distance.as_integer_fmt().suffix == std::string("m"));
+```
+
+`toml::format` will format the value with the suffix only if the passed `toml::spec` has `ext_num_suffix` set to `true`.
+
+The `suffix` follows the grammar defined as:
+
+```abnf
+non-digit-graph = ALPHA / non-ascii
+graph           = ALPHA / DIGIT / non-ascii
+suffix          = _ non-digit-graph *( graph / ( _ graph ) )
+```
+
+### `ext_null_value`
+
+```cpp
+bool ext_null_value;
+```
+
+This is a language extension specific to toml11.
+
+Allows the use of `null` as a value.
+
+A `toml::value` specified as `null` will have no value, and `is_empty()` will return `true`.
+
+`toml::format` will format it as `null` only if the passed `toml::spec` has `ext_null_value` set to `true`.
+Otherwise, `toml::format` will terminate with an error.
+######## parser
+title = "parser.hpp"
+type  = "docs"
+
+# parser.hpp
+
+Defines functions for parsing files or strings and the exceptions they use.
+
+While `parse` throws an exception on failure, `try_parse` returns error information.
+
+# `parse`
+
+Parses the content of a given file and returns a `toml::basic_value`.
+
+In case of failure, `toml::syntax_error` is thrown.
+
+The type information of `basic_value` is provided by a `template`, and the TOML language version is specified by `toml::spec`.
+
+### `parse(std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+basic_value<TC>
+parse(std::string fname,
+      spec s = spec::default_version());
+}
+```
+
+Parses the content of the given filename.
+
+If reading the file fails, `toml::file_io_error` is thrown.
+
+If parsing fails, `toml::syntax_error` is thrown.
+
+### `parse(const char (&)[N] filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config, std::size_t N>
+basic_value<TC>
+parse(const char (&fname)[N],
+      spec s = spec::default_version());
+}
+```
+
+Parses the content of the given filename from a string literal.
+
+If reading the file fails, `toml::file_io_error` is thrown.
+
+If parsing fails, `toml::syntax_error` is thrown.
+
+### `parse(std::filesystem::path, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+basic_value<TC>
+parse(const std::filesystem::path& fpath,
+      spec s = spec::default_version());
+}
+```
+
+This is defined only if `<filesystem>` is available.
+
+Parses the content of the file at the given file path.
+
+If reading the file fails, `toml::file_io_error` is thrown.
+
+If parsing fails, `toml::syntax_error` is thrown.
+
+### `parse(std::istream&, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+basic_value<TC>
+parse(std::istream& is,
+      std::string fname = "unknown file",
+      spec s = spec::default_version());
+}
+```
+
+Parses the content of the given `std::istream&`.
+
+Open a stream in binary mode by passing `std::ios::binary` to avoid inconsistency between the file size and the number of characters due to automatic conversion of newline characters by the standard library.
+
+The filename information is taken as the third argument. If the filename is not provided, it defaults to `"unknown file"`.
+
+### `parse(FILE*, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+parse(FILE* fp,
+      std::string filename,
+      spec s = spec::default_version());
+}
+```
+
+Parses the content of the file pointed to by `FILE*`.
+
+Open a stream in binary mode by passing `"rb"` to avoid inconsistency between the file size and the number of characters due to automatic conversion of newline characters by the standard library.
+
+If reading the file fails, `file_io_error` containing `errno` is thrown.
+
+If parsing fails, `syntax_error` is thrown.
+
+### `parse(std::vector<unsigned char>, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+basic_value<TC>
+parse(std::vector<unsigned char> content,
+      std::string filename,
+      spec s = spec::default_version());
+}
+```
+
+Parses the byte sequence as a TOML file.
+
+If parsing fails, `toml::syntax_error` is thrown.
+
+# `parse_str`
+
+### `parse_str(std::string, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+basic_value<TC>
+parse_str(std::string content,
+          spec s = spec::default_version(),
+          cxx::source_location loc = cxx::source_location::current());
+}
+```
+
+Parses a string as a TOML file.
+
+In case of failure, `toml::syntax_error` is thrown.
+
+The type information of `basic_value` is provided by a `template`, and the TOML language version is specified by `toml::spec`.
+
+You generally don't need to manually set the third argument, `cxx::source_location`.
+If `std::source_location`, `std::experimental::source_location`, or `__builtin_FILE` is available,
+the location information where `parse_str` was called will be stored.
+
+# `try_parse`
+
+Parses the contents of the given file and returns a `toml::basic_value` if successful, or a `std::vector<toml::error_info>` if it fails.
+
+The type information of `basic_value` is specified by `template`, and the version of the TOML language is specified by `toml::spec`.
+
+{{< hint warning >}}
+
+Unlike `parse`, `try_parse` does not throw exceptions defined in toml11 such as `syntax_error`.
+However, please note that exceptions thrown by the standard library will still propagate.
+
+For instance, errors occurring internally within `std::ifstream` or memory exhaustion in `std::vector` will throw exceptions.
+
+{{< /hint >}}
+
+### `try_parse(std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(std::string fname,
+          spec s = spec::default_version());
+}
+```
+
+Takes a file name and parses its content.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+### `try_parse(const char (&)[N] filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config, std::size_t N>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(const char (&fname)[N],
+          spec s = spec::default_version());
+}
+```
+
+Takes a string literal as a file name and parses its content.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+### `try_parse(std::filesystem::path, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(const std::filesystem::path& fpath,
+          spec s = spec::default_version());
+}
+```
+
+Takes a file path and parses its content.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+### `try_parse(std::istream&, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(std::istream& is,
+          std::string fname = "unknown file",
+          spec s = spec::default_version());
+}
+```
+
+Takes a `std::istream&` and parses its content.
+
+Open a stream in binary mode by passing `std::ios::binary` to avoid inconsistency between the file size and the number of characters due to automatic conversion of newline characters by the standard library.
+
+The file name information is taken as the second argument. If a file name is not provided, it defaults to `"unknown file"`.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+### `try_parse(FILE*, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(FILE* fp,
+          std::string filename,
+          spec s = spec::default_version());
+}
+```
+
+Takes a `FILE*` and parses its content.
+
+Open a stream in binary mode by passing `"rb"` to avoid inconsistency between the file size and the number of characters due to automatic conversion of newline characters by the standard library.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+### `try_parse(std::vector<unsigned char>, std::string filename, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse(std::vector<unsigned char> content,
+          std::string filename,
+          spec s = spec::default_version());
+}
+```
+
+Takes a byte array and parses its content as a TOML file.
+
+If parsing fails, a `result` holding the error type `std::vector<error_info>` is returned.
+
+If successful, a `result` holding a `basic_value` is returned.
+
+# `try_parse_str`
+
+### `try_parse_str(std::string, toml::spec)`
+
+```cpp
+namespace toml
+{
+template<typename TC = type_config>
+result<basic_value<TC>, std::vector<error_info>>
+try_parse_str(std::string content,
+              spec s = spec::default_version(),
+              cxx::source_location loc = cxx::source_location::current());
+}
+```
+
+Parses a string as a TOML file, returning a `toml::basic_value` if successful, or a `std::vector<toml::error_info>` if it fails.
+
+Unlike `parse_str`, it does not throw `syntax_error`, but instead returns error information as the failure type of the `result`.
+
+If `std::source_location`, `std::experimental::source_location`, or `__builtin_FILE` is available, it will record the location information.
+
+Typically, you do not need to manually set the third argument `cxx::source_location`. If any of `std::source_location`, `std::experimental::source_location`, or `__builtin_FILE` are available, the information of the location where `parse_str` was called will be saved as the location information.
+
+{{< hint warning >}}
+
+Unlike `parse`, `try_parse` does not throw exceptions defined in toml11 such as `syntax_error`. However, please note that exceptions thrown by the standard library will still propagate.
+
+For instance, errors occurring internally within `std::ifstream` or memory exhaustion in `std::vector` will throw exceptions.
+
+{{< /hint >}}
+
+# `syntax_error`
+
+```cpp
+namespace toml
+{
+struct syntax_error final : public ::toml::exception
+{
+  public:
+    syntax_error(std::string what_arg, std::vector<error_info> err);
+    ~syntax_error() noexcept override = default;
+
+    const char* what() const noexcept override;
+    std::vector<error_info> const& errors() const noexcept
+};
+}
+```
+
+An exception thrown when a syntax error is detected in TOML.
+
+It is thrown by `parse` but not by `try_parse`.
+
+# `file_io_error`
+
+```cpp
+namespace toml
+{
+struct file_io_error final : public ::toml::exception
+{
+  public:
+    file_io_error(const std::string& msg, const std::string& fname);
+    file_io_error(int errnum, const std::string& msg, const std::string& fname);
+    ~file_io_error() noexcept override = default;
+
+    const char* what() const noexcept override;
+
+    bool has_errno() const noexcept;
+    int  get_errno() const noexcept;
+};
+}
+```
+
+An exception thrown when reading the contents of a file fails.
+
+When using `FILE*` to read a file, `errno` is set.
+
+### `has_errno`
+
+If `std::ifstream` fails, `errno` is not set.
+
+In this case, `has_errno` returns `false`.
+
+### `get_errno`
+
+Particularly when passing a `FILE*`, retrieves the value of `errno`.
+
+If `has_errno` is `false`, it returns `0`.
+
+# Related
+
+- [error_info.hpp]({{<ref "error_info.md">}})
+- [result.hpp]({{<ref "result.md">}})
+- [spec.hpp]({{<ref "spec.md">}})
+- [value.hpp]({{<ref "value.md">}})
+######## serializer
+title = "serializer.hpp"
+type  = "docs"
+
+# serializer.hpp
+
+## `format`
+
+Serializes the data.
+
+```cpp
+namespace toml
+{
+template<typename TC>
+std::string format(const basic_value<TC>& v,
+                   const spec s = spec::default_version());
+template<typename TC>
+std::string format(const typename basic_value<TC>::key_type& k,
+                   const basic_value<TC>& v,
+                   const spec s = spec::default_version());
+template<typename TC>
+std::string format(const std::vector<typename basic_value<TC>::key_type>& ks,
+                   const basic_value<TC>& v,
+                   const spec s = spec::default_version());
+}
+```
+
+If there's a conflict between the format information and the `spec`, for example, when using `v1.0.0` with `table_format::multiline_oneline`, the `spec` takes precedence.
+
+### `format(v, spec)`
+
+Formats a `toml::value` according to its format information and the provided `spec`.
+
+If it's a `table_type`, it's formatted as if it were the root table. Otherwise, only the value is formatted.
+
+### `format(k, v, spec)`
+
+Formats a `toml::value` along with the given key.
+
+`v` is interpreted as being defined under that key.
+
+### `format([k,...], v, spec)`
+
+`v` is interpreted as being defined under those keys.
+If multiple keys are provided, it's interpreted as a recursively defined table.
+
+## `serialization_error`
+
+Reports errors that occurred during serialization.
+
+```cpp
+namespace toml
+{
+struct serialization_error final : public ::toml::exception
+{
+  public:
+    explicit serialization_error(std::string what_arg, source_location loc);
+    ~serialization_error() noexcept override = default;
+
+    const char* what() const noexcept override;
+    source_location const& location() const noexcept;
+};
+}
+```
+######## result
+title = "result.hpp"
+type  = "docs"
+
+# result.hpp
+
+`result.hpp` defines the `result` type, which can hold either a success value or a failure value.
+
+This is used as the return type for `toml::try_parse`, which does not throw exceptions.
+
+# success
+
+A type that holds a success value.
+
+```cpp
+namespace toml
+{
+template<typename T>
+struct success
+{
+    using value_type = T;
+
+    explicit success(value_type v);
+
+    ~success() = default;
+    success(const success&) = default;
+    success(success&&)      = default;
+    success& operator=(const success&) = default;
+    success& operator=(success&&)      = default;
+
+    template<typename U>
+    explicit success(U&& v);
+    template<typename U>
+    explicit success(success<U> v);
+
+    value_type&       get()       noexcept;
+    value_type const& get() const noexcept;
+};
+
+template<typename T>
+success<typename std::decay<T>::type> ok(T&& v);
+template<std::size_t N>
+success<std::string> ok(const char (&literal)[N])
+}
+```
+
+## Member Types
+
+```cpp
+using value_type = T;
+```
+
+The type of the success value.
+
+## Member Functions
+
+### Constructor
+
+```cpp
+explicit success(value_type v);
+```
+
+Constructs with a `value_type` argument.
+
+```cpp
+template<typename U>
+explicit success(U&& v);
+```
+
+Constructs with another type that can be converted to `value_type`.
+
+```cpp
+template<typename U>
+explicit success(success<U> v);
+```
+
+Constructs with another `success` type that can be converted to `value_type`.
+
+### `get()`
+
+```cpp
+value_type&       get()       noexcept;
+value_type const& get() const noexcept;
+```
+
+Accesses the stored value.
+
+## Non-Member Functions
+
+### `ok(T)`
+
+```cpp
+template<typename T>
+success<typename std::decay<T>::type> ok(T&& v);
+template<std::size_t N>
+success<std::string> ok(const char (&literal)[N]);
+```
+
+Constructs and returns a `success` type from a success value.
+
+Converts a string literal into `std::string`.
+
+# `success<reference_wrapper<T>>`
+
+Specialization of `success` for when the success value is a reference.
+
+```cpp
+namespace toml
+{
+template<typename T>
+struct success<std::reference_wrapper<T>>
+{
+    using value_type = T;
+
+    explicit success(std::reference_wrapper<value_type> v) noexcept;
+
+    value_type&       get()       noexcept;
+    value_type const& get() const noexcept;
+};
+}
+```
+
+## Member Types
+
+```cpp
+using value_type = T;
+```
+
+The type of the success value. It is `T` from `std::reference_wrapper<T>`, not the reference itself.
+
+### `get()`
+
+```cpp
+value_type&       get()       noexcept;
+value_type const& get() const noexcept;
+```
+
+Accesses the stored value.
+
+# failure
+
+A type that holds a failure value.
+
+```cpp
+namespace toml
+{
+template<typename T>
+struct failure
+{
+    using value_type = T;
+
+    explicit failure(value_type v);
+
+    ~failure() = default;
+    failure(const failure&) = default;
+    failure(failure&&)      = default;
+    failure& operator=(const failure&) = default;
+    failure& operator=(failure&&)      = default;
+
+    template<typename U>
+    explicit failure(U&& v);
+    template<typename U>
+    explicit failure(failure<U> v);
+
+    value_type&       get()       noexcept;
+    value_type const& get() const noexcept;
+};
+
+template<typename T>
+failure<typename std::decay<T>::type> err(T&& v);
+template<std::size_t N>
+failure<std::string> err(const char (&literal)[N]);
+}
+```
+
+## Member Types
+
+```cpp
+using value_type = T;
+```
+
+The type of the failure value.
+
+## Member Functions
+
+### Constructor
+
+```cpp
+explicit failure(value_type v);
+```
+
+Constructs with a `value_type` argument.
+
+```cpp
+template<typename U>
+explicit failure(U&& v);
+```
+
+Constructs with another type that can be converted to `value_type`.
+
+```cpp
+template<typename U>
+explicit failure(failure<U> v);
+```
+
+Constructs with another `failure` type that can be converted to `value_type`.
+
+### `get()`
+
+```cpp
+value_type&       get()       noexcept;
+value_type const& get() const noexcept;
+```
+
+Accesses the stored value.
+
+## Non-Member Functions
+
+### `err(T)`
+
+```cpp
+template<typename T>
+failure<typename std::decay<T>::type> err(T&& v);
+template<std::size_t N>
+failure<std::string> err(const char (&literal)[N]);
+```
+
+Constructs and returns a `failure` type from a failure value.
+
+Converts a string literal into `std::string`.
+
+# `failure<reference_wrapper<T>>`
+
+Specialization of `failure` for when the failure value is a reference.
+
+```cpp
+namespace toml
+{
+template<typename T>
+struct failure<std::reference_wrapper<T>>
+{
+    using value_type = T;
+
+    explicit failure(std::reference_wrapper<value_type> v) noexcept;
+
+    value_type&       get()       noexcept {return value.get();}
+    value_type const& get() const noexcept {return value.get();}
+};
+}
+```
+
+## Member Types
+
+```cpp
+using value_type = T;
+```
+
+The type of the failure value. It is `T` from `std::reference_wrapper<T>`, not the reference itself.
+
+### `get()`
+
+```cpp
+value_type&       get()       noexcept;
+value_type const& get() const noexcept;
+```
+
+Accesses the stored value.
+
+# result
+
+A type that holds either a success value or a failure value.
+
+```cpp
+namespace toml
+{
+template<typename T, typename E>
+struct result
+{
+    using success_type = success<T>;
+    using failure_type = failure<E>;
+    using value_type = typename success_type::value_type;
+    using error_type = typename failure_type::value_type;
+
+    result(success_type s);
+    result(failure_type f);
+
+    template<typename U>
+    result(success<U> s);
+    template<typename U>
+    result(failure<U> f);
+
