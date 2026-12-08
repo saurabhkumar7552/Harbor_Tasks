@@ -1,0 +1,21 @@
+dnsprobe (/opt/probe/dnsprobe built from /opt/probe/main.go; README.txt next to it):
+
+INVOCATION:
+- Single: dnsprobe [-keep] BIN SCENARIO.json (BIN=headscale binary; keeps temp dir on stderr if -keep; 4-min overall timeout). Batch: dnsprobe -batch DIR [-expected FILE|-record FILE] [-parallel N default 3] [-report FILE] [-retries N default 1] BIN — runs every DIR/*.json sorted.
+
+SCENARIO FILE (all keys optional):
+- config: YAML deep-merged over infra defaults; if top-level dns: present it REPLACES default dns block. Defaults: server_url http://127.0.0.1:<port> (overridable, need not be reachable), listen/metrics/grpc addrs, private.key/noise_private.key, 100.64.0.0/10 + fd7a:115c:a1e0::/48 sequential, stub DERP (disabled, derp.yaml), sqlite db.sqlite, headscale.sock 0770, log level info format json, empty file policy, dns {magic_dns:true, base_domain:tailnet.example, nameservers.global:[1.1.1.1]}, logtail disabled.
+- raw_config: full config text used verbatim instead of merging.
+- files {name:content}: written into workdir before start (for relative paths e.g. dns.extra_records_path).
+- env: extra env for every headscale process (base PATH,HOME=dir,TZ=UTC,NO_COLOR=1).
+- mode: serve (default) | configtest (runs BIN configtest, prints exit+logs).
+- users: created via CLI after server up (users create, 5 retries).
+- mask_suffix true: suffixRe ^(.+)-[a-z0-9]{8}(\..*)?$ -> $1-XXXX$2 applied to SelfName, Peers, list given_name.
+- steps (in order): register {user,hostname,os default linux} new keys+fresh preauth key, prints {accepted:true|false}; reregister {node=N registration-order index,hostname?} same keys + new preauth key; map {node, settle_ms sleep-first, wait_ms poll until projection differs from this node's previous map up to wait_ms} full streaming map projected; hostname {node,hostname} non-streaming map update; rename {node,name} BIN nodes rename -i <id>; write {file,content} in-place; replace {file,content} via file.swap+rename; remove {file}; list -> nodes list (name,given_name,user); sleep {wait_ms}.
+
+COMPARED OUTPUTS:
+- serve: {start:{ok,exit,logs}, steps:[{i,op,...}]}; no steps if start.ok false. Per-op: register/reregister {result:{accepted}} (+update_error, error=register request failed); map {map:{Domain,DNSConfig,SelfName,Peers}} (DNSConfig=tailcfg.DNSConfig as generic JSON +Routes/ReverseZones rewrite; null if absent; peers=[] when none); hostname no output unless error; rename {exit}; list {nodes:[{name,given_name,user}] or {error}}; write/replace/remove only error on failure; sleep none; unknown op error. configtest: {exit,logs}. logs/server_errors = logSummary only.
+- batch: normalise() JSON round-trip then reflect.DeepEqual(got, expected[id]); retry up to retries on mismatch; -record writes {id:result}; -report writes {total,passed,failed,first_diffs(up to 12, 40 names on stdout)}.
+
+ORDERING/PREFIX-INSENSITIVE COMPARISON:
+- ExtraRecords sorted by Name,Type,Value (sortedRecords). Peers names sorted. nodes list sorted by numeric id. Glob file list sorted. Multi-line log message lines sorted before level attach, and final multi-line record lines sorted and joined with ' // '. Reverse-DNS route names (.in-addr.arpa/.ip6.arpa with empty resolvers) NOT listed individually: sorted, hashed sha256, compared as {count, sha256_8=first 8 hex}; other Routes printed in full under Routes. register compares only accepted bool, refusal wording/HTTP status dropped. logSummary drops info/warn, keeps fatal/error/panic only; strips timestamps/callsites via JSON fields (level,message,error only) or console FTL/ERR/PNC parsing; strips ANSI; strips wrapper prefixes 'failed to load configuration.../loading configuration' via wrapperRe; unquotes console error= value. mask_suffix normalizes random 8-char uniqueness suffix to -XXXX.
