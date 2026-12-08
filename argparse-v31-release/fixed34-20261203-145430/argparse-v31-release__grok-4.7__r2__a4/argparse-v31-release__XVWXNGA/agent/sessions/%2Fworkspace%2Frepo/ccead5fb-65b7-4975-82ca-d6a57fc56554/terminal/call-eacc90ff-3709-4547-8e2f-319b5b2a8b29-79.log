@@ -1,0 +1,141 @@
+  return {false, s};
+}
+
+template <class T, auto Param>
+inline auto do_from_chars(std::string_view s) -> T {
+  T x;
+  auto [first, last] = pointer_range(s);
+  auto [ptr, ec] = std::from_chars(first, last, x, Param);
+  if (ec == std::errc()) {
+    if (ptr == last) {
+      return x;
+    }
+    throw std::invalid_argument{"pattern does not match to the end"};
+  }
+  if (ec == std::errc::invalid_argument) {
+    throw std::invalid_argument{"pattern not found"};
+  }
+  if (ec == std::errc::result_out_of_range) {
+    throw std::range_error{"not representable"};
+  }
+  return x; // unreachable
+}
+
+template <class T, auto Param = 0> struct parse_number {
+  auto operator()(std::string_view s) -> T {
+    return do_from_chars<T, Param>(s);
+  }
+};
+
+template <class T> struct parse_number<T, radix_16> {
+  auto operator()(std::string_view s) -> T {
+    if (auto [ok, rest] = consume_hex_prefix(s); ok) {
+      return do_from_chars<T, radix_16>(rest);
+    }
+    throw std::invalid_argument{"pattern not found"};
+  }
+};
+
+template <class T> struct parse_number<T> {
+  auto operator()(std::string_view s) -> T {
+    auto [ok, rest] = consume_hex_prefix(s);
+    if (ok) {
+      return do_from_chars<T, radix_16>(rest);
+    }
+    if (starts_with("0"sv, s)) {
+      return do_from_chars<T, radix_8>(rest);
+    }
+    return do_from_chars<T, radix_10>(rest);
+  }
+};
+
+namespace {
+
+template <class T> inline const auto generic_strtod = nullptr;
+template <> inline const auto generic_strtod<float> = strtof;
+template <> inline const auto generic_strtod<double> = strtod;
+template <> inline const auto generic_strtod<long double> = strtold;
+
+} // namespace
+
+template <class T> inline auto do_strtod(std::string const &s) -> T {
+  if (isspace(static_cast<unsigned char>(s[0])) || s[0] == '+') {
+    throw std::invalid_argument{"pattern not found"};
+  }
+
+  auto [first, last] = pointer_range(s);
+  char *ptr;
+
+  errno = 0;
+  auto x = generic_strtod<T>(first, &ptr);
+  if (errno == 0) {
+    if (ptr == last) {
+      return x;
+    }
+    throw std::invalid_argument{"pattern does not match to the end"};
+  }
+  if (errno == ERANGE) {
+    throw std::range_error{"not representable"};
+  }
+  return x; // unreachable
+}
+
+template <class T> struct parse_number<T, chars_format::general> {
+  auto operator()(std::string const &s) -> T {
+    if (auto r = consume_hex_prefix(s); r.is_hexadecimal) {
+      throw std::invalid_argument{
+          "chars_format::general does not parse hexfloat"};
+    }
+
+    return do_strtod<T>(s);
+  }
+};
+
+template <class T> struct parse_number<T, chars_format::hex> {
+  auto operator()(std::string const &s) -> T {
+    if (auto r = consume_hex_prefix(s); !r.is_hexadecimal) {
+      throw std::invalid_argument{"chars_format::hex parses hexfloat"};
+    }
+
+    return do_strtod<T>(s);
+  }
+};
+
+template <class T> struct parse_number<T, chars_format::scientific> {
+  auto operator()(std::string const &s) -> T {
+    if (auto r = consume_hex_prefix(s); r.is_hexadecimal) {
+      throw std::invalid_argument{
+          "chars_format::scientific does not parse hexfloat"};
+    }
+    if (s.find_first_of("eE") == std::string::npos) {
+      throw std::invalid_argument{
+          "chars_format::scientific requires exponent part"};
+    }
+
+    return do_strtod<T>(s);
+  }
+};
+
+template <class T> struct parse_number<T, chars_format::fixed> {
+  auto operator()(std::string const &s) -> T {
+    if (auto r = consume_hex_prefix(s); r.is_hexadecimal) {
+      throw std::invalid_argument{
+          "chars_format::fixed does not parse hexfloat"};
+    }
+    if (s.find_first_of("eE") != std::string::npos) {
+      throw std::invalid_argument{
+          "chars_format::fixed does not parse exponent part"};
+    }
+
+    return do_strtod<T>(s);
+  }
+};
+
+template <typename StrIt>
+std::string join(StrIt first, StrIt last, const std::string &separator) {
+  if (first == last) {
+    return "";
+  }
+  std::stringstream value;
+  value << *first;
+  ++first;

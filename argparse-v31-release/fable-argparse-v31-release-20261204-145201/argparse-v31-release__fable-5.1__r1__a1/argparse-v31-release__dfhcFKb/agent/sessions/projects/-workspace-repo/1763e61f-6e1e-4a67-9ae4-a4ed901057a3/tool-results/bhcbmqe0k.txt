@@ -1,0 +1,685 @@
+# argparse release notes: v3.0 and v3.1
+
+Taken from the GitHub release pages of the project.
+
+## v3.1 (2024-07-17)
+
+* Bug fix on choices. #310 
+* Fix for C++23 standard library module usage. #326 
+* Make clang `-fsanitize=unsigned-integer-overflow` happy #328 
+* Add ways to substitute strtof/strtod/strtold with custom functions #329 
+* Add a `ArgumentParser::add_hidden_alias_for()` method #330
+* Add `Argument::store_into()` functions #331
+* Add a `dry_run` argument to `Argument::consume()`, and change `ArgumentParser` private section to protected #332
+* Several bug fixes in usage, and improvement in usage and help #334    
+* Add a `Argument::hidden()` method to prevent an argument from appearing in usage or help #336
+* Add `Argument::store_into(std::vector<int> &var)` method #343 
+* Fix parsing of a program that accepts a positional argument with `1:*` cardinality followed by another positional argument with 1:1 #344 
+* Store ints #346
+* Add `Argument::store_into(std::set<int||string> &var)` method #348
+* Add Bazel support #352 
+* `do_from_chars()`: initialize variable to fix Coverity Scan warning #353
+* Module improvement. #357 
+* `parse_args()`: work around GCC 12 warning bug. #359  
+* Add argument name after 'Too few arguments' error #360 
+* Correct Parent Parser errors in README.md #361 
+* Allow to install when argparse is a subproject #364 
+
+## v3.0 (2023-11-06)
+
+## Features / Enhancements
+
+- Added support for `mutually_exclusive_arguments` #301,  [README](https://github.com/p-ranav/argparse#mutually-exclusive-group)
+- Added C++20 module #290
+- Added built-in `choices` argument support. #277, [README](https://github.com/p-ranav/argparse#restricting-the-set-of-values-for-an-argument)
+- Added support for binary notation, e.g., `0b101` #306
+- Added `is_subcommand_used` overload that accepts a subcommand parser #233
+- Added `exit_on_default_arguments` parameter to ArgumentParser #264
+- A (hide-from-help) suppress flag for subcommands #273
+- Allowed check to see if ArgumentParser has parsed values https://github.com/p-ranav/argparse/pull/218
+- Implemented column-aligned multi-line help message for arguments #259
+
+## Fixes
+
+- Marked `ArgumentParser` copy and move constructors as deleted #304
+- Fixed error text when multiple positional arguments are expected https://github.com/p-ranav/argparse/pull/209
+- Fixed `std::string_view` being identified as a container https://github.com/p-ranav/argparse/pull/229
+- Fixed crash with `char[]` default values #253
+- Resolves a `std::numeric_limits<std::size_t>::max)()}` error #263
+- Fixed issue #248: Align multiline help messages #268
+- Various maintenance fixes #254
+
+## Other
+- Added `clang-tidy` to PRs https://github.com/p-ranav/argparse/pull/215
+- No install when used as third party #231
+- Install cmake export file in CMAKE_INSTALL_DIR #255
+- CMakefile: Use `-Wpedantic`, `-Werror` and `-Wextra` for compilation in gcc. Fixed warnings #292
+- Updates to README cmake FetchContent section #293
+- More descriptive parse_number errors #297
+
+# Interface notes for argparse v3.1
+
+These notes list what our test code (the v3.1 `test/` directory) relies on. `RELEASE-NOTES.md` is the project's list of changes for
+v3.0 and v3.1 and `README-3.1.md` is the project's documentation of the finished release; where the two are silent the behaviour is
+that of the existing library.
+
+## Files
+
+- The library is the single header `include/argparse/argparse.hpp`, included as `<argparse/argparse.hpp>`. `module/argparse.cppm`
+  (the C++20 module) and the Bazel/Conan/CMake packaging are not tested.
+- Our tests are compiled as C++17 together with the doctest header `test/doctest.hpp`; they use `argparse::ArgumentParser`,
+  `argparse::Argument` and the free names `argparse::nargs_pattern`, `argparse::default_arguments`.
+
+## Behaviour the tests check
+
+- `ArgumentParser` is explicitly convertible to `bool` after `parse_args`/`parse_known_args`: it is `true` when at least one of its
+  arguments (or the subcommand it dispatched to) was used on the command line, and `false` when nothing was used, including for a
+  parser that only saw unknown arguments. A subparser that was not selected stays `false`.
+- `ArgumentParser` copy and move construction and assignment are deleted; a subparser is registered by reference with
+  `add_subparser(parser)` and the registered object itself is the one that is filled in by parsing.
+- The error for an option that gets fewer values than its `nargs` asks for is `Too few arguments for '--name'.` (the name as
+  it was written on the command line).
+
+## Number scanning (`Argument::scan<Spec, T>()`)
+
+- `'d'` decimal, `'i'` auto-detected (a `0x`/`0X` prefix is hexadecimal, a `0b`/`0B` prefix is binary, a leading `0` is octal, otherwise
+  decimal), `'o'` octal, `'u'` unsigned decimal, `'x'`/`'X'` hexadecimal, and the new `'b'` binary; `'a'`, `'e'`, `'f'`, `'g'` are
+  the floating point forms. Binary notation means digits `0` and `1` after a `0b` or `0B` prefix (`scan<'b', T>` and `scan<'i', T>`
+  accept `0b101`).
+- `'x'`/`'X'` accept hexadecimal digits with or without a `0x` prefix: `1a` and `0x1a` both give 26, also for every element of a
+  `nargs(1, N)` list.
+- A value that is not a valid number in the requested form (a `+` sign, surrounding white space, trailing characters, a binary prefix
+  given to a floating point spec) throws `std::invalid_argument`; a value that does not fit in `T` throws `std::range_error`.
+- Tokens that start with `-` keep the existing rule of the library: a `-` followed by a plain decimal literal (`-1`, `-39`, `-128`,
+  `-0.12`) is taken as a value, while any other token starting with `-` (`-003`, `-0777`, `-0x1`, `-0X2A`, `-0b101`, `-0x0.12p1`)
+  looks like an option and gives an unknown-option `std::runtime_error`. A negative value that was taken as a value but cannot be
+  scanned in the requested form throws `std::invalid_argument` (not `std::range_error`): for example `-1` for `scan<'x', unsigned>`
+  and `-39` or `-135` for `scan<'d', T>` with an unsigned `T`.
+
+## Messages and layouts the tests check
+
+Errors are `std::runtime_error` unless said otherwise.
+
+- Constructor: `ArgumentParser(program_name = {}, version = "1.0", default_arguments = default_arguments::all,
+  exit_on_default_arguments = true, std::ostream &os = std::cout)`. Output of `--help` and `--version` is written to `os`;
+  `--version` prints the version string and a newline (`"1.0\n"`); with `exit_on_default_arguments` false the program is not exited.
+- `choices()` with no value throws `Zero choices provided` at the call. A default value that is not one of the choices throws
+  `Invalid default value "yellow" - allowed options: {red, green, blue}` from `parse_args`; a command-line value that is not one
+  throws `Invalid argument "red2" - allowed options: {red, green, blue}`.
+- An argument that has a default value may be given without a value: `-g` followed by another option, or at the end of the command
+  line, is used with its default value; `-g other` consumes `other` and replaces the default. (`-inc_chr -lo my.log` with a default
+  on `-inc_chr` and a positional `filename` gives `-inc_chr` its default and `my.log` goes to `filename`.)
+  This does not apply to an argument marked `.required()`: as in 2.9, a required option that is given on the command line with no
+  value makes `parse_args` throw `-o: no value provided.` (the name as written), even when it has a default value
+  (`add_argument("--output", "-o").required().default_value(std::string("filename"))` with `./main -o`). A required option with a
+  default that is not given at all still takes its default.
+- A positional token that no positional argument can take:
+  - the parser has no positional arguments (and no subcommands): `Zero positional arguments expected`, followed by
+    `, did you mean ` + the first optional argument, in declaration order, that has not been used yet and takes a value + ` VAR`,
+    when there is one. The optional argument is written with all its names joined by `/` (`-a/--number-of-apples VAR`), and `VAR` is
+    its metavar when it has one. Example: arguments `-a -b`, input `1 2` gives `Zero positional arguments expected, did you mean -a VAR`;
+    flags that were already given (also inside a compound like `-abc`) and used arguments are skipped.
+  - the parser has positional arguments but they are all filled: `Maximum number of positional arguments exceeded, failed to parse '3'`
+    with the first token that did not fit.
+  - the parser has subcommands and the token is none of them: `Failed to parse 'tote', did you mean 'notes'` where the suggestion is
+    the registered subcommand with the smallest Levenshtein distance to the token (ties go to the one that sorts first by name).
+- `Too few arguments for '--config'.` as in the section above.
+- The error for an argument that ends up with the wrong number of values (`<count> argument(s) expected. <n> provided.`, and the
+  `1 to 3` / `1 or more` forms) always starts with a name and `: `: the name as it was written on the command line, or, when the
+  argument was not given at all, its first declared name. A required positional `input` that is missing gives
+  `input: 1 argument(s) expected. 0 provided.`.
+- `store_into(T &var)` works for every integral type `T`, not only `int` (for example `uint8_t`): a default value of that type
+  (`default_value((uint8_t)3)`) is copied into the variable, and a command-line value is parsed as a decimal number (`5` stores 5).
+- `parser.at<argparse::ArgumentParser>("fly")` returns the registered subparser; an unknown name throws `std::logic_error`
+  `No such subparser: fly`. `parser.at<argparse::Argument>(name)` (the default) is the same as `parser[name]`.
+- Usage line (`parser.usage()`): arguments that may be repeated (`append()`) end in `...` (`Usage: program [--help] [--version] [-a]...`);
+  an argument with `nargs(2)` and a metavar such as `<x> <y>` shows the metavar once (`[-foo <x> <y>]`); hidden arguments are left out.
+- Help line layout: each argument line is its name column (two-space indent, names, metavar) padded with spaces to the width of
+  the parser's longest name column, then exactly two spaces (no tab), then the help text. With only `--help`, `--version` and a
+  flag `-a` with help `help_a`, the line is `  -a             help_a ` followed by the newline (the column is as wide as
+  `  -v, --version`). As in 2.9, a non-empty help text is always followed by one space (before any `[nargs...]`, `[default: ...]`
+  or `[required]` tag, and also when no tag follows), so such a line ends in a space before its `\n`. Every further line
+  of a multi-line help text starts at the same column as the first. The sample outputs in `README-3.1.md` show a tab or a single
+  space there; the tests follow this rule.
+- Help (`std::cout << parser`): an argument that may be repeated gets `[may be repeated]` at the end of its description line, after
+  `[default: ...]` or `[required]` and one space when one of those is present. Arguments added after `add_group("Name")` are listed
+  after the other optional arguments under a blank line and the heading `Name (detailed usage):`; the usage line lists them with
+  the others unless `set_usage_max_line_width(...)` makes it wrap, where each group starts a new line headed `Name:`.
+    88   1278   8278 spec/INTERFACE-NOTES.md
+  1439   5007  46436 spec/README-3.1.md
+    59    393   3026 spec/RELEASE-NOTES.md
+  1652   5284  52842 repo/include/argparse/argparse.hpp
+  1143   4018  36474 repo/README.md
+  4381  15980 147056 total
+repo:
+CMakeLists.txt
+CONTRIBUTING.md
+LICENSE
+README.md
+clang_format.bash
+conanfile.py
+include
+packaging
+samples
+test
+tools
+
+repo/test:
+CMakeLists.txt
+README.md
+doctest.hpp
+main.cpp
+test_actions.cpp
+test_append.cpp
+test_compound_arguments.cpp
+test_const_correct.cpp
+test_container_arguments.cpp
+test_default_args.cpp
+test_equals_form.cpp
+test_get.cpp
+test_help.cpp
+test_invalid_arguments.cpp
+test_is_used.cpp
+test_issue_37.cpp
+test_negative_numbers.cpp
+test_optional_arguments.cpp
+test_parent_parsers.cpp
+test_parse_args.cpp
+test_parse_known_args.cpp
+test_positional_arguments.cpp
+test_prefix_chars.cpp
+test_repr.cpp
+test_required_arguments.cpp
+test_scan.cpp
+test_subparsers.cpp
+test_utility.hpp
+test_value_semantics.cpp
+test_version.cpp
+6d5
+<   <img src="https://travis-ci.org/p-ranav/argparse.svg?branch=master" alt="travis"/>
+10c9
+<   <img src="https://img.shields.io/badge/version-2.9-blue.svg?cacheSeconds=2592000" alt="version"/>
+---
+>   <img src="https://img.shields.io/badge/version-3.1-blue.svg?cacheSeconds=2592000" alt="version"/>
+28a28,29
+>           *    [Mutually Exclusive Group](#mutually-exclusive-group)
+>      *    [Storing values into variables](#store-into)
+40a42,43
+>      *    [Hidden argument and alias](#hidden-argument-alias)
+>      *    [ArgumentParser in bool Context](#argumentparser-in-bool-context)
+47a51,53
+>      *    [Advanced usage formatting](#advanced-usage-formatting)
+> *    [Developer Notes](#developer-notes)
+>      *    [Copying and Moving](#copying-and-moving)
+69a76,77
+> **NOTE:** There are optional third and fourth arguments to the `ArgumentParser` which control default arguments. Example: `argparse::ArgumentParser program("libfoo", "1.9.0", default_arguments::help, false);` See [Default Arguments](#default-arguments), below.
+> 
+96c104
+<   catch (const std::runtime_error& err) {
+---
+>   catch (const std::exception& err) {
+99c107
+<     std::exit(1);
+---
+>     return 1;
+138c146
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+158a167,191
+> #### Flag
+> 
+> When defining flag arguments, you can use the shorthand `flag()` which is the same as `default_value(false).implicit_value(true)`. 
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> program.add_argument("--verbose")
+>   .help("increase output verbosity")
+>   .flag();
+> 
+> try {
+>   program.parse_args(argc, argv);
+> }
+> catch (const std::exception& err) {
+>   std::cerr << err.what() << std::endl;
+>   std::cerr << program;
+>   std::exit(1);
+> }
+> 
+> if (program["--verbose"] == true) {
+>   std::cout << "Verbosity enabled" << std::endl;
+> }
+> ```
+> 
+204c237
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+227c260
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+255a289,357
+> #### Mutually Exclusive Group
+> 
+> Create a mutually exclusive group using `program.add_mutually_exclusive_group(required = false)`. `argparse`` will make sure that only one of the arguments in the mutually exclusive group was present on the command line:
+> 
+> ```cpp
+> auto &group = program.add_mutually_exclusive_group();
+> group.add_argument("--first");
+> group.add_argument("--second");
+> ```
+> 
+> with the following usage will yield an error:
+> 
+> ```console
+> foo@bar:/home/dev/$ ./main --first 1 --second 2
+> Argument '--second VAR' not allowed with '--first VAR'
+> ```
+> 
+> The `add_mutually_exclusive_group()` function also accepts a `required` argument, to indicate that at least one of the mutually exclusive arguments is required:
+> 
+> ```cpp
+> auto &group = program.add_mutually_exclusive_group(true);
+> group.add_argument("--first");
+> group.add_argument("--second");
+> ```
+> 
+> with the following usage will yield an error:
+> 
+> ```console
+> foo@bar:/home/dev/$ ./main
+> One of the arguments '--first VAR' or '--second VAR' is required
+> ```
+> 
+> ### Storing values into variables
+> 
+> It is possible to bind arguments to a variable storing their value, as an
+> alternative to explicitly calling ``program.get<T>(arg_name)`` or ``program[arg_name]``
+> 
+> This is currently implementeted for variables of type ``bool`` (this also
+> implicitly calls ``flag()``), ``int``, ``double``, ``std::string``,
+> ``std::vector<std::string>`` and ``std::vector<int>``.
+> If the argument is not specified in the command
+> line, the default value (if set) is set into the variable.
+> 
+> ```cpp
+> bool flagvar = false;
+> program.add_argument("--flagvar").store_into(flagvar);
+> 
+> int intvar = 0;
+> program.add_argument("--intvar").store_into(intvar);
+> 
+> double doublevar = 0;
+> program.add_argument("--doublevar").store_into(doublevar);
+> 
+> std::string strvar;
+> program.add_argument("--strvar").store_into(strvar);
+> 
+> std::vector<std::string> strvar_repeated;
+> program.add_argument("--strvar-repeated").append().store_into(strvar_repeated);
+> 
+> std::vector<std::string> strvar_multi_valued;
+> program.add_argument("--strvar-multi-valued").nargs(2).store_into(strvar_multi_valued);
+> 
+> std::vector<int> intvar_repeated;
+> program.add_argument("--intvar-repeated").append().store_into(intvar_repeated);
+> 
+> std::vector<int> intvar_multi_valued;
+> program.add_argument("--intvar-multi-valued").nargs(2).store_into(intvar_multi_valued);
+> ```
+> 
+275c377
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+308c410
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+389c491
+<   --verbose     	
+---
+>   --verbose
+408c510
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+437c539
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+492c594
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+552c654
+< | 'i'        | `std::from_chars` grammar with base == 0  |
+---
+> | 'i'        | `std::from_chars` grammar with base == 10 |
+559c661,663
+< `argparse` provides predefined arguments and actions for `-h`/`--help` and `-v`/`--version`. These default actions exit the program after displaying a help or version message, respectively. These defaults arguments can be disabled during `ArgumentParser` creation so that you can handle these arguments in your own way. (Note that a program name and version must be included when choosing default arguments.)
+---
+> `argparse` provides predefined arguments and actions for `-h`/`--help` and `-v`/`--version`. By default, these actions will **exit** the program after displaying a help or version message, respectively. This exit does not call destructors, skipping clean-up of taken resources.
+> 
+> These default arguments can be disabled during `ArgumentParser` creation so that you can handle these arguments in your own way. (Note that a program name and version must be included when choosing default arguments.)
+577a682,687
+> The default arguments can be used while disabling the default exit with these arguments. This forth argument to `ArgumentParser` (`exit_on_default_arguments`) is a bool flag with a default **true** value. The following call will retain `--help` and `--version`, but will not exit when those arguments are used.
+> 
+> ```cpp
+> argparse::ArgumentParser program("test", "1.0", default_arguments::all, false)
+> ```
+> 
+597c707
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+644c754
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+687c797,799
+< Sometimes, several parsers share a common set of arguments. Rather than repeating the definitions of these arguments, a single parser with all the common arguments can be added as a parent to another ArgumentParser instance. The ```.add_parents``` method takes a list of ArgumentParser objects, collects all the positional and optional actions from them, and adds these actions to the ArgumentParser object being constructed:
+---
+> A parser may use arguments that could be used by other parsers.
+> 
+> These shared arguments can be added to a parser which is then used as a "parent" for parsers which also need those arguments. One or more parent parsers may be added to a parser with `.add_parents`. The positional and optional arguments in each parent is added to the child parser.
+690,691c802,803
+< argparse::ArgumentParser parent_parser("main");
+< parent_parser.add_argument("--parent")
+---
+> argparse::ArgumentParser surface_parser("surface", "1.0", argparse::default_arguments::none);
+> surface_parser.add_argument("--area")
+695,698c807,810
+< argparse::ArgumentParser foo_parser("foo");
+< foo_parser.add_argument("foo");
+< foo_parser.add_parents(parent_parser);
+< foo_parser.parse_args({ "./main", "--parent", "2", "XXX" });   // parent = 2, foo = XXX
+---
+> argparse::ArgumentParser floor_parser("floor");
+> floor_parser.add_argument("tile_size").scan<'i', int>();
+> floor_parser.add_parents(surface_parser);
+> floor_parser.parse_args({ "./main", "--area", "200", "12" });  // --area = 200, tile_size = 12
+700,702c812,815
+< argparse::ArgumentParser bar_parser("bar");
+< bar_parser.add_argument("--bar");
+< bar_parser.parse_args({ "./main", "--bar", "YYY" });           // bar = YYY
+---
+> argparse::ArgumentParser ceiling_parser("ceiling");
+> ceiling_parser.add_argument("--color");
+> ceiling_parser.add_parents(surface_parser);
+> ceiling_parser.parse_args({ "./main", "--color", "gray" });  // --area = 0, --color = "gray"
+705c818,820
+< Note You must fully initialize the parsers before passing them via ```.add_parents```. If you change the parent parsers after the child parser, those changes will not be reflected in the child.
+---
+> Changes made to parents after they are added to a parser are not reflected in any child parsers. Completely initialize parent parsers before adding them to a parser.
+> 
+> Each parser will have the standard set of default arguments. Disable the default arguments in parent parsers to avoid duplicate help output.
+765c880
+<   catch (const std::runtime_error& err) {
+---
+>   catch (const std::exception& err) {
+768c883
+<     std::exit(1);
+---
+>     return 1;
+827c942,989
+< Additionally, every parser has a `.is_subcommand_used("<command_name>")` member function to check if a subcommand was used. 
+---
+> Additionally, every parser has the `.is_subcommand_used("<command_name>")` and `.is_subcommand_used(subparser)` member functions to check if a subcommand was used. 
+> 
+> Sometimes there may be a need to hide part of the subcommands from the user
+> by suppressing information about them in an help message. To do this,
+> ```ArgumentParser``` contains the method ```.set_suppress(bool suppress)```:
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> argparse::ArgumentParser hidden_cmd("hidden");
+> hidden_cmd.add_argument("files").remaining();
+> hidden_cmd.set_suppress(true);
+> 
+> program.add_subparser(hidden_cmd);
+> ```
+> 
+> ```console
+> foo@bar:/home/dev/$ ./main -h
+> Usage: test [--help] [--version] {}
+> 
+> Optional arguments:
+>   -h, --help    shows help message and exits
+>   -v, --version prints version information and exits
+> 
+> foo@bar:/home/dev/$ ./main hidden -h
+> Usage: hidden [--help] [--version] files
+> 
+> Positional arguments:
+>   files         [nargs: 0 or more]
+> 
+> Optional arguments:
+>   -h, --help    shows help message and exits
+>   -v, --version prints version information and exits
+> ```
+> 
+> ### Getting Argument and Subparser Instances
+> 
+> ```Argument``` and ```ArgumentParser``` instances added to an ```ArgumentParser``` can be retrieved with ```.at<T>()```. The default return type is ```Argument```.
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> program.add_argument("--dir");
+> program.at("--dir").default_value(std::string("/home/user"));
+> 
+> program.add_subparser(argparse::ArgumentParser{"walk"});
+> program.at<argparse::ArgumentParser>("walk").add_argument("depth");
+> ```
+851c1013,1045
+< ### Custom Prefix Characters 
+---
+> ### Hidden argument and alias
+> 
+> It is sometimes desirable to offer an alias for an argument, but without it
+> appearing it in the usage. For example, to phase out a deprecated wording of
+> an argument while not breaking backwards compatible. This can be done with
+> the ``ArgumentParser::add_hidden_alias_for()` method.
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> auto &arg = program.add_argument("--suppress").flag();
+> program.add_hidden_alias_for(arg, "--supress"); // old misspelled alias
+> ```
+> 
+> The ``Argument::hidden()`` method can also be used to prevent a (generally
+> optional) argument from appearing in the usage or help.
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> program.add_argument("--non-documented").flag().hidden();
+> ```
+> 
+> This can also be used on positional arguments, but in that later case it only
+> makes sense in practice for the last ones.
+> 
+> ### ArgumentParser in bool Context
+> 
+> An `ArgumentParser` is `false` until it (or one of its subparsers) have extracted
+> known value(s) with `.parse_args` or `.parse_known_args`. When using `.parse_known_args`,
+> unknown arguments will not make a parser `true`.
+> 
+> ### Custom Prefix Characters
+872c1066
+<   catch (const std::runtime_error& err) {
+---
+>   catch (const std::exception& err) {
+875c1069
+<     std::exit(1);
+---
+>     return 1;
+920c1114
+<   catch (const std::runtime_error& err) {
+---
+>   catch (const std::exception& err) {
+923c1117
+<     std::exit(1);
+---
+>     return 1;
+961c1155
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+997c1191
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+1028,1034c1222
+<   .action([](const std::string& value) {
+<     static const std::vector<std::string> choices = { "foo", "bar", "baz" };
+<     if (std::find(choices.begin(), choices.end(), value) != choices.end()) {
+<       return value;
+<     }
+<     return std::string{ "baz" };
+<   });
+---
+>   .choices("foo", "bar", "baz");
+1039c1227
+< catch (const std::runtime_error& err) {
+---
+> catch (const std::exception& err) {
+1051c1239,1266
+< baz
+---
+> Invalid argument "fex" - allowed options: {foo, bar, baz}
+> ```
+> 
+> Using choices also works with integer types, e.g.,
+> 
+> ```cpp
+> argparse::ArgumentParser program("test");
+> 
+> program.add_argument("input")
+>   .default_value(0)
+>   .choices(0, 1, 2, 3, 4, 5);
+> 
+> try {
+>   program.parse_args(argc, argv);
+> }
+> catch (const std::exception& err) {
+>   std::cerr << err.what() << std::endl;
+>   std::cerr << program;
+>   std::exit(1);
+> }
+> 
+> auto input = program.get("input");
+> std::cout << input << std::endl;
+> ```
+> 
+> ```console
+> foo@bar:/home/dev/$ ./main 6
+> Invalid argument "6" - allowed options: {0, 1, 2, 3, 4, 5}
+1054c1269
+< ## Using `option=value` syntax
+---
+> ### Using `option=value` syntax
+1068c1283
+<   catch (const std::runtime_error& err) {
+---
+>   catch (const std::exception& err) {
+1071c1286
+<     std::exit(1);
+---
+>     return 1;
+1089a1305,1372
+> ### Advanced usage formatting
+> 
+> By default usage is reported on a single line.
+> 
+> The ``ArgumentParser::set_usage_max_line_width(width)`` method can be used
+> to display the usage() on multiple lines, by defining the maximum line width.
+> 
+> It can be combined with a call to ``ArgumentParser::set_usage_break_on_mutex()``
+> to ask grouped mutually exclusive arguments to be displayed on a separate line.
+> 
+> ``ArgumentParser::add_usage_newline()`` can also be used to force the next
+> argument to be displayed on a new line in the usage output.
+> 
+> The following snippet
+> 
+> ```cpp
+>     argparse::ArgumentParser program("program");
+>     program.set_usage_max_line_width(80);
+>     program.set_usage_break_on_mutex();
+>     program.add_argument("--quite-long-option-name").flag();
+>     auto &group = program.add_mutually_exclusive_group();
+>     group.add_argument("-a").flag();
+>     group.add_argument("-b").flag();
+>     program.add_argument("-c").flag();
+>     program.add_argument("--another-one").flag();
+>     program.add_argument("-d").flag();
+>     program.add_argument("--yet-another-long-one").flag();
+>     program.add_argument("--will-go-on-new-line").flag();
+>     program.add_usage_newline();
+>     program.add_argument("--new-line").flag();
+>     std::cout << program.usage() << std::endl;
+> ```
+> 
+> will display:
+> ```console
+> Usage: program [--help] [--version] [--quite-long-option-name]
+>                [[-a]|[-b]]
+>                [-c] [--another-one] [-d] [--yet-another-long-one]
+>                [--will-go-on-new-line]
+>                [--new-line]
+> ```
+> 
+> Furthermore arguments can be separated into several groups by calling
+> ``ArgumentParser::add_group(group_name)``. Only optional arguments should
+> be specified after the first call to add_group().
+> 
+> ```cpp
+>     argparse::ArgumentParser program("program");
+>     program.set_usage_max_line_width(80);
+>     program.add_argument("-a").flag().help("help_a");
+>     program.add_group("Advanced options");
+>     program.add_argument("-b").flag().help("help_b");
+> ```
+> 
+> will display:
+> ```console
+> Usage: program [--help] [--version] [-a]
+> 
+> Advanced options:
+>                [-b]
+> ```
+> 
+> ## Developer Notes
+> 
+> ### Copying and Moving
+> 
+> `argparse::ArgumentParser` is intended to be used in a single function - setup everything and parse arguments in one place. Attempting to move or copy invalidates internal references (issue #260). Thus, starting with v3.0, `argparse::ArgumentParser` copy and move constructors are marked as `delete`.
+> 
+1095c1378
+< cmake_minimum_required(VERSION 3.11)
+---
+> cmake_minimum_required(VERSION 3.14)
+1110a1394,1406
+> ## Bazel Integration
+> 
+> Add an `http_archive` in WORKSPACE.bazel, for example
+> 
+> ```starlark
+> http_archive(
+>     name = "argparse",
+>     sha256 = "674e724c2702f0bfef1619161815257a407e1babce30d908327729fba6ce4124",
+>     strip_prefix = "argparse-3.1",
+>     url = "https://github.com/p-ranav/argparse/archive/refs/tags/v3.1.zip",
+> )
+> ```
+> 
+1137c1433
+< | MSVC >= 14.16        | Microsoft STL    | Visual Studio 2017 |
+---
+> | MSVC >= 16.8         | Microsoft STL    | Visual Studio 2019 |

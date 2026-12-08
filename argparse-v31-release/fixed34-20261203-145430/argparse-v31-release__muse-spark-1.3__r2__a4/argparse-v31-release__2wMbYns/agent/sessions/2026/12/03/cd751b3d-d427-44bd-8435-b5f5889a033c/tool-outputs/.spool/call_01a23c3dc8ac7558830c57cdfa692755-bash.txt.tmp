@@ -1,0 +1,294 @@
+/workspace/repo/test/test_invalid_arguments.cpp:39:                         "Unknown argument: -om", std::runtime_error);
+/workspace/repo/test/test_parse_args.cpp:10:                         "Too few arguments for '--config'.",
+/workspace/repo/test/test_positional_arguments.cpp:21:                         "1 argument(s) expected. 0 provided.",
+/workspace/repo/test/test_positional_arguments.cpp:241:TEST_CASE("Reversed order nargs is not allowed" *
+/workspace/repo/test/test_scan.cpp:33:  SUBCASE("left-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:38:  SUBCASE("right-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:43:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:75:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:102:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:159:  SUBCASE("left-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:164:  SUBCASE("right-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:169:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:206:  SUBCASE("left-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:211:  SUBCASE("right-padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:216:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:221:  SUBCASE("plus sign after padding is not allowed") {
+/workspace/repo/test/test_scan.cpp:226:  SUBCASE("hexfloat is not allowed") {
+/workspace/repo/test/test_scan.cpp:260:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:265:  SUBCASE("general format is not allowed") {
+/workspace/repo/test/test_scan.cpp:292:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:297:  SUBCASE("fixed format is not allowed") {
+/workspace/repo/test/test_scan.cpp:302:  SUBCASE("hexfloat is not allowed") {
+/workspace/repo/test/test_scan.cpp:334:  SUBCASE("plus sign is not allowed") {
+/workspace/repo/test/test_scan.cpp:339:  SUBCASE("scientific format is not allowed") {
+/workspace/repo/test/test_scan.cpp:344:  SUBCASE("hexfloat is not allowed") {
+/workspace/repo/test/test_subparsers.cpp:80:        "Unknown argument: --verbose", std::runtime_error);
+/workspace/repo/test/test_subparsers.cpp:113:        "Unknown argument: --verbose", std::runtime_error);
+/workspace/repo/test/test_version.cpp:19:                         "Unknown argument: --version", std::runtime_error);
+===
+#include <argparse/argparse.hpp>
+#include <cmath>
+#include <doctest.hpp>
+
+using doctest::test_suite;
+
+TEST_CASE("Add subparsers" * test_suite("subparsers")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output");
+
+  argparse::ArgumentParser command_1("add");
+  command_1.add_argument("file").nargs(2);
+
+  argparse::ArgumentParser command_2("clean");
+
+  program.add_subparser(command_1);
+  program.add_subparser(command_2);
+
+  program.parse_args({"test", "--output", "thrust_profile.csv"});
+  REQUIRE(program.is_subcommand_used("add") == false);
+  REQUIRE(program.get("--output") == "thrust_profile.csv");
+}
+
+TEST_CASE("Parse subparser command" * test_suite("subparsers")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output");
+
+  argparse::ArgumentParser command_1("add");
+  command_1.add_argument("file").nargs(2);
+
+  argparse::ArgumentParser command_2("clean");
+  command_2.add_argument("--fullclean")
+      .default_value(false)
+      .implicit_value(true);
+
+  program.add_subparser(command_1);
+  program.add_subparser(command_2);
+
+  SUBCASE("command 1") {
+    program.parse_args({"test", "add", "file1.txt", "file2.txt"});
+    REQUIRE(program.is_subcommand_used("add") == true);
+    REQUIRE(command_1.is_used("file"));
+    REQUIRE((command_1.get<std::vector<std::string>>("file") ==
+             std::vector<std::string>{"file1.txt", "file2.txt"}));
+  }
+
+  SUBCASE("command 2") {
+    program.parse_args({"test", "clean", "--fullclean"});
+    REQUIRE(program.is_subcommand_used("clean") == true);
+    REQUIRE(command_2.get<bool>("--fullclean") == true);
+  }
+}
+
+TEST_CASE("Parse subparser command with optional argument" *
+          test_suite("subparsers")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--verbose").default_value(false).implicit_value(true);
+
+  argparse::ArgumentParser command_1("add");
+  command_1.add_argument("file");
+
+  argparse::ArgumentParser command_2("clean");
+  command_2.add_argument("--fullclean")
+      .default_value(false)
+      .implicit_value(true);
+
+  program.add_subparser(command_1);
+  program.add_subparser(command_2);
+
+  SUBCASE("Optional argument BEFORE subcommand") {
+    program.parse_args({"test", "--verbose", "clean", "--fullclean"});
+    REQUIRE(program.is_subcommand_used("clean") == true);
+    REQUIRE(program.get<bool>("--verbose") == true);
+    REQUIRE(command_2.get<bool>("--fullclean") == true);
+  }
+
+  SUBCASE("Optional argument AFTER subcommand") {
+    REQUIRE_THROWS_WITH_AS(
+        program.parse_args({"test", "clean", "--fullclean", "--verbose"}),
+        "Unknown argument: --verbose", std::runtime_error);
+  }
+}
+
+TEST_CASE("Parse subparser command with parent parser" *
+          test_suite("subparsers")) {
+  argparse::ArgumentParser program("test");
+
+  argparse::ArgumentParser parent("parent");
+  parent.add_argument("--verbose").default_value(false).implicit_value(true);
+  program.add_parents(parent);
+
+  argparse::ArgumentParser command_1("add");
+  command_1.add_argument("file");
+
+  argparse::ArgumentParser command_2("clean");
+  command_2.add_argument("--fullclean")
+      .default_value(false)
+      .implicit_value(true);
+
+  program.add_subparser(command_1);
+  program.add_subparser(command_2);
+
+  SUBCASE("Optional argument BEFORE subcommand") {
+    program.parse_args({"test", "--verbose", "clean", "--fullclean"});
+    REQUIRE(program.is_subcommand_used("clean") == true);
+    REQUIRE(program.get<bool>("--verbose") == true);
+    REQUIRE(command_2.get<bool>("--fullclean") == true);
+  }
+
+  SUBCASE("Optional argument AFTER subcommand") {
+    REQUIRE_THROWS_WITH_AS(
+        program.parse_args({"test", "clean", "--fullclean", "--verbose"}),
+        "Unknown argument: --verbose", std::runtime_error);
+  }
+}
+
+TEST_CASE("Parse git commands" * test_suite("subparsers")) {
+  argparse::ArgumentParser program("git");
+
+  argparse::ArgumentParser add_command("add");
+  add_command.add_argument("files").remaining();
+
+  argparse::ArgumentParser commit_command("commit");
+  commit_command.add_argument("-a").default_value(false).implicit_value(true);
+
+  commit_command.add_argument("-m");
+
+  argparse::ArgumentParser catfile_command("cat-file");
+  catfile_command.add_argument("-t");
+  catfile_command.add_argument("-p");
+
+  argparse::ArgumentParser submodule_command("submodule");
+  argparse::ArgumentParser submodule_update_command("update");
+  submodule_update_command.add_argument("--init")
+      .default_value(false)
+      .implicit_value(true);
+  submodule_update_command.add_argument("--recursive")
+      .default_value(false)
+      .implicit_value(true);
+  submodule_command.add_subparser(submodule_update_command);
+
+  program.add_subparser(add_command);
+  program.add_subparser(commit_command);
+  program.add_subparser(catfile_command);
+  program.add_subparser(submodule_command);
+
+  SUBCASE("git add") {
+    program.parse_args({"git", "add", "main.cpp", "foo.hpp", "foo.cpp"});
+    REQUIRE(program.is_subcommand_used("add") == true);
+    REQUIRE((add_command.get<std::vector<std::string>>("files") ==
+             std::vector<std::string>{"main.cpp", "foo.hpp", "foo.cpp"}));
+  }
+
+  SUBCASE("git commit") {
+    program.parse_args({"git", "commit", "-am", "Initial commit"});
+    REQUIRE(program.is_subcommand_used("commit") == true);
+    REQUIRE(commit_command.get<bool>("-a") == true);
+    REQUIRE(commit_command.get<std::string>("-m") ==
+            std::string{"Initial commit"});
+  }
+
+  SUBCASE("git cat-file -t") {
+    program.parse_args({"git", "cat-file", "-t", "3739f5"});
+    REQUIRE(program.is_subcommand_used("cat-file") == true);
+    REQUIRE(catfile_command.get<std::string>("-t") == std::string{"3739f5"});
+  }
+
+  SUBCASE("git cat-file -p") {
+    program.parse_args({"git", "cat-file", "-p", "3739f5"});
+    REQUIRE(program.is_subcommand_used("cat-file") == true);
+    REQUIRE(catfile_command.get<std::string>("-p") == std::string{"3739f5"});
+  }
+
+  SUBCASE("git submodule update") {
+    program.parse_args({"git", "submodule", "update"});
+    REQUIRE(program.is_subcommand_used("submodule") == true);
+    REQUIRE(submodule_command.is_subcommand_used("update") == true);
+  }
+
+  SUBCASE("git submodule update --init") {
+    program.parse_args({"git", "submodule", "update", "--init"});
+    REQUIRE(program.is_subcommand_used("submodule") == true);
+    REQUIRE(submodule_command.is_subcommand_used("update") == true);
+    REQUIRE(submodule_update_command.get<bool>("--init") == true);
+    REQUIRE(submodule_update_command.get<bool>("--recursive") == false);
+  }
+
+  SUBCASE("git submodule update --recursive") {
+    program.parse_args({"git", "submodule", "update", "--recursive"});
+    REQUIRE(program.is_subcommand_used("submodule") == true);
+    REQUIRE(submodule_command.is_subcommand_used("update") == true);
+    REQUIRE(submodule_update_command.get<bool>("--recursive") == true);
+  }
+
+  SUBCASE("git submodule update --init --recursive") {
+    program.parse_args({"git", "submodule", "update", "--init", "--recursive"});
+    REQUIRE(program.is_subcommand_used("submodule") == true);
+    REQUIRE(submodule_command.is_subcommand_used("update") == true);
+    REQUIRE(submodule_update_command.get<bool>("--init") == true);
+    REQUIRE(submodule_update_command.get<bool>("--recursive") == true);
+  }
+}===
+#include <argparse/argparse.hpp>
+#include <doctest.hpp>
+
+using doctest::test_suite;
+
+TEST_CASE(
+    "Parse required arguments which are not set and don't have default value" *
+    test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o").required();
+  REQUIRE_THROWS(program.parse_args({"./main"}));
+}
+
+TEST_CASE("Parse required arguments which are set as empty value and don't "
+          "have default value" *
+          test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o").required();
+  REQUIRE_THROWS(program.parse_args({"./main", "-o"}));
+}
+
+TEST_CASE("Parse required arguments which are set as some value and don't have "
+          "default value" *
+          test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o").required();
+  program.parse_args({"./main", "-o", "filename"});
+  REQUIRE(program.get("--output") == "filename");
+  REQUIRE(program.get("-o") == "filename");
+}
+
+TEST_CASE("Parse required arguments which are not set and have default value" *
+          test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o")
+      .required()
+      .default_value(std::string("filename"));
+  program.parse_args({"./main"});
+  REQUIRE(program.get("--output") == "filename");
+  REQUIRE(program.get("-o") == "filename");
+}
+
+TEST_CASE(
+    "Parse required arguments which are set as empty and have default value" *
+    test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o")
+      .required()
+      .default_value(std::string("filename"));
+  REQUIRE_THROWS(program.parse_args({"./main", "-o"}));
+}
+
+TEST_CASE("Parse required arguments which are set as some value and have "
+          "default value" *
+          test_suite("required_arguments")) {
+  argparse::ArgumentParser program("test");
+  program.add_argument("--output", "-o")
+      .required()
+      .default_value(std::string("filename"));
+  program.parse_args({"./main", "-o", "anotherfile"});
+  REQUIRE(program.get("--output") == "anotherfile");
+  REQUIRE(program.get("-o") == "anotherfile");
+}

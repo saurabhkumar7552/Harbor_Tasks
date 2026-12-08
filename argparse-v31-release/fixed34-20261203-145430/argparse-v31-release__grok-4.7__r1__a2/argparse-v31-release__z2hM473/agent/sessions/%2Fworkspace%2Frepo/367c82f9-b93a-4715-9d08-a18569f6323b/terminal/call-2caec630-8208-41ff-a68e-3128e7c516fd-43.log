@@ -1,0 +1,251 @@
+
+  post_decimal_point:
+    if (is_digit(lookahead(s))) {
+      s = consume_digits(s);
+      goto exponent_part_opt;
+    }
+    return false;
+
+  exponent_part_opt:
+    switch (lookahead(s)) {
+    case eof:
+      return true;
+    case 'e':
+    case 'E': {
+      s.remove_prefix(1);
+      goto post_e;
+    }
+    default:
+      return false;
+    }
+
+  post_e:
+    switch (lookahead(s)) {
+    case '-':
+    case '+':
+      s.remove_prefix(1);
+    }
+    if (is_digit(lookahead(s))) {
+      s = consume_digits(s);
+      return s.empty();
+    }
+    return false;
+  }
+
+  static bool is_optional(std::string_view name,
+                          std::string_view prefix_chars) {
+    return !is_positional(name, prefix_chars);
+  }
+
+  /*
+   * positional:
+   *    _empty_
+   *    '-'
+   *    '-' decimal-literal
+   *    !'-' anything
+   */
+  static bool is_positional(std::string_view name,
+                            std::string_view prefix_chars) {
+    auto first = lookahead(name);
+
+    if (first == eof) {
+      return true;
+    } else if (prefix_chars.find(static_cast<char>(first)) !=
+               std::string_view::npos) {
+      name.remove_prefix(1);
+      if (name.empty()) {
+        return true;
+      }
+      return is_decimal_literal(name);
+    }
+    return true;
+  }
+
+  /*
+   * Get argument value given a type
+   * @throws std::logic_error in case of incompatible types
+   */
+  template <typename T>
+  auto get() const
+      -> std::conditional_t<details::IsContainer<T>, T, const T &> {
+    if (!m_values.empty()) {
+      if constexpr (details::IsContainer<T>) {
+        return any_cast_container<T>(m_values);
+      } else {
+        return *std::any_cast<T>(&m_values.front());
+      }
+    }
+    if (m_default_value.has_value()) {
+      return *std::any_cast<T>(&m_default_value);
+    }
+    if constexpr (details::IsContainer<T>) {
+      if (!m_accepts_optional_like_value) {
+        return any_cast_container<T>(m_values);
+      }
+    }
+
+    throw std::logic_error("No value provided for '" + m_names.back() + "'.");
+  }
+
+  /*
+   * Get argument value given a type.
+   * @pre The object has no default value.
+   * @returns The stored value if any, std::nullopt otherwise.
+   */
+  template <typename T> auto present() const -> std::optional<T> {
+    if (m_default_value.has_value()) {
+      throw std::logic_error("Argument with default value always presents");
+    }
+    if (m_values.empty()) {
+      return std::nullopt;
+    }
+    if constexpr (details::IsContainer<T>) {
+      return any_cast_container<T>(m_values);
+    }
+    return std::any_cast<T>(m_values.front());
+  }
+
+  template <typename T>
+  static auto any_cast_container(const std::vector<std::any> &operand) -> T {
+    using ValueType = typename T::value_type;
+
+    T result;
+    std::transform(
+        std::begin(operand), std::end(operand), std::back_inserter(result),
+        [](const auto &value) { return *std::any_cast<ValueType>(&value); });
+    return result;
+  }
+
+  std::vector<std::string> m_names;
+  std::string_view m_used_name;
+  std::string m_help;
+  std::string m_metavar;
+  std::any m_default_value;
+  std::string m_default_value_repr;
+  std::any m_implicit_value;
+  using valued_action = std::function<std::any(const std::string &)>;
+  using void_action = std::function<void(const std::string &)>;
+  std::variant<valued_action, void_action> m_action{
+      std::in_place_type<valued_action>,
+      [](const std::string &value) { return value; }};
+  std::vector<std::any> m_values;
+  NArgsRange m_num_args_range{1, 1};
+  bool m_accepts_optional_like_value = false;
+  bool m_is_optional : true;
+  bool m_is_required : true;
+  bool m_is_repeatable : true;
+  bool m_is_used : true; // True if the optional argument is used by user
+  std::string_view m_prefix_chars; // ArgumentParser has the prefix_chars
+};
+
+class ArgumentParser {
+public:
+  explicit ArgumentParser(std::string program_name = {},
+                          std::string version = "1.0",
+                          default_arguments add_args = default_arguments::all)
+      : m_program_name(std::move(program_name)), m_version(std::move(version)),
+        m_parser_path(m_program_name) {
+    if ((add_args & default_arguments::help) == default_arguments::help) {
+      add_argument("-h", "--help")
+          .action([&](const auto & /*unused*/) {
+            std::cout << help().str();
+            std::exit(0);
+          })
+          .default_value(false)
+          .help("shows help message and exits")
+          .implicit_value(true)
+          .nargs(0);
+    }
+    if ((add_args & default_arguments::version) == default_arguments::version) {
+      add_argument("-v", "--version")
+          .action([&](const auto & /*unused*/) {
+            std::cout << m_version << std::endl;
+            std::exit(0);
+          })
+          .default_value(false)
+          .help("prints version information and exits")
+          .implicit_value(true)
+          .nargs(0);
+    }
+  }
+
+  ArgumentParser(ArgumentParser &&) noexcept = default;
+  ArgumentParser &operator=(ArgumentParser &&) = default;
+
+  ArgumentParser(const ArgumentParser &other)
+      : m_program_name(other.m_program_name), m_version(other.m_version),
+        m_description(other.m_description), m_epilog(other.m_epilog),
+        m_prefix_chars(other.m_prefix_chars),
+        m_assign_chars(other.m_assign_chars), m_is_parsed(other.m_is_parsed),
+        m_positional_arguments(other.m_positional_arguments),
+        m_optional_arguments(other.m_optional_arguments),
+        m_parser_path(other.m_parser_path), m_subparsers(other.m_subparsers) {
+    for (auto it = std::begin(m_positional_arguments);
+         it != std::end(m_positional_arguments); ++it) {
+      index_argument(it);
+    }
+    for (auto it = std::begin(m_optional_arguments);
+         it != std::end(m_optional_arguments); ++it) {
+      index_argument(it);
+    }
+    for (auto it = std::begin(m_subparsers); it != std::end(m_subparsers);
+         ++it) {
+      m_subparser_map.insert_or_assign(it->get().m_program_name, it);
+      m_subparser_used.insert_or_assign(it->get().m_program_name, false);
+    }
+  }
+
+  ~ArgumentParser() = default;
+
+  ArgumentParser &operator=(const ArgumentParser &other) {
+    auto tmp = other;
+    std::swap(*this, tmp);
+    return *this;
+  }
+
+  // Parameter packing
+  // Call add_argument with variadic number of string arguments
+  template <typename... Targs> Argument &add_argument(Targs... f_args) {
+    using array_of_sv = std::array<std::string_view, sizeof...(Targs)>;
+    auto argument =
+        m_optional_arguments.emplace(std::cend(m_optional_arguments),
+                                     m_prefix_chars, array_of_sv{f_args...});
+
+    if (!argument->m_is_optional) {
+      m_positional_arguments.splice(std::cend(m_positional_arguments),
+                                    m_optional_arguments, argument);
+    }
+
+    index_argument(argument);
+    return *argument;
+  }
+
+  // Parameter packed add_parents method
+  // Accepts a variadic number of ArgumentParser objects
+  template <typename... Targs>
+  ArgumentParser &add_parents(const Targs &... f_args) {
+    for (const ArgumentParser &parent_parser : {std::ref(f_args)...}) {
+      for (const auto &argument : parent_parser.m_positional_arguments) {
+        auto it = m_positional_arguments.insert(
+            std::cend(m_positional_arguments), argument);
+        index_argument(it);
+      }
+      for (const auto &argument : parent_parser.m_optional_arguments) {
+        auto it = m_optional_arguments.insert(std::cend(m_optional_arguments),
+                                              argument);
+        index_argument(it);
+      }
+    }
+    return *this;
+  }
+
+  ArgumentParser &add_description(std::string description) {
+    m_description = std::move(description);
+    return *this;
+  }
+
+  ArgumentParser &add_epilog(std::string epilog) {
+    m_epilog = std::move(epilog);
+    return *this;
+  }
+
