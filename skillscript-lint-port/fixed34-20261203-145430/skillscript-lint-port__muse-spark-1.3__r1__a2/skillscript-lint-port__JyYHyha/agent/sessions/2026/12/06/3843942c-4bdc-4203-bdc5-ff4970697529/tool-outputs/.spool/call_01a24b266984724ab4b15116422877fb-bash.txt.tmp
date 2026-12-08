@@ -1,0 +1,128 @@
+863:export function tokenizeKeywordArgs(input: string): string[] {
+950:      // string (parallel to tokenizeKeywordArgs). Without this,
+997:    // `"""..."""`, single `"` chars are content (mirrors tokenizeKeywordArgs
+===
+   * in-memory against `SkillMeta.author` so adopters get a working filter
+   * without substrate-side work. Per Perry's spec (thread `1f278e5e`):
+   * graceful degradation — substrates that don't track authorship return
+   * all rows and the catalog layer filters in-memory.
+   */
+  author?: string;
+}
+
+export interface SkillStore {
+  /** Throws `SkillNotFoundError` if `name` (+ optional `version`) is missing. */
+  load(name: string, version?: string): Promise<SkillSource>;
+  /** Returns empty array on no matches; never throws for "not found". */
+  query(filter?: SkillFilter): Promise<SkillMeta[]>;
+  /** Throws `SkillNotFoundError` if missing. */
+  metadata(name: string): Promise<SkillMeta>;
+  /** Throws `SkillNotFoundError` if missing. Empty array is valid for new skills. */
+  versions(name: string): Promise<VersionInfo[]>;
+  /**
+   * Creates or updates. Throws `LintFailureError` if tier-1 lint rejects.
+   * `metadata.author` is captured at first-write and locked: subsequent
+   * `store()` calls preserve the original author. Throws `StorageConflictError`
+   * if an explicit `metadata.author` disagrees with the existing first-write
+   * author. SkillStore implementations supply a substrate-appropriate default
+   * when `metadata.author` is omitted (e.g., `os.userInfo().username` for
+   * filesystem; session identity for MCP-exposed stores).
+   */
+  store(name: string, source: string, metadata?: Partial<SkillMeta>): Promise<VersionInfo>;
+  /** Substrate-only delete. Referential integrity is the runtime's concern (T2 Phase 2.1). */
+  delete(name: string): Promise<void>;
+  /** Returns a `VersionInfo` with `previous_status` populated. */
+  update_status(name: string, status: SkillStatus): Promise<VersionInfo>;
+  manifest(): Promise<ManifestInfo>;
+  /**
+   * v0.23.x — OPTIONAL cheap change-token over the store's whole namespace,
+   * computable WITHOUT loading skill bodies. Any add / remove / edit / status
+   * change must move the token. `skill_list` returns it and honors a caller's
+   * `if_none_match`, so an unchanged poll skips the N+1 catalog rebuild (each
+   * entry otherwise costs a `load()` — free locally, a network call against a
+   * remote store). Optional: a store without it just always rebuilds (today's
+   * behavior). Implementations hash whatever they know is cheap + sufficient
+   * (bundled FS: per-file mtimes; sqlite: name/status/current_version).
+   */
+  version?(): Promise<string>;
+}
+
+export interface SkillStoreClass {
+===
+ * `inputSchema` is the tool's JSON-Schema argument contract (MCP `inputSchema`);
+ * absent when the upstream server didn't declare one.
+ */
+export interface McpToolDescriptor {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpConnector {
+  call(
+    toolName: string,
+    args: Record<string, unknown>,
+    ctxOverrides?: McpDispatchCtx,
+  ): Promise<unknown>;
+  manifest(): Promise<ManifestInfo>;
+  /**
+   * Warmed downstream tool descriptors for connector-aware input lint and
+   * selective discovery. Best-effort: ensures the tool surface is warm
+   * (a read-only `tools/list` when the cache is cold — protocol introspection,
+   * NOT a tool dispatch, so it crosses no effect boundary) and returns each
+   * tool's `{ name, description?, inputSchema? }`. Optional — connectors
+   * without it contribute no schema, and lint degrades to arg-agnostic
+   * (no false positives). May reject if the upstream is unreachable; callers
+   * treat that as "no schema available."
+   */
+  describeTools?(): Promise<McpToolDescriptor[]>;
+  /**
+   * Effect boundary for the deadline/cancellation contract (Perry spec
+   * de11dcc5). Declared, never inferred — the runtime can't know a connector's
+   * abort-safety.
+   *   - `"call-bounded"` (default when absent): the effect is fully bounded by
+   *     the `call()` promise (HTTP request/response, id-correlated RPC). Aborting
+   *     the client ends the effect; no cleanup needed. The safe majority.
+   *   - `"outlives-call"`: the effect can outlive the call (a physical actuator
+   *     already handed the motion, a spawned/async job, an open stream/session,
+===
+187:  status: SkillStatusLiteral | null;
+201:  timeout: number | string | null;
+206:   * with no `# Deadline:` keeps today's purely-per-op timeout behavior). Distinct
+207:   * from `# Timeout:`, which is a per-op bound; the deadline propagates by
+209:   * signing hash (a deadline change alters the safety envelope, so it drops the
+212:  deadline: number | string | null;
+220:   * Empty array when the header is omitted — caller sees `outputs` +
+226:   * default-export-outputs-only cut is migration-free).
+228:  returns: string[];
+246:  secretRequires: string[];
+250:  outputs: OutputDecl[];
+273:  templateAmbiguousLines: number[];
+291:  eventType: string | null;
+298:  templates: string[];
+303:   * header is reserved for the broader autonomous-skill category so
+307:   * `true` = explicitly autonomous. `false` = explicitly interactive
+312:  autonomous: boolean | null;
+559:// Perry's `e01f4148` non-optional condition on the v0.17.5 returns-fix
+565:  "outputs",
+1074: * ` ```skillscript ` or ` ```skill ` fenced block and returns its
+1082: *   - No-block files → returns `null` (caller surfaces `no-skill-code-block`)
+1113:    status: null,
+1115:    timeout: null,
+1116:    deadline: null,
+1118:    returns: [],
+1120:    secretRequires: [],
+1126:    outputs: [],
+1128:    templateAmbiguousLines: [],
+1129:    eventType: null,
+1130:    templates: [],
+1131:    autonomous: null,
+1154:  // target so we can flag multi-region templates as a parse error
+1217:                result.templateAmbiguousLines.push(i + 1);
+1275:      } else if (key === "status") {
+1278:        // first run of whitespace: first segment is the status enum, anything
+1282:        const statusRaw = parts[0] ?? "";
+1284:        const norm = normalizeEnumValue(statusRaw, ["Draft", "Approved", "Disabled"] as const);
+1286:          result.status = norm;
+1289:              result.parseErrors.push(`\`# Status:\` only 'Approved' may carry an approval token (got status '${norm}' with token '${tokenRaw}')`);
+1295:          result.parseErrors.push(`\`# Status:\` value must be 'Draft', 'Approved', or 'Disabled' (got '${statusRaw}')`);

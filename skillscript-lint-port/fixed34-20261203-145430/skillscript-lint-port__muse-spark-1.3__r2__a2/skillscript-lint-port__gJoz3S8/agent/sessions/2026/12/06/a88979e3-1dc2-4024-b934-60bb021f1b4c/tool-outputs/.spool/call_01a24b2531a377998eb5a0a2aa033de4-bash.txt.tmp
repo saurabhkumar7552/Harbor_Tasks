@@ -1,0 +1,262 @@
+  name: string;
+  default?: string;
+  required: boolean;
+}
+
+export interface SkillRequire {
+  namespace: "user-var" | "system-var";
+  key: string;
+  target: string;
+  fallback: string | null;
+  raw: string;
+}
+
+// v0.19.0 — trigger model collapse (Scott + Perry, memory `ceaf4579`).
+// Two primitives only: `cron` (time-based) + `event` (external-signal HTTP
+// ingress). The removed sources (`session`, `agent-event`, `file-watch`,
+// `sensor`) were either parse-only stubs that never fired or substrate-
+// coupled concepts that belong outside the runtime. Anything external
+// becomes an adapter that POSTs to `/event` — including what would have
+// been a session/agent-event/file-watch/sensor trigger.
+export type TriggerSource = "cron" | "event";
+
+export interface TriggerDecl {
+  source: TriggerSource;
+  name: string;
+}
+
+export type OutputKind = "text" | "agent" | "template" | "file" | "none";
+
+export interface OutputDecl {
+  kind: OutputKind;
+  target?: string;
+}
+
+export type SkillType = "procedural" | "data";
+export type SkillStatusLiteral = "Draft" | "Approved" | "Disabled";
+
+/**
+ * Case-insensitive accept, canonical-form return. The `allowed` list defines
+ * canonical form (the first match for any case-folded input). Returns `null`
+ * when the input doesn't match any canonical entry. Used uniformly across
+ * every enumerated frontmatter field per Section 1 Lexical conventions.
+ */
+function normalizeEnumValue<T extends string>(raw: string, allowed: readonly T[]): T | null {
+  const lower = raw.toLowerCase();
+  for (const candidate of allowed) {
+    if (candidate.toLowerCase() === lower) return candidate;
+  }
+  return null;
+}
+
+export interface ParsedSkill {
+  name: string | null;
+  description: string | null;
+  /**
+   * `# Tags:` classification slugs (lowercase, de-duped). Empty when absent.
+   * Pure metadata — display + agent family-chunking; never affects execution,
+   * approval, or authz, and is excluded from the approval hash.
+   */
+  tags: string[];
+  /**
+   * `# Type:` header value. Procedural is the default (op-bearing,
+   * dispatched at runtime). `data` marks a content-only skill whose body
+   * inlines at every `& <name>` reference site at compile time.
+   */
+  type: SkillType;
+  /** `# Status:` header value. Null when omitted; lint defaults to `Draft` semantics. */
+  status: SkillStatusLiteral | null;
+  /**
+   * v0.9.0 — approval token from the `# Status: Approved <vN:token>` form.
+   * Null when the header is omitted, Draft/Disabled, or naked `Approved`
+   * (no token suffix). Runtime rejects Approved-without-token at execution
+   * time; the human-approval dashboard stamps a real token via `f(body)`.
+   */
+  approvalToken: string | null;
+  /**
+   * `# Timeout:` header value in SECONDS. Number literal OR `$(VAR)` ref
+   * string (resolved at runtime). Null when omitted; runtime resolves via
+   * the 4-level chain (per-op kwarg > skill header > connector default >
+   * built-in 300s fallback).
+   */
+===ESC===
+  let inSingle = false;
+  for (const ch of text) {
+    if (!inSingle && ch === '"') inDouble = !inDouble;
+    else if (!inDouble && ch === "'") inSingle = !inSingle;
+  }
+  return inDouble || inSingle;
+}
+
+/**
+ * v0.7.2 — true if `text` contains an odd number of `"""` triple-quote
+ * delimiters (i.e., an unterminated triple-quote literal). Scans the
+ * string counting non-overlapping `"""` occurrences.
+ */
+function hasUnclosedTriple(text: string): boolean {
+  let count = 0;
+  for (let i = 0; i <= text.length - 3; ) {
+    if (text[i] === '"' && text[i + 1] === '"' && text[i + 2] === '"') {
+      count++;
+      i += 3;
+    } else {
+      i++;
+    }
+  }
+  return count % 2 === 1;
+}
+
+/**
+ * Split a `# Triggers:` header value into separate trigger entries.
+ *
+ * Cron expressions naturally contain commas (e.g. `30,45 9 * * 1-5`), so a
+ * naive comma-split breaks legitimate multi-value cron schedules. Instead
+ * split at comma + source-keyword boundaries — the next entry begins where
+ * a known source token (cron/session/event/agent-event/file-watch/sensor)
+ * appears after a comma. v0.2.2 fix per Perry's 3/3 minion-battery hit.
+ *
+ * Examples:
+ *   `cron: 30,45 9 * * 1-5`                   → one entry
+ *   `cron: 0 9 * * *, session: start`         → two entries
+ *   `cron: 30,45 9 * * 1-5, cron: 0 16 * * 1-5` → two entries
+ */
+function splitTriggersLine(value: string): string[] {
+  // v0.19.0 — trigger sources collapsed to cron + event (was 6 before).
+  const sourcePattern = ["cron", "event"].join("|");
+  const splitRegex = new RegExp(`,\\s*(?=(?:${sourcePattern})\\s*:)`, "g");
+  return value.split(splitRegex);
+}
+
+/**
+ * `$set` / `>` / `~` / kwarg arg-value quote-strip rules:
+ *   - Matching outer `"..."`: stripped + interpret \n/\t/\\/\" escapes (v0.7.2).
+ *   - Matching outer `'...'`: stripped, no escape interpretation (literal).
+ *   - Mismatched / unquoted: verbatim, trailing whitespace trimmed.
+ *
+ * v0.7.2 — escape interpretation in double-quoted strings closes the R4
+ * cold-author footgun where `$set X = "line1\nline2"` stored literal
+ * `\n` bytes. Bash/Python/JS/Go all interpret these escapes; skillscript
+ * not interpreting was the surprise. Single-quoted strings reserved for
+ * v0.8+ explicit literal-pass-through semantics if a real use case
+ * surfaces.
+ */
+export function processSetValue(raw: string): string {
+  const trimmed = raw.replace(/\s+$/, "");
+  // v0.7.2 — triple-quote `"""..."""` multi-line literal. Check before the
+  // single-quote pair check; a value like `"""abc"""` shouldn't be shortened
+  // to `""abc""` via the `"..."` branch.
+  // v0.16.6 — apply Python `textwrap.dedent` pattern: strip the common
+  // leading whitespace of all non-empty lines + strip leading/trailing
+  // blank lines. Without it, authors writing the body indented inside the
+  // call site get that indent literally in the rendered string (bad for
+  // prose, bad for prompts). Per Perry's `98d6b60b` design directive.
+  if (trimmed.length >= 6 && trimmed.startsWith('"""') && trimmed.endsWith('"""')) {
+    return dedentTripleQuoteBody(interpretDoubleQuotedEscapes(trimmed.slice(3, -3)));
+  }
+  if (trimmed.length >= 2) {
+    const first = trimmed[0]!;
+    const last = trimmed[trimmed.length - 1]!;
+    if (first === '"' && last === '"') {
+      return interpretDoubleQuotedEscapes(trimmed.slice(1, -1));
+    }
+    if (first === "'" && last === "'") {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * v0.7.2 — interpret common escape sequences in double-quoted string
+ * literals: `\n` → newline, `\t` → tab, `\\` → literal backslash,
+ * `\"` → literal quote. Other `\X` sequences pass through verbatim
+ * (no over-eager interpretation; future v0.8+ may add `\r` / `\0` /
+ * etc. if cold-author demand surfaces).
+ *
+ * v0.15.0 — exported so runtime's `coerceKwargValue` can apply the same
+ * interpretation to `$` op kwarg values. Pre-v0.15.0 this only ran via
+ * `processSetValue` ($set + function-call kwargs), leaving `$ skill_write
+ * source="..."` with literal `\n` / `\"` bytes in the value.
+ */
+/**
+ * v0.16.6 — Apply the Python `textwrap.dedent` pattern to a multi-line
+ * triple-quote body. Two passes:
+ *
+ *   1. Strip a leading blank line (whitespace-only) and a trailing blank
+ *      line. The natural author shape `text="""\n  body\n  """` leaves
+ *      the leading `\n` immediately after the opening delimiter and a
+ *      trailing whitespace line before the closing — neither belongs in
+ *      the output.
+ *
+ *   2. Compute the common leading-whitespace prefix across all non-empty
+ *      lines, then strip that prefix from each line. Lines that are
+ *      blank-or-whitespace-only do NOT constrain the prefix calculation
+ *      (their indentation is treated as flexible).
+ *
+ * Dedent runs BEFORE `${VAR}` substitution per the design directive
+ * (substituted multi-line values keep their own whitespace; the template
+ * looks like the output).
+ *
+ * Single-line bodies (no embedded `\n`) pass through unchanged.
+ */
+export function dedentTripleQuoteBody(body: string): string {
+  const lines = body.split("\n");
+  if (lines.length === 1) return body; // single-line literal — no dedent.
+  // Strip a leading whitespace-only line, then a trailing whitespace-only
+  // line. These come from the natural `"""\n  body\n  """` shape.
+  if (lines.length > 0 && lines[0]!.trim() === "") lines.shift();
+  if (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
+  // Compute common leading whitespace prefix across non-empty lines.
+  let commonIndent: string | null = null;
+  for (const line of lines) {
+    if (line.trim() === "") continue;
+    const m = /^[ \t]*/.exec(line);
+    const indent = m !== null ? m[0] : "";
+    if (commonIndent === null) {
+      commonIndent = indent;
+      continue;
+    }
+    let i = 0;
+    while (i < commonIndent.length && i < indent.length && commonIndent[i] === indent[i]) i++;
+    commonIndent = commonIndent.slice(0, i);
+    if (commonIndent === "") break;
+  }
+  if (commonIndent === null || commonIndent.length === 0) {
+    return lines.join("\n");
+  }
+  return lines.map((line) => line.startsWith(commonIndent!) ? line.slice(commonIndent!.length) : line).join("\n");
+}
+
+export function interpretDoubleQuotedEscapes(s: string): string {
+  return s.replace(/\\(["\\nt])/g, (match, ch: string) => {
+    switch (ch) {
+      case '"': return '"';
+      case "\\": return "\\";
+      case "n": return "\n";
+      case "t": return "\t";
+      default: return match;
+    }
+  });
+}
+
+/**
+ * Tokenize whitespace-separated `key=value` pairs, respecting matching
+ * single/double quotes and `[...]` brackets.
+ */
+export function tokenizeKeywordArgs(input: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuote: '"' | "'" | null = null;
+  let inTriple = false;  // v0.7.2 — triple-quote `"""..."""` state
+  let bracketDepth = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+===NODE===
+v22.12.0
+===JSONERR===
+"{" => Expected property name or '}' in JSON at position 1 (line 1 column 2)
+"{\"a\":}" => Unexpected token '}', "{"a":}" is not valid JSON
+"{\"a\":01}" => Unexpected number in JSON at position 6 (line 1 column 7)
+"abc" => Unexpected token 'a', "abc" is not valid JSON
+"{\"a\": undefined}" => Unexpected token 'u', "{"a": undefined}" is not valid JSON
+"[1,]" => Unexpected token ']', "[1,]" is not valid JSON
