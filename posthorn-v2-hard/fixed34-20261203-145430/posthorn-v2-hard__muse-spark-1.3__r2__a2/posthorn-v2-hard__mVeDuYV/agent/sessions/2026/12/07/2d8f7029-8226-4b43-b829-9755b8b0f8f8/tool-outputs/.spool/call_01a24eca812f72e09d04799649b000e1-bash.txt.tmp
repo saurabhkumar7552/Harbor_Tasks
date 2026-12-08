@@ -1,0 +1,61 @@
+			if err != nil {
+				return "", err
+			}
+			text = DeriveText(renderedHTML)
+		}
+		return r.appendExtras(text, form), nil
+	}
+
+	data := flattenForm(form)
+	var buf bytes.Buffer
+	if err := r.body.Execute(&buf, data); err != nil {
+		return "", fmt.Errorf("render body: %w", err)
+	}
+
+	extras := r.extraFields(form)
+	if len(extras) == 0 {
+		return buf.String(), nil
+	}
+
+	keys := make([]string, 0, len(extras))
+	for k := range extras {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := buf.String()
+	// Ensure exactly one trailing newline before the block.
+	if !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	out += "\nAdditional fields:\n"
+	for _, k := range keys {
+		out += fmt.Sprintf("  %s: %s\n", k, extras[k])
+	}
+	return out, nil
+}
+
+// extraFields returns form entries whose keys are not in the named set.
+// Multi-valued fields are joined with ", " for display.
+func (r *Renderer) extraFields(form map[string][]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range form {
+		if r.namedFields[k] {
+			continue
+		}
+		if len(v) == 0 {
+			continue
+		}
+		joined := strings.Join(v, ", ")
+		if strings.TrimSpace(joined) == "" {
+			continue
+		}
+		out[k] = joined
+	}
+	return out
+}
+
+// flattenForm produces template-friendly map[string]string from
+// url.Values-shaped input. Multi-valued fields are joined with ", "
+// for natural display in subject/body text.
+func flattenForm(form map[string][]string) map[string]string {

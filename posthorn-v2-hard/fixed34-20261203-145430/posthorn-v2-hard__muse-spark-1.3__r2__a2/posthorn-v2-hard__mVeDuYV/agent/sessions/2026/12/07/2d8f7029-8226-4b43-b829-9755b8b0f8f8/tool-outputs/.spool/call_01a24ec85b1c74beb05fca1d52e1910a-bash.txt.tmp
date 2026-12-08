@@ -1,0 +1,114 @@
+			t.Error("duplicate registration did not panic")
+		}
+	}()
+	r.Register(NewCounter("dup_total", "y", nil))
+}
+
+// --- Healthz handler ---
+
+func TestHealthzHandler(t *testing.T) {
+	h := HealthzHandler()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+	if rec.Body.String() != "ok" {
+		t.Errorf("body = %q, want %q", rec.Body.String(), "ok")
+	}
+}
+	}
+}
+
+// --- Body parsing edge cases ---
+
+func TestHandler_ParseFormError_BadRequest(t *testing.T) {
+	// A malformed urlencoded body (invalid percent-encoding) should produce
+	// a 400 from r.ParseForm. Use "%ZZ" which is not a valid hex escape.
+	h := newTestHandler(t, &recordingTransport{})
+	req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader("name=%ZZ"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestHandler_EmptyBody_OK(t *testing.T) {
+	// Empty body is technically a valid form (zero fields). With no
+	// `required` configured, no validation triggers. Bare handler accepts.
+	rt := &recordingTransport{}
+	h := newTestHandler(t, rt)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, urlencodedRequest(""))
+	}
+}
+
+func TestAPIJSON_MalformedJSON_400(t *testing.T) {
+	h, _ := gateway.New(apiModeConfig("valid-key"), &recordingTransport{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiRequest(`{"message": broken`, "valid-key"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAPIJSON_RequiredField_422 pins FR38: existing required-field validation
+// applies identically to api-mode JSON submissions.
+func TestAPIJSON_RequiredField_422(t *testing.T) {
+	cfg := apiModeConfig("valid-key")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAPIJSON_NestedObject_400(t *testing.T) {
+	h, _ := gateway.New(apiModeConfig("valid-key"), &recordingTransport{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiRequest(`{"user":{"name":"alice"}}`, "valid-key"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (nested objects not supported)", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "nested objects") {
+		t.Errorf("error body should mention nested objects: %s", rec.Body.String())
+	}
+}
+
+func TestAPIJSON_TopLevelArray_400(t *testing.T) {
+	h, _ := gateway.New(apiModeConfig("valid-key"), &recordingTransport{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiRequest(`[1,2,3]`, "valid-key"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (top-level must be object)", rec.Code)
+	}
+}
+
+func TestAPIJSON_ArrayContainingObject_400(t *testing.T) {
+	h, _ := gateway.New(apiModeConfig("valid-key"), &recordingTransport{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiRequest(`{"items":[{"a":1}]}`, "valid-key"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (array of objects not supported)", rec.Code)
+	}
+}
+
+func TestAPIJSON_TrailingContent_400(t *testing.T) {
+	h, _ := gateway.New(apiModeConfig("valid-key"), &recordingTransport{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiRequest(`{"a":1}{"b":2}`, "valid-key"))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (trailing JSON not allowed)", rec.Code)
+	}
+}
+
+// --- v1.1: Idempotency cache (Story 8.4) ---
+
+// apiRequestWithIdemKey builds an api-mode request carrying an
+// Idempotency-Key header.
+func apiRequestWithIdemKey(jsonBody, bearerToken, idemKey string) *http.Request {
+	req := apiRequest(jsonBody, bearerToken)
+	if idemKey != "" {

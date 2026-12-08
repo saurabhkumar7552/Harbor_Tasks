@@ -1,0 +1,75 @@
+//	network/timeout/ctx → ErrTransient (caller will retry once)
+func (s *SESTransport) Send(ctx context.Context, msg Message) (SendResult, error) {
+	// SESv2 Simple content has no attachment shape, so messages with
+	// attachments go out as Raw RFC 5322 (base64). Everything else uses
+	// the structured Simple payload.
+	var body []byte
+	if len(msg.Attachments) > 0 {
+		raw := buildRawMIME(msg)
+		payload := map[string]any{
+			"FromEmailAddress": msg.From,
+			"Destination":      map[string]any{"ToAddresses": msg.To},
+			"Content":          map[string]any{"Raw": map[string]any{"Data": raw}},
+		}
+		if msg.ReplyTo != "" {
+			payload["ReplyToAddresses"] = []string{msg.ReplyTo}
+		}
+		var err error
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return SendResult{}, &TransportError{Class: ErrTerminal, Cause: err, Message: "encode ses request"}
+		}
+	} else {
+		simple := sesSimple{
+			Subject: sesContentField{Data: msg.Subject},
+			Body:    sesBody{Text: sesContentField{Data: msg.BodyText}},
+		}
+		if msg.BodyHTML != "" {
+			simple.Body.Html = &sesContentField{Data: msg.BodyHTML}
+		}
+		payload := sesRequest{
+			FromEmailAddress: msg.From,
+			Destination:      sesDestination{ToAddresses: msg.To},
+			Content:          sesContent{Simple: simple},
+		}
+		if msg.ReplyTo != "" {
+			payload.ReplyToAddresses = []string{msg.ReplyTo}
+		}
+		var err error
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return SendResult{}, &TransportError{Class: ErrTerminal, Cause: err, Message: "encode ses request"}
+		}
+	}
+	if err != nil {
+		return SendResult{}, &TransportError{Class: ErrTerminal, Cause: err, Message: "encode ses request"}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+sesSendPath, bytes.NewReader(body))
+	if err != nil {
+		return SendResult{}, &TransportError{Class: ErrTerminal, Cause: err, Message: "build ses request"}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	SignRequest(req, body, s.Credentials, s.Region, sesServiceName, s.now())
+
+	resp, err := sesHTTPClient.Do(req)
+	if err != nil {
+		return SendResult{}, &TransportError{
+			Class:   ErrTransient,
+			Cause:   err,
+			Message: "ses request failed",
+		}
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, sesResponseSizeLimit))
+
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		return SendResult{MessageID: sesMessageID(respBody)}, nil
+
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return SendResult{}, &TransportError{
+			Class:   ErrRateLimited,

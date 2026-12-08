@@ -1,0 +1,41 @@
+}
+
+// forward delivers the event to webhook targets with retry. Routing:
+// the correlated endpoint's URL when it has one, else every configured
+// URL (uncorrelated or URL-less events still reach an operator).
+func (sk *Sink) forward(ctx context.Context, ev Event) {
+	targets := sk.routeTargets(ev)
+	if len(targets) == 0 {
+		sk.recorder.LifecycleForward(ev.Endpoint, "skipped")
+		return
+	}
+	wire := WireEvent{
+		Event:        ev.Event,
+		SubmissionID: ev.SubmissionID,
+		Endpoint:     ev.Endpoint,
+		Recipient:    ev.Recipient,
+		Timestamp:    ev.Timestamp,
+		Provider:     ProviderPostmark,
+		ProviderData: ev.ProviderData,
+	}
+	body, err := json.Marshal(wire)
+	if err != nil {
+		sk.logger.Error("lifecycle_forward_encode_failed", slog.String("error", err.Error()))
+		return
+	}
+	for _, t := range targets {
+		ep := t.Endpoint
+		if ev.Endpoint != "unknown" && ev.Endpoint != "" {
+			ep = ev.Endpoint
+		}
+		if sk.deliver(ctx, t, body) {
+			sk.recorder.LifecycleForward(ep, "delivered")
+		} else {
+			sk.recorder.LifecycleForward(ep, "failed")
+		}
+	}
+}
+
+func (sk *Sink) routeTargets(ev Event) []WebhookTarget {
+	if ev.Endpoint != "" && ev.Endpoint != "unknown" {
+		for _, t := range sk.targets {

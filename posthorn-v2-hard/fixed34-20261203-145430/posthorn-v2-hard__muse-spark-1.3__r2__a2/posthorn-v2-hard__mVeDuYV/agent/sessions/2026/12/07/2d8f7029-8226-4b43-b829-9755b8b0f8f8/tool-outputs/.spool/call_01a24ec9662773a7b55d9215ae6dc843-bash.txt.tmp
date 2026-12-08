@@ -1,0 +1,41 @@
+func TestSMTPOut_RFC5322Headers(t *testing.T) {
+	srv := startFakeSMTPServer(t)
+	tp := newSMTPTestTransport(t, srv, false)
+	msg := Message{
+		From:     "noreply@example.com",
+		To:       []string{"a@example.com", "b@example.com"},
+		ReplyTo:  "reply@example.com",
+		Subject:  "Test Subject",
+		BodyText: "Hello, World!",
+	}
+	if _, err := tp.Send(context.Background(), msg); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	// textproto.ReadDotBytes normalizes wire CRLF to LF; assertions use \n.
+	data := string(srv.Sessions[0].Data)
+	required := []string{
+		"From: noreply@example.com\n",
+		"To: a@example.com, b@example.com\n",
+		"Reply-To: reply@example.com\n",
+		"Subject: Test Subject\n",
+		"Date: Mon, 15 Jan 2024 12:00:00 +0000\n",
+		"MIME-Version: 1.0\n",
+		"Content-Type: text/plain; charset=\"utf-8\"\n",
+		"Content-Transfer-Encoding: 8bit\n",
+		"\nHello, World!", // blank line separates headers from body
+	}
+	for _, want := range required {
+		if !strings.Contains(data, want) {
+			t.Errorf("DATA missing %q\nFull DATA:\n%s", want, data)
+		}
+	}
+}
+
+// TestSMTPOut_HeaderInjection is the NFR1 / FR52 acceptance test for the
+// SMTP transport. CRLF in a header value would let an attacker inject
+// sibling headers (e.g., Bcc:) into the outbound message. We reject at
+// the validation step before the wire conversation begins.
+func TestSMTPOut_HeaderInjection(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  Message
