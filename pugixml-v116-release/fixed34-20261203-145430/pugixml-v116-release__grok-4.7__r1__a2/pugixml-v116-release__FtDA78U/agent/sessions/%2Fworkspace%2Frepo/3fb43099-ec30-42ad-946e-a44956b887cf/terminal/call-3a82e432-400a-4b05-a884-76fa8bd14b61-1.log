@@ -1,0 +1,33 @@
+len 3636 nuls 3
+# pugixml 1.12.1 -> 1.16: what our tests call
+
+`RELEASE-NOTES.md` is the 1.13 to 1.16 part of the changelog, `manual-1.16.adoc` and `quickstart-1.16.adoc` are the finished manual and quickstart, `README-1.16.md` is the finished README. The repository's own
+docs describe 1.12.1. Everything is in `src/pugixml.hpp`, `src/pugixml.cpp` and `src/pugiconfig.hpp`; `PUGIXML_VERSION` becomes 1160.
+
+## How our checks build
+
+We compile `src/pugixml.cpp` and our test sources (a copy of the 1.16 `tests/` directory, `tests/*.cpp` except the fuzz targets and the header-only variants) with
+`g++ -std=c++17 -O1 -I src`, with no extra defines, link them with our own `main.cpp` and run every test in a process of its own from the repository root
+(test data is read from `tests/data/`). A test source file that does not compile against your headers loses just the test that fails to compile; an error inside
+`src/` or a link error scores 0. The tests reach into the library only through the public API in `pugixml.hpp` (plus the `PUGIXML_*` configuration macros).
+
+## New or changed API used by the tests (all in namespace `pugi`)
+
+- `xml_node::ensure_child(name)` and `xml_node::ensure_attribute(name)`: return the first child / attribute with that name, creating (appending) it if it does not exist.
+  They accept the same string argument types as `child(name)` / `attribute(name)`.
+- With C++17 (`std::string_view` available, detected through `PUGIXML_HAS_STRING_VIEW`, not defined when `PUGIXML_NO_STL` is) the `xml_node` and `xml_attribute` functions
+  listed in the 1.15 notes and in the manual ("string_view" mentions: `child`, `attribute`, `find_child_by_attribute`, `append_child(name)`, `set_name`, `set_value`,
+  `text().set`, ... see the manual for the complete list) take `string_view_t` (`std::basic_string_view<char_t>`) and `string_t`; `string_view_t` is a new public typedef.
+  A string view need not be null-terminated. For lookups (`child(view)`, `attribute(view)`, ...) the whole view, including any embedded NUL, is compared with the stored name, and stored names are
+  null-terminated strings, so a view such as `"node\0"` or `"node\0extra"` never matches a node named `node`. When a view with an embedded NUL is stored (`set_name`, `set_value`, ...), the stored string is
+  read back as a null-terminated string, so it effectively ends at the first NUL: after `set_name("node\0extra" view of length 10)` the name reads (and prints) as `node`, `child("node")` finds the node, and
+  views that include the NUL still do not match it.
+- Writing (`xml_node::print`, `save`): an element that has a single child, which is an empty PCDATA node, is written as an empty element tag `<node/>` (as for a childless
+  element) unless `format_no_empty_element_tags` is given.
+- `xml_document::load_buffer` of an empty buffer performs no allocation.
+- `parse_merge_pcdata` with `xml_node::append_buffer`: if the node being appended to already has a PCDATA node as its last child, `append_buffer` called with `parse_merge_pcdata` does not merge
+  into it; it returns `status_append_invalid_root` and leaves the tree unchanged. On a node without such a trailing PCDATA child it works normally (adjacent text pieces are merged as usual).
+- `PUGIXML_CHARCONV_FLOAT` (C++17, `<charconv>`) is not defined in our build.
+- Removing a node with very deeply nested subtree no longer overflows the stack; copying an `xpath_variable_set` with an unassigned string variable does not crash.
+- Constants `parse_*`, `format_*` and similar become `inline` variables when C++17 is available (`PUGIXML_INLINE_VAR`); there is no behaviour difference for the tests.
+

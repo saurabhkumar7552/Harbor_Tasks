@@ -1,0 +1,159 @@
+ CMakeLists.txt          |  31 ++-
+ README.md               |   9 +
+ readme.txt              |   6 +-
+ scripts/pugixml.podspec |   2 +-
+ scripts/pugixml_dll.rc  |   2 +-
+ src/pugiconfig.hpp      |  12 +-
+ src/pugixml.cpp         | 649 +++++++++++++++++++++++++++++++++++++++++++++---
+ src/pugixml.hpp         | 166 ++++++++++---
+ 8 files changed, 796 insertions(+), 81 deletions(-)
+diff --git a/src/pugixml.hpp b/src/pugixml.hpp
+index 579f143..7a55ccb 100755
+--- a/src/pugixml.hpp
++++ b/src/pugixml.hpp
+@@ -1,7 +1,7 @@
+ /**
+- * pugixml parser - version 1.12
++ * pugixml parser - version 1.16
+  * --------------------------------------------------------
+- * Copyright (C) 2006-2022, by Arseny Kapoulkine (arseny.kapoulkine@gmail.com)
++ * Copyright (C) 2006-2026, by Arseny Kapoulkine (arseny.kapoulkine@gmail.com)
+  * Report bugs and download new versions at https://pugixml.org/
+  *
+  * This library is distributed under the MIT License. See notice at the end
+@@ -14,7 +14,7 @@
+ // Define version macro; evaluates to major * 1000 + minor * 10 + patch so that it's safe to use in less-than comparisons
+ // Note: pugixml used major * 100 + minor * 10 + patch format up until 1.9 (which had version identifier 190); starting from pugixml 1.10, the minor version number is two digits
+ #ifndef PUGIXML_VERSION
+-#	define PUGIXML_VERSION 1120 // 1.12
++#	define PUGIXML_VERSION 1160 // 1.16
+ #endif
+ 
+ // Include user configuration file (this can define various configuration macros)
+@@ -38,6 +38,11 @@
+ #	include <string>
+ #endif
+ 
++// Include string_view header for string_view_t
++#ifdef PUGIXML_HAS_STRING_VIEW
++#	include <string_view>
++#endif
++
+ // Macro for deprecated features
+ #ifndef PUGIXML_DEPRECATED
+ #	if defined(__GNUC__)
+@@ -82,6 +87,22 @@
+ #	endif
+ #endif
+ 
++// If the platform is known to have string_view support, enable string_view overloads
++#ifndef PUGIXML_HAS_STRING_VIEW
++#	if !defined(PUGIXML_NO_STL) && (__cplusplus >= 201703 || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703))
++#		define PUGIXML_HAS_STRING_VIEW
++#	endif
++#endif
++
++// If C++17 is available, use inline variables for constants
++#ifndef PUGIXML_INLINE_VAR
++#	if __cplusplus >= 201703 || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703)
++#		define PUGIXML_INLINE_VAR inline
++#	else
++#		define PUGIXML_INLINE_VAR
++#	endif
++#endif
++
+ // If C++ is 2011 or higher, add 'noexcept' specifiers
+ #ifndef PUGIXML_NOEXCEPT
+ #	if __cplusplus >= 201103
+@@ -138,6 +159,11 @@ namespace pugi
+ 	// String type used for operations that work with STL string; depends on PUGIXML_WCHAR_MODE
+ 	typedef std::basic_string<PUGIXML_CHAR, std::char_traits<PUGIXML_CHAR>, std::allocator<PUGIXML_CHAR> > string_t;
+ #endif
++
++#ifdef PUGIXML_HAS_STRING_VIEW
++	// String view type used for overloads that work with string views; depends on PUGIXML_WCHAR_MODE
++	typedef std::basic_string_view<PUGIXML_CHAR, std::char_traits<PUGIXML_CHAR> > string_view_t;
++#endif
+ }
+ 
+ // The PugiXML namespace
+@@ -161,65 +187,71 @@ namespace pugi
+ 
+ 	// Minimal parsing mode (equivalent to turning all other flags off).
+ 	// Only elements and PCDATA sections are added to the DOM tree, no text conversions are performed.
+-	const unsigned int parse_minimal = 0x0000;
++	PUGIXML_INLINE_VAR const unsigned int parse_minimal = 0x0000;
+ 
+ 	// This flag determines if processing instructions (node_pi) are added to the DOM tree. This flag is off by default.
+-	const unsigned int parse_pi = 0x0001;
++	PUGIXML_INLINE_VAR const unsigned int parse_pi = 0x0001;
+ 
+ 	// This flag determines if comments (node_comment) are added to the DOM tree. This flag is off by default.
+-	const unsigned int parse_comments = 0x0002;
++	PUGIXML_INLINE_VAR const unsigned int parse_comments = 0x0002;
+ 
+ 	// This flag determines if CDATA sections (node_cdata) are added to the DOM tree. This flag is on by default.
+-	const unsigned int parse_cdata = 0x0004;
++	PUGIXML_INLINE_VAR const unsigned int parse_cdata = 0x0004;
+ 
+ 	// This flag determines if plain character data (node_pcdata) that consist only of whitespace are added to the DOM tree.
+ 	// This flag is off by default; turning it on usually results in slower parsing and more memory consumption.
+-	const unsigned int parse_ws_pcdata = 0x0008;
++	PUGIXML_INLINE_VAR const unsigned int parse_ws_pcdata = 0x0008;
+ 
+ 	// This flag determines if character and entity references are expanded during parsing. This flag is on by default.
+-	const unsigned int parse_escapes = 0x0010;
++	PUGIXML_INLINE_VAR const unsigned int parse_escapes = 0x0010;
+ 
+ 	// This flag determines if EOL characters are normalized (converted to #xA) during parsing. This flag is on by default.
+-	const unsigned int parse_eol = 0x0020;
++	PUGIXML_INLINE_VAR const unsigned int parse_eol = 0x0020;
+ 
+ 	// This flag determines if attribute values are normalized using CDATA normalization rules during parsing. This flag is on by default.
+-	const unsigned int parse_wconv_attribute = 0x0040;
++	PUGIXML_INLINE_VAR const unsigned int parse_wconv_attribute = 0x0040;
+ 
+ 	// This flag determines if attribute values are normalized using NMTOKENS normalization rules during parsing. This flag is off by default.
+-	const unsigned int parse_wnorm_attribute = 0x0080;
++	PUGIXML_INLINE_VAR const unsigned int parse_wnorm_attribute = 0x0080;
+ 
+ 	// This flag determines if document declaration (node_declaration) is added to the DOM tree. This flag is off by default.
+-	const unsigned int parse_declaration = 0x0100;
++	PUGIXML_INLINE_VAR const unsigned int parse_declaration = 0x0100;
+ 
+ 	// This flag determines if document type declaration (node_doctype) is added to the DOM tree. This flag is off by default.
+-	const unsigned int parse_doctype = 0x0200;
++	PUGIXML_INLINE_VAR const unsigned int parse_doctype = 0x0200;
+ 
+ 	// This flag determines if plain character data (node_pcdata) that is the only child of the parent node and that consists only
+ 	// of whitespace is added to the DOM tree.
+ 	// This flag is off by default; turning it on may result in slower parsing and more memory consumption.
+-	const unsigned int parse_ws_pcdata_single = 0x0400;
++	PUGIXML_INLINE_VAR const unsigned int parse_ws_pcdata_single = 0x0400;
+ 
+ 	// This flag determines if leading and trailing whitespace is to be removed from plain character data. This flag is off by default.
+-	const unsigned int parse_trim_pcdata = 0x0800;
++	PUGIXML_INLINE_VAR const unsigned int parse_trim_pcdata = 0x0800;
+ 
+ 	// This flag determines if plain character data that does not have a parent node is added to the DOM tree, and if an empty document
+ 	// is a valid document. This flag is off by default.
+-	const unsigned int parse_fragment = 0x1000;
++	PUGIXML_INLINE_VAR const unsigned int parse_fragment = 0x1000;
+ 
+ 	// This flag determines if plain character data is be stored in the parent element's value. This significantly changes the structure of
+ 	// the document; this flag is only recommended for parsing documents with many PCDATA nodes in memory-constrained environments.
+ 	// This flag is off by default.
+-	const unsigned int parse_embed_pcdata = 0x2000;
++	PUGIXML_INLINE_VAR const unsigned int parse_embed_pcdata = 0x2000;
++
++	// This flag determines if plain character data is to be merged with the previous PCDATA node when no intermediary nodes are present between them.
++	// If the PCDATA contains CDATA sections, PI nodes, or comments in between, and either of the flags parse_cdata, parse_pi, parse_comments is not set,
++	// the contents of the PCDATA node will be merged with the previous one. This flag is off by default.
++	// Note that this flag is not compatible with parse_embed_pcdata.
++	PUGIXML_INLINE_VAR const unsigned int parse_merge_pcdata = 0x4000;
+ 
+ 	// The default parsing mode.
+ 	// Elements, PCDATA and CDATA sections are added to the DOM tree, character/reference entities are expanded,
+ 	// End-of-Line characters are normalized, attribute values are normalized using CDATA normalization rules.
+-	const unsigned int parse_default = parse_cdata | parse_escapes | parse_wconv_attribute | parse_eol;
++	PUGIXML_INLINE_VAR const unsigned int parse_default = parse_cdata | parse_escapes | parse_wconv_attribute | parse_eol;

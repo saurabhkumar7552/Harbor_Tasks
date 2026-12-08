@@ -1,0 +1,72 @@
+ok
+CMakeLists.txt
+LICENSE.md
+Makefile
+README.md
+SECURITY.md
+appveyor.yml
+docs
+readme.txt
+scripts
+src
+tests
+.SUFFIXES:
+MAKEFLAGS+=-r
+
+config=debug
+defines=standard
+cxxstd=c++11
+# set cxxstd=any to disable use of -std=...
+
+BUILD=build/make-$(CXX)-$(config)-$(defines)-$(cxxstd)
+
+SOURCES=src/pugixml.cpp $(filter-out tests/fuzz_%,$(wildcard tests/*.cpp))
+EXECUTABLE=$(BUILD)/test
+
+VERSION=$(shell sed -n 's/.*version \(.*\).*/\1/p' src/pugiconfig.hpp)
+RELEASE=$(filter-out scripts/archive.py docs/%.adoc,$(shell git ls-files docs scripts src CMakeLists.txt LICENSE.md readme.txt))
+
+CXXFLAGS=-g -Wall -Wextra -Werror -pedantic -Wundef -Wshadow -Wcast-align -Wcast-qual -Wold-style-cast -Wdouble-promotion
+LDFLAGS=
+
+ifeq ($(config),release)
+	CXXFLAGS+=-O3 -DNDEBUG
+endif
+
+ifeq ($(config),coverage)
+	CXXFLAGS+=-coverage
+	LDFLAGS+=-coverage
+endif
+
+ifeq ($(config),sanitize)
+	CXXFLAGS+=-fsanitize=address,undefined -fno-sanitize=float-divide-by-zero,float-cast-overflow -fno-sanitize-recover=all
+	LDFLAGS+=-fsanitize=address,undefined
+endif
+
+ifeq ($(config),analyze)
+	CXXFLAGS+=--analyze
+endif
+
+ifneq ($(defines),standard)
+	COMMA=,
+	CXXFLAGS+=-D $(subst $(COMMA), -D ,$(defines))
+endif
+
+ifneq ($(findstring PUGIXML_NO_EXCEPTIONS,$(defines)),)
+	CXXFLAGS+=-fno-exceptions
+endif
+
+ifneq ($(cxxstd),any)
+	CXXFLAGS+=-std=$(cxxstd)
+endif
+
+OBJECTS=$(SOURCES:%=$(BUILD)/%.o)
+
+all: $(EXECUTABLE)
+
+ifeq ($(config),coverage)
+test: $(EXECUTABLE)
+	-@find $(BUILD) -name '*.gcda' -exec rm {} +
+	./$(EXECUTABLE)
+	@gcov -b -o $(BUILD)/src/ pugixml.cpp.gcda | sed -e '/./{H;$!d;}' -e 'x;/pugixml.cpp/!d;'
+	@find . -name '*.gcov' -and -not -name 'pugixml.cpp.gcov' -exec rm {} +

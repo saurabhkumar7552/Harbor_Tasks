@@ -1,0 +1,70 @@
++		// destroy the subtree rooted at n without recursion to avoid stack overflow on deeply nested trees
++		// note: deallocated memory stays readable until its page is released, so parent/sibling links can still be followed
++		xml_node_struct* root = n;
+ 
+-		for (xml_attribute_struct* attr = n->first_attribute; attr; )
++		while (n)
+ 		{
+-			xml_attribute_struct* next = attr->next_attribute;
++			if (n->first_child)
++			{
++				// destroy the child subtree first; unlink it so that ascending back does not revisit it
++				xml_node_struct* child = n->first_child;
++				n->first_child = 0;
++				n = child;
++			}
++			else
++			{
++				// no (remaining) children: destroy the node itself and move to the next sibling or parent
++				// the subtree root is never linked to live nodes, so it is destroyed instead of traversed past
++				xml_node_struct* next = 0;
++				xml_node_struct* parent = 0;
+ 
+-			destroy_attribute(attr, alloc);
++				if (n != root)
++				{
++					next = n->next_sibling;
++					parent = n->parent;
++				}
+ 
+-			attr = next;
+-		}
++				for (xml_attribute_struct* attr = n->first_attribute; attr; )
++				{
++					xml_attribute_struct* attr_next = attr->next_attribute;
+ 
+-		for (xml_node_struct* child = n->first_child; child; )
+-		{
+-			xml_node_struct* next = child->next_sibling;
++					destroy_attribute(attr, alloc);
++
++					attr = attr_next;
++				}
+ 
+-			destroy_node(child, alloc);
++				if (n->header & impl::xml_memory_page_name_allocated_mask)
++					alloc.deallocate_string(n->name);
+ 
+-			child = next;
+-		}
++				if (n->header & impl::xml_memory_page_value_allocated_mask)
++					alloc.deallocate_string(n->value);
++
++				alloc.deallocate_memory(n, sizeof(xml_node_struct), PUGI__GETPAGE(n));
+ 
+-		alloc.deallocate_memory(n, sizeof(xml_node_struct), PUGI__GETPAGE(n));
++				n = next ? next : parent;
++			}
++		}
+ 	}
+ 
+ 	inline void append_node(xml_node_struct* child, xml_node_struct* node)
+@@ -2051,6 +2093,9 @@ PUGI__NS_BEGIN
+ 		}
+ 		else
+ 		{
++			// check for integer overflow for very large buffers (1+ GB documents on 32-bit platforms)
++			if (length > (SIZE_MAX - sizeof(char_t)) / sizeof(char_t) - 1) return false;
++
+ 			char_t* buffer = static_cast<char_t*>(xml_memory::allocate((length + 1) * sizeof(char_t)));
+ 			if (!buffer) return false;

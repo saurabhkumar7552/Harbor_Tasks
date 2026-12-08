@@ -1,0 +1,86 @@
+						{
+							if (s[0] != '<' || s[1] != '/' || cursor->first_child) continue;
+						}
+					}
+
+					if (!PUGI__OPTSET(parse_trim_pcdata))
+						s = mark;
+
+					if (cursor->parent || PUGI__OPTSET(parse_fragment))
+					{
+						if (PUGI__OPTSET(parse_embed_pcdata) && cursor->parent && !cursor->first_child && !cursor->value)
+						{
+							cursor->value = s; // Save the offset.
+						}
+						else
+						{
+							// with parse_merge_pcdata, merge into the previous PCDATA node if there is one
+							xml_node_struct* merge_target = 0;
+
+							if (PUGI__OPTSET(parse_merge_pcdata) && cursor->first_child)
+							{
+								xml_node_struct* last_child = cursor->first_child->prev_sibling_c;
+
+								if (last_child && PUGI__NODETYPE(last_child) == node_pcdata)
+									merge_target = last_child;
+							}
+
+							char_t* pcdata_begin = s;
+
+							if (merge_target)
+							{
+								// do not create a new node; the text is appended to merge_target below
+							}
+							else
+							{
+								PUGI__PUSHNODE(node_pcdata); // Append a new node on the tree.
+
+								cursor->value = s; // Save the offset.
+
+								PUGI__POPNODE(); // Pop since this is a standalone.
+							}
+
+							s = strconv_pcdata(s);
+
+							if (merge_target && merge_target->value)
+							{
+								char_t* dest = merge_target->value + strlength(merge_target->value);
+								size_t segment_length = strlength(pcdata_begin);
+
+								if (segment_length && dest != pcdata_begin)
+									memmove(dest, pcdata_begin, segment_length * sizeof(char_t));
+
+								dest[segment_length] = 0;
+							}
+						}
+
+						if (!*s) break;
+					}
+					else
+					{
+						PUGI__SCANFOR(*s == '<'); // '...<'
+						if (!*s) break;
+
+						++s;
+					}
+
+					// We're after '<'
+					goto LOC_TAG;
+				}
+			}
+
+			// check that last tag is closed
+			if (cursor != root) PUGI__THROW_ERROR(status_end_element_mismatch, s);
+
+			return s;
+		}
+
+	#ifdef PUGIXML_WCHAR_MODE
+		static char_t* parse_skip_bom(char_t* s)
+		{
+			unsigned int bom = 0xfeff;
+			return (s[0] == static_cast<wchar_t>(bom)) ? s + 1 : s;
+		}
+	#else
+		static char_t* parse_skip_bom(char_t* s)
+		{
