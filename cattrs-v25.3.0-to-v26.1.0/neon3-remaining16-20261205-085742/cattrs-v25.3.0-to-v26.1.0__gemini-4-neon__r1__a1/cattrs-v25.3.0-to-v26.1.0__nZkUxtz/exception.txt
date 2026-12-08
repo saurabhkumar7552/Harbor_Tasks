@@ -1,0 +1,46 @@
+Traceback (most recent call last):
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/single_step.py", line 77, in _run_agent
+    await self._run_agent_phase(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/trial.py", line 784, in _run_agent_phase
+    await asyncio.wait_for(
+  File "/usr/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 202, in wrapper
+    return await fn(self, instruction, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/antigravity_cli.py", line 1684, in run
+    await self.exec_as_agent(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1126, in exec_as_agent
+    return await self._exec(
+           ^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1093, in _exec
+    raise self._classify_exec_error(command, result)
+harbor.agents.installed.base.ApiRateLimitError: Command failed (exit 3): $HOME/.local/bin/agy --dangerously-skip-permissions --print-timeout 24h --output-format stream-json --add-dir "$PWD" --model gemini-4-neon --effort medium --prompt='# cattrs: Annotated field overrides, typed enums, alias metadata and several fixes
+
+This repository is `cattrs` at version 25.3.0 (sources under `src/cattrs`). Deliver the changes below as the next release would. The existing test-suite must keep passing. Python 3.9 support may be dropped (3.10+ only), but nothing in the tests requires removing it.
+
+## Required changes
+
+1. **`Annotated[T, override(...)]` field customisation** — an `AttributeOverride` produced by `cattrs.gen.override(...)` may be placed in the `Annotated` metadata of a field'"'"'s type. The generated un/structure functions then behave as if that override had been passed for that field by keyword. This applies to:
+   - attrs classes and dataclasses via `make_dict_unstructure_fn` / `make_dict_structure_fn` (and therefore the default `Converter` hooks); supported override options include `rename`, `omit`, `omit_if_default`, `unstruct_hook` and `struct_hook`;
+   - TypedDicts via the generators in `cattrs.gen.typeddicts`, including fields written as `NotRequired[Annotated[int, override(rename="d")]]` (the `NotRequired` wrapper is looked through);
+   - NamedTuples handled as dicts through `cattrs.cols.namedtuple_dict_unstructure_factory` / `namedtuple_dict_structure_factory` (the field annotations must keep their `Annotated` metadata when read from the tuple class).
+   Examples: `a: Annotated[int, override(rename="b")]` unstructures as key `"b"` and structures from `"b"`; `override(omit=True)` drops the field from output (it must have a default to structure back); `override(omit_if_default=True)` omits the value when it equals the default (other fields keep the usual behaviour); `override(unstruct_hook=f, struct_hook=g)` uses those hooks for the field. Explicit keyword overrides passed to the `make_*_fn` functions take precedence over the annotation.
+   The generated functions (attrs/dataclass and TypedDict, both directions) expose the final per-field overrides as an `overrides` dict attribute mapping attribute name to its `AttributeOverride`, including overrides that came from `Annotated` and, for TypedDicts, keyed by the plain field name (e.g. `{"a": override(rename="b"), "c": override(omit=True)}`); an explicit keyword override replaces the annotated one in this dict.
+2. **Alias metadata** — when `_cattrs_use_alias=True` and an attrs field'"'"'s alias differs from its name, the `overrides` dict of the generated functions (structure and unstructure, required and defaulted fields) must contain an override for that field whose `rename` is the alias (e.g. field `a` with `alias="b"` gives `fn.overrides["a"].rename == "b"`), and the resulting dict keys use the alias.
+3. **`omit_if_default` with attrs converters** — when `omit_if_default` is on (converter-wide or per field) and the attrs field has a `converter`, the default is passed through that converter before it is compared with the instance'"'"'s value (otherwise a raw default like `"1"` with `converter=int` never equals the converted value `1`). This covers: plain defaults with a plain converter, `Factory` defaults (including `takes_self=True`), and `attrs.Converter` objects with `takes_self` and/or `takes_field` (the converter receives the instance and/or the `attrs.Attribute` as it would at construction). Instances equal to their defaults then unstructure to `{}` and round-trip.
+4. **Enums via hook factories and typed enums** — enum structuring/unstructuring is provided by hook factories, in new module `cattrs.enums` (`enum_structure_factory`, `enum_unstructure_factory`, both taking `(enum_type, converter)` and returning the hook). A plain enum unstructures to `.value` and structures with `EnumType(value)`. If the enum class body declares a `_value_` annotation (e.g. `_value_: str` or `_value_: tuple[SimpleEnum, OtherEnum]`), then unstructuring runs the converter'"'"'s own unstructuring on the member'"'"'s value (so an enum-valued tuple `(SimpleEnum.A, Other.E)` becomes `(0, "E")`), and structuring first structures the input with the converter'"'"'s hook for the annotated value type (so `(0, "D")` becomes the member whose value is `(SimpleEnum.A, Other.D)`), then constructs the enum. Preconf converters (json, orjson, msgpack, cbor2, bson, ujson, msgspec) that pass primitive enums through must keep doing so, so they must register their enum handling in a way that overrides these factories.
+5. **Nested generic classes with stringified annotations** — a `Converter` must structure/unstructure a parametrised generic attrs class such as `Container[Inner]` (`data: T`) when the module uses `from __future__ import annotations`: annotation resolution is applied to the generic'"'"'s origin class, so a round-trip `{"data": {"value": 42}}` works.
+6. **`include_subclasses` with diamond inheritance** — with `Base`, `Mid1(Base)`, `Mid2(Base)`, `Sub(Mid1, Mid2)`, `include_subclasses(Base, converter, union_strategy=configure_tagged_union)` must not fail on the duplicated subclass; each class appears once in the discovered tree (order of first discovery) and `{"_type": "Sub"}` etc. structure to the right classes.
+7. **`configure_tagged_union` with recursive type aliases** — `configure_tagged_union` accepts a PEP 695 alias to a union that is recursive through its members'"'"' (stringified) annotations, e.g. `type Expr = Add | Lit` where `Add` has fields `left: Expr`, `right: Expr`. The union'"'"'s structure and unstructure hooks must be registered before member hooks are looked up, so that recursion finds the union hook. `unstructure(Add(Lit(1.0), Lit(2.0)), Expr)` gives `{"_type": "Add", "left": {"_type": "Lit", "value": 1.0}, "right": {...}}` and structuring that gives back the value. Default tag name and behaviour for the `default` parameter and `forbid_extra_keys` stay as before.
+
+## Notes
+- Tests exercise these through `Converter` (and `BaseConverter` where noted); both `detailed_validation` settings must behave identically.
+- Other release items (tomllib preconf converter, tomlkit date handling, performance tracking, docs) are not covered here.
+' 2>/logs/agent/antigravity-cli.err </dev/null | tee /logs/agent/antigravity-stream.jsonl; rc=$?; if [ $rc -ne 0 ]; then tail -c 262144 /logs/agent/antigravity-cli.err >&2; fi; exit $rc
+stdout: {"event":"init","conversation_id":"c0d6876a-2628-4bc6-a23e-0bfd4d40add1","init":{"model":"gemini-4-neon","cwd":"/workspace/repo","tools":["ask_custom_permission","ask_permission","ask_question","browser_click_element","browser_drag_pixel_to_pixel","b ... [65670 chars truncated] ... ROR","response":"","error":"Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 94h46m16s.","duration_seconds":315.273852428,"num_turns":1,"usage":{"input_tokens":143426,"output_tokens":30536,"thinking_tokens":27053,"cache_read_tokens":1945409,"total_tokens":173962},"finished_reason":"error"}}
+error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 94h46m16s.
+AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 94h46m16s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true,"error_id":"006281c6-443e-43fb-87f9-4a49d81fb34a-67"}
+
+stderr: None
