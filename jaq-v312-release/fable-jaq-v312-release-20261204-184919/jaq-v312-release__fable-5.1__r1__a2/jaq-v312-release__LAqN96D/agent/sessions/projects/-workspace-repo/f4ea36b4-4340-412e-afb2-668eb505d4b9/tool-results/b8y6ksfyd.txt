@@ -1,0 +1,1217 @@
+//! Writing of JSON and its superset XJON.
+
+use crate::{Num, Tag, Val};
+use alloc::string::String;
+use alloc::vec::Vec;
+use std::io::{self, Write};
+
+/// Styles (such as colors) for different types of values.
+///
+/// Every style consists of a start sequence (such as `"\x1b[32m"`) and
+/// an end sequence (such as `"\x1b[0m"`).
+#[derive(Clone, Debug, Default)]
+pub struct Styles {
+    /// `null`
+    pub null: String,
+    /// `false`
+    pub r#false: String,
+    /// `true`
+    pub r#true: String,
+    /// numbers
+    pub num: String,
+    /// text strings
+    pub str: String,
+    /// arrays
+    pub arr: String,
+    /// objects
+    pub obj: String,
+    /// object keys
+    pub key: String,
+    /// byte strings
+    pub bstr: String,
+    /// sequence that terminates a style
+    pub reset: String,
+}
+
+impl Styles {
+    /// Default ANSI colors, as used by `jq`.
+    pub fn ansi() -> Self {
+        Self::default().parse("90:39:39:39:32:1;39:1;39:1;34")
+    }
+
+    /// Overwrite styles by a colon-separated list of SGR sequences, such as `"90:39:1;34"`.
+    ///
+    /// The entries are assigned in order to
+    /// `null`, `false`, `true`, numbers, strings, arrays, objects, and object keys.
+    pub fn parse(mut self, s: &str) -> Self {
+        let fields = [
+            &mut self.null,
+            &mut self.r#false,
+            &mut self.r#true,
+            &mut self.num,
+            &mut self.str,
+            &mut self.arr,
+            &mut self.obj,
+            &mut self.key,
+        ];
+        for (field, style) in fields.into_iter().zip(s.split(':')) {
+            let valid = style.bytes().all(|c| c.is_ascii_digit() || c == b';');
+            if !style.is_empty() && valid {
+                *field = alloc::format!("\x1b[{style}m");
+            }
+        }
+        self.bstr = "\x1b[31m".into();
+        self.reset = "\x1b[0m".into();
+        self
+    }
+}
+
+/// Pretty printing options.
+#[derive(Clone, Debug, Default)]
+pub struct Pp {
+    /// indent by given string, or print compactly if `None`
+    pub indent: Option<String>,
+    /// sort objects by keys
+    pub sort_keys: bool,
+    /// put a space after `:` (in non-compact mode, this is always done)
+    pub sep_space: bool,
+    /// styles, or no styles if `None`
+    pub styles: Option<Styles>,
+}
+
+/// Write a text string as JSON string, including leading and trailing quotes.
+pub fn write_utf8(w: &mut dyn Write, s: &[u8]) -> io::Result<()> {
+    w.write_all(b"\"")?;
+    let mut last = 0;
+    for (i, c) in s.iter().enumerate() {
+        let esc: &[u8] = match c {
+            b'"' => b"\\\"",
+            b'\\' => b"\\\\",
+            b'\t' => b"\\t",
+            b'\n' => b"\\n",
+            b'\r' => b"\\r",
+            c if *c < 0x20 => {
+                w.write_all(&s[last..i])?;
+                write!(w, "\\u{:04x}", c)?;
+                last = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        w.write_all(&s[last..i])?;
+        w.write_all(esc)?;
+        last = i + 1;
+    }
+    w.write_all(&s[last..])?;
+    w.write_all(b"\"")
+}
+
+/// Write a byte string as XJON string, e.g. `b"Hi\xff"`.
+pub fn write_bytes(w: &mut dyn Write, s: &[u8]) -> io::Result<()> {
+    w.write_all(b"b\"")?;
+    for c in s {
+        match c {
+            b'"' => w.write_all(b"\\\"")?,
+            b'\\' => w.write_all(b"\\\\")?,
+            b'\t' => w.write_all(b"\\t")?,
+            b'\n' => w.write_all(b"\\n")?,
+            b'\r' => w.write_all(b"\\r")?,
+            0x20..=0x7e => w.write_all(&[*c])?,
+            _ => write!(w, "\\x{:02x}", c)?,
+        }
+    }
+    w.write_all(b"\"")
+}
+
+fn styled(
+    w: &mut dyn Write,
+    pp: &Pp,
+    style: impl Fn(&Styles) -> &String,
+    f: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<()> {
+    match &pp.styles {
+        Some(styles) => {
+            w.write_all(style(styles).as_bytes())?;
+            f(w)?;
+            w.write_all(styles.reset.as_bytes())
+        }
+        None => f(w),
+    }
+}
+
+fn write_scalar(w: &mut dyn Write, pp: &Pp, v: &Val) -> io::Result<()> {
+    match v {
+        Val::Null => styled(w, pp, |s| &s.null, |w| w.write_all(b"null")),
+        Val::Bool(true) => styled(w, pp, |s| &s.r#true, |w| w.write_all(b"true")),
+        Val::Bool(false) => styled(w, pp, |s| &s.r#false, |w| w.write_all(b"false")),
+        Val::Num(n) => styled(w, pp, |s| &s.num, |w| write_num(w, n)),
+        Val::Str(b, Tag::Utf8) => styled(w, pp, |s| &s.str, |w| write_utf8(w, b)),
+        Val::Str(b, Tag::Bytes) => styled(w, pp, |s| &s.bstr, |w| write_bytes(w, b)),
+        Val::Arr(_) | Val::Obj(_) => unreachable!(),
+    }
+}
+
+fn write_num(w: &mut dyn Write, n: &Num) -> io::Result<()> {
+    write!(w, "{n}")
+}
+
+fn newline(w: &mut dyn Write, pp: &Pp, level: usize) -> io::Result<()> {
+    if let Some(indent) = &pp.indent {
+        w.write_all(b"\n")?;
+        for _ in 0..level {
+            w.write_all(indent.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// Write a value with given pretty printing options at given indentation level.
+pub fn write(w: &mut dyn Write, pp: &Pp, level: usize, v: &Val) -> io::Result<()> {
+    match v {
+        Val::Arr(a) => {
+            styled(w, pp, |s| &s.arr, |w| w.write_all(b"["))?;
+            let mut iter = a.iter().peekable();
+            while let Some(x) = iter.next() {
+                newline(w, pp, level + 1)?;
+                write(w, pp, level + 1, x)?;
+                if iter.peek().is_some() {
+                    w.write_all(b",")?;
+                } else {
+                    newline(w, pp, level)?;
+                }
+            }
+            styled(w, pp, |s| &s.arr, |w| w.write_all(b"]"))
+        }
+        Val::Obj(o) => {
+            styled(w, pp, |s| &s.obj, |w| w.write_all(b"{"))?;
+            let mut kvs: Vec<_> = o.iter().collect();
+            if pp.sort_keys {
+                kvs.sort_by_key(|(k, _v)| *k);
+            }
+            let mut iter = kvs.into_iter().peekable();
+            while let Some((k, x)) = iter.next() {
+                newline(w, pp, level + 1)?;
+                match k {
+                    Val::Str(b, Tag::Utf8) => styled(w, pp, |s| &s.key, |w| write_utf8(w, b))?,
+                    // write non-string keys compactly
+                    k => {
+                        let pp = Pp {
+                            indent: None,
+                            ..pp.clone()
+                        };
+                        write(w, &pp, level + 1, k)?
+                    }
+                };
+                w.write_all(b":")?;
+                if pp.indent.is_some() || pp.sep_space {
+                    w.write_all(b" ")?;
+                }
+                write(w, pp, level + 1, x)?;
+                if iter.peek().is_some() {
+                    w.write_all(b",")?;
+                } else {
+                    newline(w, pp, level)?;
+                }
+            }
+            styled(w, pp, |s| &s.obj, |w| w.write_all(b"}"))
+        }
+        _ => write_scalar(w, pp, v),
+    }
+}
+
+/// Serialise a value compactly to a sequence of bytes.
+pub fn to_vec(v: &Val) -> Vec<u8> {
+    let mut out = Vec::new();
+    // writing to a vector cannot fail
+    write(&mut out, &Pp::default(), 0, v).unwrap();
+    out
+}
+//! JSON superset with binary data and non-string object keys.
+//!
+//! This crate provides a few macros for formatting / writing;
+//! this is done in order to function with both
+//! [`core::fmt::Write`] and [`std::io::Write`].
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+extern crate alloc;
+
+mod funs;
+mod num;
+pub mod read;
+#[cfg(feature = "serde")]
+mod serde;
+pub mod write;
+
+use alloc::string::{String, ToString};
+use alloc::{boxed::Box, vec::Vec};
+use bytes::{BufMut, Bytes, BytesMut};
+use core::cmp::Ordering;
+use core::fmt;
+use core::hash::{Hash, Hasher};
+use jaq_core::box_iter::box_once;
+use jaq_core::{load, ops, path, Exn};
+
+pub use funs::{base_funs, funs};
+pub use num::Num;
+
+#[cfg(not(feature = "sync"))]
+pub use alloc::rc::Rc;
+#[cfg(feature = "sync")]
+pub use alloc::sync::Arc as Rc;
+
+/// JSON superset with binary data and non-string object keys.
+///
+/// This is the default value type for jaq.
+#[derive(Clone, Debug, Default)]
+pub enum Val {
+    #[default]
+    /// Null
+    Null,
+    /// Boolean
+    Bool(bool),
+    /// Number
+    Num(Num),
+    /// String
+    ///
+    /// The tag indicates whether the string is a
+    /// text string (which may contain invalid UTF-8 sequences) or a byte string.
+    Str(Box<Bytes>, Tag),
+    /// Array
+    Arr(Rc<Vec<Val>>),
+    /// Object
+    Obj(Rc<Map<Val, Val>>),
+}
+
+/// Interpretation of a string.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Tag {
+    /// Sequence of bytes, to be interpreted as raw bytes
+    Bytes,
+    /// Sequence of bytes, to be interpreted as UTF-8 text (which may contain invalid sequences)
+    Utf8,
+}
+
+/// Types and sets of types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Type {
+    /// `[] | .["a"]` or `limit("a"; 0)` or `range(0; "a")`
+    Int,
+    /// `"1" | sin` or `pow(2; "3")` or `fma(2; 3; "4")`
+    Float,
+    /// `-"a"`, `"a" | round`
+    Num,
+    /// `{(0): 1}` or `0 | fromjson` or `0 | explode` or `"a b c" | split(0)`
+    Str,
+    /// `0 | sort` or `0 | implode` or `[] | .[0:] = 0`
+    Arr,
+    /// `0 | .[]` or `0 | .[0]` or `0 | keys` (array or object)
+    Iter,
+    /// `{}[0:1]` (string or array)
+    Range,
+}
+
+impl Type {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Int => "integer",
+            Self::Float => "floating-point number",
+            Self::Num => "number",
+            Self::Str => "string",
+            Self::Arr => "array",
+            Self::Iter => "iterable (array or object)",
+            Self::Range => "rangeable (array or string)",
+        }
+    }
+}
+
+/// Order-preserving map
+pub type Map<K = Val, V = K> = indexmap::IndexMap<K, V, foldhash::fast::RandomState>;
+
+/// Error that can occur during filter execution.
+pub type Error = jaq_core::Error<Val>;
+/// A value or an eRror.
+pub type ValR = jaq_core::ValR<Val>;
+/// A value or an eXception.
+pub type ValX<'a> = jaq_core::ValX<'a, Val>;
+
+fn rc_unwrap_or_clone<T: Clone>(a: Rc<T>) -> T {
+    Rc::try_unwrap(a).unwrap_or_else(|a| (*a).clone())
+}
+
+/// Position of a text string, given in characters, as byte offset.
+///
+/// Every byte that is not part of a valid UTF-8 sequence counts as one character.
+pub(crate) fn char_to_byte_offset(b: &[u8], n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    char_ranges(b).nth(n).map_or(b.len(), |(i, _)| i)
+}
+
+/// Iterate over the characters of a text string.
+///
+/// This yields the byte offset of each character, as well as
+/// the character if it is valid or the (single) byte if it is not.
+pub fn char_ranges(b: &[u8]) -> impl Iterator<Item = (usize, Result<char, u8>)> + '_ {
+    let mut offset = 0;
+    b.utf8_chunks().flat_map(move |chunk| {
+        let start = offset;
+        offset += chunk.valid().len() + chunk.invalid().len();
+        let valid = chunk.valid();
+        let inv_start = start + valid.len();
+        let valid = valid.char_indices().map(move |(i, c)| (start + i, Ok(c)));
+        let invalid = chunk.invalid().iter().enumerate();
+        valid.chain(invalid.map(move |(i, b)| (inv_start + i, Err(*b))))
+    })
+}
+
+/// Number of characters in a text string.
+pub(crate) fn char_len(b: &[u8]) -> usize {
+    if b.is_ascii() {
+        b.len()
+    } else {
+        char_ranges(b).count()
+    }
+}
+
+impl jaq_core::ValT for Val {
+    fn from_num(n: &str) -> ValR {
+        Num::parse(n)
+            .map(Val::Num)
+            .ok_or_else(|| Error::str(format_args!("cannot parse {n} as number")))
+    }
+
+    fn from_map<I: IntoIterator<Item = (Self, Self)>>(iter: I) -> ValR {
+        Ok(Self::obj(iter.into_iter().collect()))
+    }
+
+    fn key_values(self) -> Box<dyn Iterator<Item = Result<(Self, Self), Error>>> {
+        let arr_idx = |(i, x)| Ok((Self::from(i as isize), x));
+        match self {
+            Self::Arr(a) => Box::new(rc_unwrap_or_clone(a).into_iter().enumerate().map(arr_idx)),
+            Self::Obj(o) => Box::new(rc_unwrap_or_clone(o).into_iter().map(Ok)),
+            _ => box_once(Err(Error::typ(self, Type::Iter.as_str()))),
+        }
+    }
+
+    fn values(self) -> Box<dyn Iterator<Item = ValR>> {
+        match self {
+            Self::Arr(a) => Box::new(rc_unwrap_or_clone(a).into_iter().map(Ok)),
+            Self::Obj(o) => Box::new(rc_unwrap_or_clone(o).into_iter().map(|(_k, v)| Ok(v))),
+            _ => box_once(Err(Error::typ(self, Type::Iter.as_str()))),
+        }
+    }
+
+    fn index(self, index: &Self) -> ValR {
+        match (self, index) {
+            (Val::Null, _) => Ok(Val::Null),
+            (Val::Arr(a), Val::Num(Num::Int(i))) => {
+                Ok(abs_index(*i, a.len()).map_or(Val::Null, |i| a[i].clone()))
+            }
+            (Val::Arr(_), Val::Num(Num::BigInt(_))) => Ok(Val::Null),
+            (Val::Str(b, Tag::Bytes), Val::Num(Num::Int(i))) => Ok(abs_index(*i, b.len())
+                .map_or(Val::Null, |i| Val::from(b[i] as isize))),
+            (v @ (Val::Arr(_) | Val::Str(..)), Val::Obj(o)) => {
+                let start = o.get(&Val::from("start"));
+                let end = o.get(&Val::from("end"));
+                v.range(start..end)
+            }
+            (v @ Val::Arr(_), i @ Val::Arr(_)) => {
+                let idxs = v.indices(i)?.map(|i| Val::from(i as isize));
+                Ok(idxs.collect())
+            }
+            (Val::Obj(o), k) => Ok(o.get(k).cloned().unwrap_or(Val::Null)),
+            (s @ Val::Arr(_), _) => Err(Error::index(s, index.clone())),
+            (s @ Val::Str(_, Tag::Bytes), _) => Err(Error::index(s, index.clone())),
+            (s, _) => Err(Error::typ(s, Type::Iter.as_str())),
+        }
+    }
+
+    fn range(self, range: jaq_core::val::Range<&Self>) -> ValR {
+        match self {
+            Val::Arr(a) => {
+                let (skip, take) = range_bounds(range, a.len())?;
+                Ok(a.iter().skip(skip).take(take).cloned().collect())
+            }
+            Val::Str(b, Tag::Bytes) => {
+                let (skip, take) = range_bounds(range, b.len())?;
+                Ok(Val::Str(Box::new(b.slice(skip..skip + take)), Tag::Bytes))
+            }
+            Val::Str(b, Tag::Utf8) => {
+                let (from, upto) = text_range(&b, range)?;
+                Ok(Val::Str(Box::new(b.slice(from..upto)), Tag::Utf8))
+            }
+            _ => Err(Error::typ(self, Type::Range.as_str())),
+        }
+    }
+
+    fn map_values<'a, I: Iterator<Item = ValX<'a>>>(
+        self,
+        opt: path::Opt,
+        f: impl Fn(Self) -> I,
+    ) -> ValX<'a> {
+        match self {
+            Self::Arr(a) => {
+                let iter = rc_unwrap_or_clone(a).into_iter().flat_map(f);
+                Ok(iter.collect::<Result<_, _>>()?)
+            }
+            Self::Obj(o) => {
+                let iter = rc_unwrap_or_clone(o).into_iter();
+                let iter = iter.filter_map(|(k, v)| f(v).next().map(|v| Ok((k, v?))));
+                Ok(Self::obj(iter.collect::<Result<_, Exn<_>>>()?))
+            }
+            v => opt.fail(v, |v| Exn::from(Error::typ(v, Type::Iter.as_str()))),
+        }
+    }
+
+    fn map_index<'a, I: Iterator<Item = ValX<'a>>>(
+        mut self,
+        index: &Self,
+        opt: path::Opt,
+        f: impl Fn(Self) -> I,
+    ) -> ValX<'a> {
+        if let (Val::Arr(_) | Val::Str(..), Val::Obj(o)) = (&self, index) {
+            let start = o.get(&Val::from("start"));
+            let end = o.get(&Val::from("end"));
+            return self.map_range(start..end, opt, f);
+        };
+        match self {
+            Val::Obj(ref mut o) => {
+                use indexmap::map::Entry::{Occupied, Vacant};
+                let o = Rc::make_mut(o);
+                match o.entry(index.clone()) {
+                    Occupied(mut e) => {
+                        let v = core::mem::take(e.get_mut());
+                        match f(v).next().transpose()? {
+                            Some(y) => e.insert(y),
+                            None => e.shift_remove(),
+                        };
+                    }
+                    Vacant(e) => {
+                        if let Some(y) = f(Val::Null).next().transpose()? {
+                            e.insert(y);
+                        }
+                    }
+                }
+                Ok(self)
+            }
+            Val::Arr(ref mut a) => {
+                let oob = || Error::str(format_args!("index {index} out of bounds"));
+                let i = match index.as_int().and_then(|i| abs_index(i, a.len()).ok_or_else(oob)) {
+                    Ok(i) => i,
+                    Err(e) => return opt.fail(self, |_| Exn::from(e)),
+                };
+
+                let a = Rc::make_mut(a);
+                let x = core::mem::take(&mut a[i]);
+                if let Some(y) = f(x).next().transpose()? {
+                    a[i] = y;
+                } else {
+                    a.remove(i);
+                }
+                Ok(self)
+            }
+            _ => opt.fail(self, |v| Exn::from(Error::typ(v, Type::Iter.as_str()))),
+        }
+    }
+
+    fn map_range<'a, I: Iterator<Item = ValX<'a>>>(
+        mut self,
+        range: jaq_core::val::Range<&Self>,
+        opt: path::Opt,
+        f: impl Fn(Self) -> I,
+    ) -> ValX<'a> {
+        match self {
+            Val::Arr(ref mut a) => {
+                let (skip, take) = match range_bounds(range, a.len()) {
+                    Ok(st) => st,
+                    Err(e) => return opt.fail(self, |_| Exn::from(e)),
+                };
+                let a = Rc::make_mut(a);
+                let arr = a.iter().skip(skip).take(take).cloned().collect();
+                let y = f(arr).map(|y| y?.into_arr().map_err(Exn::from)).next();
+                let y = y.transpose()?.unwrap_or_default();
+                a.splice(skip..skip + take, (*y).clone());
+                Ok(self)
+            }
+            Val::Str(ref b, tag) => {
+                let from_upto = match tag {
+                    Tag::Bytes => range_bounds(range, b.len()).map(|(s, t)| (s, s + t)),
+                    Tag::Utf8 => text_range(b, range),
+                };
+                let (from, upto) = match from_upto {
+                    Ok(fu) => fu,
+                    Err(e) => return opt.fail(self, |_| Exn::from(e)),
+                };
+                let sub = Val::Str(Box::new(b.slice(from..upto)), tag);
+                let y = f(sub).next().transpose()?;
+                let mut out = BytesMut::with_capacity(b.len());
+                out.put_slice(&b[..from]);
+                match y {
+                    None => (),
+                    Some(Val::Str(y, _)) => out.put_slice(&y),
+                    Some(y) => return Err(Exn::from(Error::typ(y, Type::Str.as_str()))),
+                }
+                out.put_slice(&b[upto..]);
+                Ok(Val::Str(Box::new(out.freeze()), tag))
+            }
+            _ => opt.fail(self, |v| Exn::from(Error::typ(v, Type::Range.as_str()))),
+        }
+    }
+
+    /// True if the value is neither null nor false.
+    fn as_bool(&self) -> bool {
+        !matches!(self, Self::Null | Self::Bool(false))
+    }
+
+    fn as_isize(&self) -> Option<isize> {
+        match self {
+            Self::Num(n) => n.as_isize(),
+            _ => None,
+        }
+    }
+
+    fn into_string(self) -> Self {
+        match self {
+            Self::Str(b, _) => Self::Str(b, Tag::Utf8),
+            v => Self::utf8_str(write::to_vec(&v)),
+        }
+    }
+}
+
+impl jaq_std::ValT for Val {
+    fn into_seq<S: FromIterator<Self>>(self) -> Result<S, Self> {
+        match self {
+            Self::Arr(a) => match Rc::try_unwrap(a) {
+                Ok(a) => Ok(a.into_iter().collect()),
+                Err(a) => Ok(a.iter().cloned().collect()),
+            },
+            _ => Err(self),
+        }
+    }
+
+    fn is_int(&self) -> bool {
+        matches!(self, Self::Num(n) if n.is_int())
+    }
+
+    fn as_f64(&self) -> Result<f64, Error> {
+        match self {
+            Self::Num(n) => Ok(n.as_f64()),
+            _ => Err(Error::typ(self.clone(), "number")),
+        }
+    }
+
+    fn int_from_f64(f: f64) -> Self {
+        Self::Num(Num::int_from_f64(f))
+    }
+
+    fn is_utf8_str(&self) -> bool {
+        matches!(self, Self::Str(_, Tag::Utf8))
+    }
+
+    fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Str(b, _) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn as_sub_str(&self, sub: &[u8]) -> Self {
+        match self {
+            Self::Str(b, tag) => Self::Str(Box::new(b.slice_ref(sub)), *tag),
+            _ => panic!("as_sub_str called on non-string"),
+        }
+    }
+
+    fn from_utf8_bytes(b: Vec<u8>) -> Self {
+        Self::utf8_str(b)
+    }
+}
+
+/// Definitions of the standard library.
+pub fn defs() -> impl Iterator<Item = load::parse::Def<&'static str>> {
+    load::parse(include_str!("defs.jq"), |p| p.defs())
+        .unwrap()
+        .into_iter()
+}
+
+fn skip_take(from: usize, until: usize) -> (usize, usize) {
+    (from, until.saturating_sub(from))
+}
+
+/// Convert a range of optional values to a (skip, take) pair.
+fn range_bounds(range: jaq_core::val::Range<&Val>, len: usize) -> Result<(usize, usize), Error> {
+    let bound = |v: Option<&Val>| match v {
+        None | Some(Val::Null) => Ok(None),
+        Some(v) => v.as_int().map(Some),
+    };
+    let from = abs_bound(bound(range.start)?, len, 0);
+    let upto = abs_bound(bound(range.end)?, len, len);
+    Ok(skip_take(from, upto))
+}
+
+/// Convert a range of optional values to byte offsets in a text string.
+fn text_range(b: &[u8], range: jaq_core::val::Range<&Val>) -> Result<(usize, usize), Error> {
+    let len = char_len(b);
+    let (skip, take) = range_bounds(range, len)?;
+    if len == b.len() {
+        Ok((skip, skip + take))
+    } else {
+        let from = char_to_byte_offset(b, skip);
+        let upto = from + char_to_byte_offset(&b[from..], take);
+        Ok((from, upto))
+    }
+}
+
+/// If a range bound is given, absolutise and clip it between 0 and `len`,
+/// else return `default`.
+fn abs_bound(i: Option<isize>, len: usize, default: usize) -> usize {
+    i.map_or(default, |i| core::cmp::min(wrap(i, len).unwrap_or(0), len))
+}
+
+/// Absolutise an index and return result if it is inside [0, len).
+fn abs_index(i: isize, len: usize) -> Option<usize> {
+    wrap(i, len).filter(|i| *i < len)
+}
+
+fn wrap(i: isize, len: usize) -> Option<usize> {
+    if i >= 0 {
+        Some(i as usize)
+    } else if len < i.unsigned_abs() {
+        None
+    } else {
+        Some(len - i.unsigned_abs())
+    }
+}
+
+#[test]
+fn wrap_test() {
+    let len = 4;
+    assert_eq!(wrap(0, len), Some(0));
+    assert_eq!(wrap(8, len), Some(8));
+    assert_eq!(wrap(-1, len), Some(3));
+    assert_eq!(wrap(-4, len), Some(0));
+    assert_eq!(wrap(-8, len), None);
+}
+
+impl Val {
+    /// Construct an object value.
+    pub fn obj(m: Map) -> Self {
+        Self::Obj(m.into())
+    }
+
+    /// Construct a text string, which may contain invalid UTF-8 sequences.
+    pub fn utf8_str(s: impl Into<Bytes>) -> Self {
+        Self::Str(Box::new(s.into()), Tag::Utf8)
+    }
+
+    /// Construct a byte string.
+    pub fn byte_str(s: impl Into<Bytes>) -> Self {
+        Self::Str(Box::new(s.into()), Tag::Bytes)
+    }
+
+    /// If the value is integer, return it, else fail.
+    pub(crate) fn as_int(&self) -> Result<isize, Error> {
+        match self {
+            Self::Num(Num::Int(i)) => Ok(*i),
+            _ => Err(Error::typ(self.clone(), Type::Int.as_str())),
+        }
+    }
+
+    /// If the value is a (text or byte) string, return its bytes, else fail.
+    pub(crate) fn try_as_bytes(&self) -> Result<&Bytes, Error> {
+        match self {
+            Self::Str(b, _) => Ok(b),
+            _ => Err(Error::typ(self.clone(), Type::Str.as_str())),
+        }
+    }
+
+    /// If the value is an array, return it, else fail.
+    fn into_arr(self) -> Result<Rc<Vec<Self>>, Error> {
+        match self {
+            Self::Arr(a) => Ok(a),
+            _ => Err(Error::typ(self, Type::Arr.as_str())),
+        }
+    }
+
+    pub(crate) fn as_arr(&self) -> Result<&Rc<Vec<Self>>, Error> {
+        match self {
+            Self::Arr(a) => Ok(a),
+            _ => Err(Error::typ(self.clone(), Type::Arr.as_str())),
+        }
+    }
+
+    /// Return 0 for null, the absolute value for numbers, and
+    /// the length for strings, arrays, and objects.
+    ///
+    /// Fail on booleans.
+    pub(crate) fn length(&self) -> ValR {
+        match self {
+            Val::Null => Ok(Val::from(0isize)),
+            Val::Bool(_) => Err(Error::str(format_args!("{self} has no length"))),
+            Val::Num(n) => Ok(Val::Num(n.abs())),
+            Val::Str(s, Tag::Utf8) => Ok(Val::from(char_len(s) as isize)),
+            Val::Str(s, Tag::Bytes) => Ok(Val::from(s.len() as isize)),
+            Val::Arr(a) => Ok(Val::from(a.len() as isize)),
+            Val::Obj(o) => Ok(Val::from(o.len() as isize)),
+        }
+    }
+
+    /// Return the indices of `y` in `self`.
+    pub(crate) fn indices<'a>(
+        &'a self,
+        y: &'a Val,
+    ) -> Result<Box<dyn Iterator<Item = usize> + 'a>, Error> {
+        match (self, y) {
+            (Val::Str(_, _), Val::Str(y, _)) if y.is_empty() => Ok(Box::new(core::iter::empty())),
+            (Val::Arr(_), Val::Arr(y)) if y.is_empty() => Ok(Box::new(core::iter::empty())),
+            (Val::Str(x, tag), Val::Str(y, _)) => {
+                let (x, y): (&[u8], &[u8]) = (x, y);
+                let byte_idxs = (0..x.len()).filter(move |i| x[*i..].starts_with(y));
+                match tag {
+                    Tag::Bytes => Ok(Box::new(byte_idxs)),
+                    Tag::Utf8 if x.is_ascii() => Ok(Box::new(byte_idxs)),
+                    Tag::Utf8 => {
+                        // convert byte offsets to character offsets
+                        let mut chars = char_ranges(x).map(|(i, _)| i).enumerate().peekable();
+                        Ok(Box::new(byte_idxs.filter_map(move |bi| {
+                            while chars.next_if(|(_ci, cb)| *cb < bi).is_some() {}
+                            chars.peek().filter(|(_ci, cb)| *cb == bi).map(|(ci, _)| *ci)
+                        })))
+                    }
+                }
+            }
+            (Val::Arr(x), Val::Arr(y)) => {
+                let iw = x.windows(y.len()).enumerate();
+                Ok(Box::new(iw.filter_map(|(i, w)| (w == **y).then_some(i))))
+            }
+            (Val::Arr(x), y) => {
+                let ix = x.iter().enumerate();
+                Ok(Box::new(ix.filter_map(move |(i, x)| (x == y).then_some(i))))
+            }
+            (x, y) => Err(Error::index(x.clone(), y.clone())),
+        }
+    }
+
+    /// Return true if `value | .[key]` is defined.
+    ///
+    /// Fail on values that are neither null, byte strings, arrays, nor objects.
+    pub(crate) fn has(&self, key: &Self) -> Result<bool, Error> {
+        let in_range = |i: isize, len: usize| abs_index(i, len).is_some();
+        match (self, key) {
+            (Self::Null, _) => Ok(false),
+            (Self::Str(a, Tag::Bytes), Self::Num(Num::Int(i))) => Ok(in_range(*i, a.len())),
+            (Self::Arr(a), Self::Num(Num::Int(i))) => Ok(in_range(*i, a.len())),
+            (Self::Arr(_) | Self::Str(_, Tag::Bytes), Self::Num(Num::BigInt(_))) => Ok(false),
+            (Self::Arr(_) | Self::Str(_, Tag::Bytes), Self::Obj(_)) => Ok(true),
+            (Self::Obj(o), k) => Ok(o.contains_key(k)),
+            _ => Err(Error::index(self.clone(), key.clone())),
+        }
+    }
+
+    /// `a` contains `b` iff either
+    /// * the string `b` is a substring of `a`,
+    /// * every element in the array `b` is contained in some element of the array `a`,
+    /// * for every key-value pair `k, v` in `b`,
+    ///   there is a key-value pair `k, v'` in `a` such that `v'` contains `v`, or
+    /// * `a` equals `b`.
+    pub(crate) fn contains(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Str(l, _), Self::Str(r, _)) => {
+                r.is_empty() || l.windows(r.len()).any(|w| w == &***r)
+            }
+            (Self::Arr(l), Self::Arr(r)) => r.iter().all(|r| l.iter().any(|l| l.contains(r))),
+            (Self::Obj(l), Self::Obj(r)) => r
+                .iter()
+                .all(|(k, r)| l.get(k).map_or(false, |l| l.contains(r))),
+            _ => self == other,
+        }
+    }
+
+    /// Convert value to a byte string, as done by `tobytes`.
+    pub(crate) fn to_bytes(&self) -> Result<Self, Error> {
+        match self {
+            Val::Str(b, _) => Ok(Val::Str(b.clone(), Tag::Bytes)),
+            _ => {
+                let mut out = Vec::new();
+                self.write_bytes(&mut out)?;
+                Ok(Val::byte_str(out))
+            }
+        }
+    }
+
+    fn write_bytes(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+        let fail = || Error::str(format_args!("cannot convert {self} to bytes"));
+        match self {
+            Val::Num(Num::Int(i)) => out.push(u8::try_from(*i).map_err(|_| fail())?),
+            Val::Str(b, _) => out.extend_from_slice(b),
+            Val::Arr(a) => a.iter().try_for_each(|x| x.write_bytes(out))?,
+            _ => return Err(fail()),
+        }
+        Ok(())
+    }
+}
+
+impl From<bool> for Val {
+    fn from(b: bool) -> Self {
+        Self::Bool(b)
+    }
+}
+
+impl From<isize> for Val {
+    fn from(i: isize) -> Self {
+        Self::Num(Num::Int(i))
+    }
+}
+
+impl From<usize> for Val {
+    fn from(i: usize) -> Self {
+        Self::Num(Num::from_integral(i))
+    }
+}
+
+impl From<f64> for Val {
+    fn from(f: f64) -> Self {
+        Self::Num(Num::Float(f))
+    }
+}
+
+impl From<Num> for Val {
+    fn from(n: Num) -> Self {
+        Self::Num(n)
+    }
+}
+
+impl From<String> for Val {
+    fn from(s: String) -> Self {
+        Self::utf8_str(s)
+    }
+}
+
+impl From<&str> for Val {
+    fn from(s: &str) -> Self {
+        Self::utf8_str(s.to_string())
+    }
+}
+
+impl FromIterator<Self> for Val {
+    fn from_iter<T: IntoIterator<Item = Self>>(iter: T) -> Self {
+        Self::Arr(Rc::new(iter.into_iter().collect()))
+    }
+}
+
+fn str_concat(l: Bytes, r: &[u8]) -> Bytes {
+    let mut l = l.try_into_mut().unwrap_or_else(|l| {
+        let mut out = BytesMut::with_capacity(l.len() + r.len());
+        out.put_slice(&l);
+        out
+    });
+    l.put_slice(r);
+    l.freeze()
+}
+
+impl core::ops::Add for Val {
+    type Output = ValR;
+    fn add(self, rhs: Self) -> Self::Output {
+        use Val::*;
+        match (self, rhs) {
+            // `null` is a neutral element for addition
+            (Null, x) | (x, Null) => Ok(x),
+            (Num(x), Num(y)) => Ok(Num(x.add(&y))),
+            (Str(l, tag), Str(r, _)) => Ok(Str(Box::new(str_concat(*l, &r)), tag)),
+            (Arr(mut l), Arr(r)) => {
+                Rc::make_mut(&mut l).extend(r.iter().cloned());
+                Ok(Arr(l))
+            }
+            (Obj(mut l), Obj(r)) => {
+                Rc::make_mut(&mut l).extend(r.iter().map(|(k, v)| (k.clone(), v.clone())));
+                Ok(Obj(l))
+            }
+            (l, r) => Err(Error::math(l, ops::Math::Add, r)),
+        }
+    }
+}
+
+impl core::ops::Sub for Val {
+    type Output = ValR;
+    fn sub(self, rhs: Self) -> Self::Output {
+        use Val::*;
+        match (self, rhs) {
+            (Num(x), Num(y)) => Ok(Num(x.sub(&y))),
+            (Arr(mut l), Arr(r)) => {
+                let r = r.iter().collect::<alloc::collections::BTreeSet<_>>();
+                Rc::make_mut(&mut l).retain(|x| !r.contains(x));
+                Ok(Arr(l))
+            }
+            (l, r) => Err(Error::math(l, ops::Math::Sub, r)),
+        }
+    }
+}
+
+fn obj_merge(l: &mut Rc<Map>, r: Rc<Map>) {
+    let l = Rc::make_mut(l);
+    let r = rc_unwrap_or_clone(r).into_iter();
+    r.for_each(|(k, v)| match (l.get_mut(&k), v) {
+        (Some(Val::Obj(l)), Val::Obj(r)) => obj_merge(l, r),
+        (Some(l), r) => *l = r,
+        (None, r) => {
+            l.insert(k, r);
+        }
+    });
+}
+
+impl core::ops::Mul for Val {
+    type Output = ValR;
+    fn mul(self, rhs: Self) -> Self::Output {
+        use crate::Num::Int;
+        use Val::*;
+        match (self, rhs) {
+            (Num(x), Num(y)) => Ok(Num(x.mul(&y))),
+            (Str(s, tag), Num(Int(i))) | (Num(Int(i)), Str(s, tag)) if i > 0 => {
+                Ok(Str(Box::new(s.repeat(i as usize).into()), tag))
+            }
+            // string multiplication with negatives or 0 results in null
+            // <https://jqlang.github.io/jq/manual/#Builtinoperatorsandfunctions>
+            (Str(..), Num(Int(_))) | (Num(Int(_)), Str(..)) => Ok(Null),
+            (Obj(mut l), Obj(r)) => {
+                obj_merge(&mut l, r);
+                Ok(Obj(l))
+            }
+            (l, r) => Err(Error::math(l, ops::Math::Mul, r)),
+        }
+    }
+}
+
+/// Split a string by a given separator string.
+fn split(s: &Bytes, tag: Tag, sep: &[u8]) -> Vec<Val> {
+    let sub = |from: usize, upto: usize| Val::Str(Box::new(s.slice(from..upto)), tag);
+    if s.is_empty() {
+        Vec::new()
+    } else if sep.is_empty() {
+        let offsets: Vec<usize> = match tag {
+            Tag::Utf8 => char_ranges(s).map(|(i, _)| i).collect(),
+            Tag::Bytes => (0..s.len()).collect(),
+        };
+        let ends = offsets.iter().skip(1).copied().chain([s.len()]);
+        offsets.iter().zip(ends).map(|(i, j)| sub(*i, j)).collect()
+    } else {
+        let mut out = Vec::new();
+        let mut last = 0;
+        let mut i = 0;
+        while i + sep.len() <= s.len() {
+            if s[i..].starts_with(sep) {
+                out.push(sub(last, i));
+                i += sep.len();
+                last = i;
+            } else {
+                i += 1;
+            }
+        }
+        out.push(sub(last, s.len()));
+        out
+    }
+}
+
+impl core::ops::Div for Val {
+    type Output = ValR;
+    fn div(self, rhs: Self) -> Self::Output {
+        use Val::{Num, Str};
+        match (self, rhs) {
+            (Num(x), Num(y)) => Ok(Num(x.div(&y))),
+            (Str(x, tag), Str(y, _)) => Ok(split(&x, tag, &y).into_iter().collect()),
+            (l, r) => Err(Error::math(l, ops::Math::Div, r)),
+        }
+    }
+}
+
+impl core::ops::Rem for Val {
+    type Output = ValR;
+    fn rem(self, rhs: Self) -> Self::Output {
+        match (&self, &rhs) {
+            (Val::Num(x), Val::Num(y)) => match x.rem(y) {
+                Some(z) => Ok(Val::Num(z)),
+                None => Err(Error::math(self, ops::Math::Rem, rhs)),
+            },
+            _ => Err(Error::math(self, ops::Math::Rem, rhs)),
+        }
+    }
+}
+
+impl core::ops::Neg for Val {
+    type Output = ValR;
+    fn neg(self) -> Self::Output {
+        match self {
+            Val::Num(n) => Ok(Val::Num(n.neg())),
+            x => Err(Error::typ(x, Type::Num.as_str())),
+        }
+    }
+}
+
+impl PartialEq for Val {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(x), Self::Bool(y)) => x == y,
+            (Self::Num(x), Self::Num(y)) => x == y,
+            (Self::Str(x, _), Self::Str(y, _)) => x == y,
+            (Self::Arr(x), Self::Arr(y)) => x == y,
+            (Self::Obj(x), Self::Obj(y)) => x == y,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Val {}
+
+impl Hash for Val {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Null => state.write_u8(0),
+            Self::Bool(b) => {
+                state.write_u8(1);
+                b.hash(state)
+            }
+            Self::Num(n) => {
+                state.write_u8(2);
+                n.hash(state)
+            }
+            Self::Str(b, _) => {
+                state.write_u8(3);
+                b.hash(state)
+            }
+            Self::Arr(a) => {
+                state.write_u8(4);
+                a.hash(state)
+            }
+            Self::Obj(o) => {
+                state.write_u8(5);
+                // the hash of an object must not depend on the order of its keys
+                let mut acc = 0u64;
+                for kv in o.iter() {
+                    use core::hash::BuildHasher;
+                    acc = acc.wrapping_add(foldhash::fast::FixedState::default().hash_one(kv));
+                }
+                state.write_u64(acc)
+            }
+        }
+    }
+}
+
+impl PartialOrd for Val {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Val {
+    fn cmp(&self, other: &Self) -> Ordering {
+        use Ordering::{Equal, Greater, Less};
+        match (self, other) {
+            (Self::Null, Self::Null) => Equal,
+            (Self::Bool(x), Self::Bool(y)) => x.cmp(y),
+            (Self::Num(x), Self::Num(y)) => x.cmp(y),
+            (Self::Str(x, _), Self::Str(y, _)) => x.cmp(y),
+            (Self::Arr(x), Self::Arr(y)) => x.cmp(y),
+            (Self::Obj(x), Self::Obj(y)) => match (x.len(), y.len()) {
+                (0, 0) => Equal,
+                (0, _) => Less,
+                (_, 0) => Greater,
+                _ => {
+                    let mut l: Vec<_> = x.iter().collect();
+                    let mut r: Vec<_> = y.iter().collect();
+                    l.sort_by_key(|(k, _v)| *k);
+                    r.sort_by_key(|(k, _v)| *k);
+                    let kl = l.iter().map(|(k, _v)| k);
+                    let kr = r.iter().map(|(k, _v)| k);
+                    let vl = l.iter().map(|(_k, v)| v);
+                    let vr = r.iter().map(|(_k, v)| v);
+                    kl.cmp(kr).then_with(|| vl.cmp(vr))
+                }
+            },
+
+            // nulls are smaller than anything else
+            (Self::Null, _) => Less,
+            (_, Self::Null) => Greater,
+            // bools are smaller than anything else, except for nulls
+            (Self::Bool(_), _) => Less,
+            (_, Self::Bool(_)) => Greater,
+            // numbers are smaller than anything else, except for nulls and bools
+            (Self::Num(_), _) => Less,
+            (_, Self::Num(_)) => Greater,
+            // etc.
+            (Self::Str(..), _) => Less,
+            (_, Self::Str(..)) => Greater,
+            (Self::Arr(_), _) => Less,
+            (_, Self::Arr(_)) => Greater,
+        }
+    }
+}
+
+impl fmt::Display for Val {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        String::from_utf8_lossy(&write::to_vec(self)).fmt(f)
+    }
+}
+22:pub enum Num {
+33:impl Num {
+35:    pub fn big_int(i: BigInt) -> Self {
+43:    pub fn from_integral(i: impl TryInto<isize> + Into<BigInt> + Copy) -> Self {
+52:    pub fn from_int_str(s: &str) -> Option<Self> {
+66:    pub fn parse(s: &str) -> Option<Self> {
+125:    pub fn is_int(&self) -> bool {
+130:    pub fn as_isize(&self) -> Option<isize> {
+138:    pub fn as_f64(&self) -> f64 {
+150:    pub fn int_from_f64(f: f64) -> Self {
+169:    pub fn abs(&self) -> Self {
+184:        small: impl Fn(isize, isize) -> Option<isize>,
+185:        big: impl Fn(BigInt, BigInt) -> BigInt,
+186:        float: impl Fn(f64, f64) -> f64,
+236:impl From<isize> for Num {
+242:impl From<f64> for Num {
+248:impl PartialEq for Num {
+254:impl Eq for Num {}
+256:impl PartialOrd for Num {
+262:impl Ord for Num {
+275:impl Hash for Num {
+306:impl fmt::Display for Num {
+//! Tests for named core filters, sorted by name.
+
+pub mod common;
+
+use common::give;
+use serde_json::json;
+
+yields!(bsearch_absent1, "[1, 3] | bsearch(0)", -1);
+yields!(bsearch_absent2, "[1, 3] | bsearch(2)", -2);
+yields!(bsearch_absent3, "[1, 3] | bsearch(4)", -3);
+yields!(bsearch_present, "[1, 3] | [bsearch(1, 3)]", [0, 1]);
+
+#[test]
+fn has() {
+    /* TODO: reenable these tests
+    let err = Error::Index(Val::Null, Val::Int(0));
+    fail(json!(null), "has(0)", err);
+    let err = Error::Index(Val::Int(0), Val::Null);
+    fail(json!(0), "has([][0])", err);
+    let err = Error::Index(Val::Int(0), Val::Int(1));
+    fail(json!(0), "has(1)", err);
+    let err = Error::Index(Val::Str("a".to_string().into()), Val::Int(0));
+    fail(json!("a"), "has(0)", err);
+    */
+
+    give(json!([0, null]), "has(0)", json!(true));
+    give(json!([0, null]), "has(1)", json!(true));
+    give(json!([0, null]), "has(2)", json!(false));
+
+    give(json!({"a": 1, "b": null}), r#"has("a")"#, json!(true));
+    give(json!({"a": 1, "b": null}), r#"has("b")"#, json!(true));
+    give(json!({"a": 1, "b": null}), r#"has("c")"#, json!(false));
+}
+
+yields!(indices_str, r#""a,b, cd, efg" | indices(", ")"#, [3, 7]);
+yields!(
+    indices_arr_num,
+    "[0, 1, 2, 1, 3, 1, 4] | indices(1)",
+    [1, 3, 5]
+);

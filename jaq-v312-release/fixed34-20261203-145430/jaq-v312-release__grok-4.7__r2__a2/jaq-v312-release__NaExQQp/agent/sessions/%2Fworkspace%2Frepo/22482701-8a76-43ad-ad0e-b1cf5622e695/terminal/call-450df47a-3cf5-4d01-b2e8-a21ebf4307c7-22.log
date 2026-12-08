@@ -1,0 +1,82 @@
+//! JSON values with reference-counted sharing.
+#![no_std]
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use core::cmp::Ordering;
+use core::fmt::{self, Debug};
+use jaq_core::box_iter::{box_once, BoxIter};
+use jaq_core::{load, ops, path, Exn, Native, RunPtr};
+use jaq_std::{run, unary, v, Filter};
+
+#[cfg(feature = "hifijson")]
+use hifijson::{LexAlloc, Token};
+
+/// JSON value with sharing.
+///
+/// The speciality of this type is that numbers are distinguished into
+/// machine-sized integers and 64-bit floating-point numbers.
+/// This allows using integers to index arrays,
+/// while using floating-point numbers to do general math.
+///
+/// Operations on numbers follow a few principles:
+/// * The sum, difference, product, and remainder of two integers is integer.
+/// * Any other operation between two numbers yields a float.
+#[derive(Clone, Debug, Default)]
+pub enum Val {
+    #[default]
+    /// Null
+    Null,
+    /// Boolean
+    Bool(bool),
+    /// Integer
+    Int(isize),
+    /// Floating-point number
+    Float(f64),
+    /// Floating-point number or integer not fitting into `Int`
+    Num(Rc<String>),
+    /// String
+    Str(Rc<String>),
+    /// Array
+    Arr(Rc<Vec<Val>>),
+    /// Object
+    Obj(Rc<Map<Rc<String>, Val>>),
+}
+
+/// Types and sets of types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Type {
+    /// `[] | .["a"]` or `limit("a"; 0)` or `range(0; "a")`
+    Int,
+    /// `"1" | sin` or `pow(2; "3")` or `fma(2; 3; "4")`
+    Float,
+    /// `-"a"`, `"a" | round`
+    Num,
+    /// `{(0): 1}` or `0 | fromjson` or `0 | explode` or `"a b c" | split(0)`
+    Str,
+    /// `0 | sort` or `0 | implode` or `[] | .[0:] = 0`
+    Arr,
+    /// `0 | .[]` or `0 | .[0]` or `0 | keys` (array or object)
+    Iter,
+    /// `{}[0:1]` (string or array)
+    Range,
+}
+
+impl Type {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Int => "integer",
+            Self::Float => "floating-point number",
+            Self::Num => "number",
+            Self::Str => "string",
+            Self::Arr => "array",
+            Self::Iter => "iterable (array or object)",
+            Self::Range => "rangeable (array or string)",
+        }
+    }
+---- enum ----
+313adc3:jaq-json/src/lib.rs:30:pub enum Val {

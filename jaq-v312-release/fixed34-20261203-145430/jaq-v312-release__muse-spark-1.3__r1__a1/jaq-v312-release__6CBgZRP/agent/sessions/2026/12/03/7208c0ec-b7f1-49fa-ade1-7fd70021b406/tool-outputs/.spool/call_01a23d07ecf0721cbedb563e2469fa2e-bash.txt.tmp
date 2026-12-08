@@ -1,0 +1,94 @@
+4:use super::path::{self, Path};
+37:    /// `.[].`
+79:/// Function from value to stream of values, such as `.[] | add / length`.
+113:    /// `reduce` and `foreach`, e.g. `reduce .[] as $x (0; .+$x)`
+127:    /// Path such as `.a`, `.[][]."b"`, `f[0]`
+128:    Path(Box<Self>, Path<Self>),
+131:/// Variable-binding pattern, such as in `.[] as [$x, {$y, (f): $z}]`
+186:        let path = (path::Part::Range(None, None), path::Opt::Essential);
+190:        Term::Path(obj.into(), Path(Vec::from([path])))
+388:    fn dot(&mut self) -> Option<&'s str> {
+465:    /// However, the term `.[]` is atomic, because `try .[] catch 0` is valid.
+541:                    let head = (path::Part::Index(key), self.opt());
+542:                    let path = core::iter::once(head).chain(self.path()?.0).collect();
+543:                    Term::Path(Box::new(Term::Id), Path(path))
+562:            path::Opt::Optional => Term::TryCatch(Box::new(tm), None),
+563:            path::Opt::Essential => tm,
+566:        let path = self.path()?;
+567:        Ok(if path.0.is_empty() {
+570:            Term::Path(Box::new(tm), path)
+574:    /// Parse a term such as `.[] | .+1`.
+644:    fn path(&mut self) -> Result<'s, 't, Path<Term<&'s str>>> {
+645:        let mut path: Vec<_> = core::iter::from_fn(|| self.path_part_opt()).collect();
+646:        while let Some(key) = self.dot() {
+652:            path.push((path::Part::Index(key), self.opt()));
+653:            path.extend(core::iter::from_fn(|| self.path_part_opt()));
+655:        Ok(Path(path))
+659:    fn path_part(&mut self) -> Result<'s, 't, path::Part<Term<&'s str>>> {
+660:        use path::Part::{Index, Range};
+680:    fn path_part_opt(&mut self) -> Option<(path::Part<Term<&'s str>>, path::Opt)> {
+683:                Some(p.with(tokens, "]", Self::path_part))
+701:    fn opt(&mut self) -> path::Opt {
+702:        let mut opt = path::Opt::Essential;
+704:            opt = path::Opt::Optional;
+745:        let path = self.bare_str()?;
+756:        Ok((path, name, meta))
+798:/// def iter: .[];
+814:/// def map(f): [.[] | f];
+823:    /// right-hand side, e.g. a term corresponding to `[.[] | f]`
+===
+5:pub mod lex;
+6:pub mod parse;
+8:pub mod test;
+14:pub use lex::Lexer;
+16:pub use parse::Parser;
+30:pub struct Arena(typed_arena::Arena<String>);
+33:pub struct Loader<S, P, R> {
+48:pub struct File<C, P> {
+50:    pub code: C,
+52:    pub path: P,
+56:pub struct Import<'a, S, P> {
+60:    pub parent: &'a P,
+62:    pub path: &'a S,
+64:    pub meta: &'a Option<Term<S>>,
+67:impl<C, P> File<C, P> {
+72:    pub fn map_code<C2>(self, f: impl Fn(C) -> C2) -> File<C2, P> {
+82:pub enum Error<S> {
+93:pub struct Module<S, B = Vec<Def<S>>> {
+95:    pub(crate) meta: Option<Term<S>>,
+102:    pub(crate) mods: Vec<(usize, Option<S>)>,
+104:    pub(crate) vars: Vec<(S, S, Option<Term<S>>)>,
+106:    pub(crate) body: B,
+112:pub type Modules<S, P> = Vec<(File<S, P>, Module<S>)>;
+122:pub type Errors<S, P, E = Error<S>> = Vec<(File<S, P>, E)>;
+124:impl<S: core::ops::Deref<Target = str>, B> parse::Module<S, B> {
+125:    fn map(
+127:        mut f: impl FnMut(&S, Option<Term<S>>) -> Result<usize, String>,
+129:        // the prelude module is included implicitly in every module (except itself)
+155:impl<S, B> Module<S, B> {
+156:    fn map_body<B2>(self, f: impl FnOnce(B) -> B2) -> Module<S, B2> {
+169:impl<'s, P: Default> Loader<&'s str, P, ReadFn<P>> {
+172:    /// The prelude is a special module that is implicitly included by all other modules
+177:    pub fn new(prelude: impl IntoIterator<Item = Def<&'s str>>) -> Self {
+195:impl<S: PartialEq> Term<S> {
+196:    fn obj_key(&self, key: S) -> Option<&Self> {
+210:    fn unconcat(&self) -> Box<dyn Iterator<Item = &Self> + '_> {
+219:fn expand_prefix(path: &Path, pre: &str, f: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+227:impl<'a> Import<'a, &'a str, PathBuf> {
+228:    fn meta_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+244:    pub fn find(self, paths: &[PathBuf], ext: &str) -> Result<PathBuf, String> {
+277:    fn read(self, paths: &[PathBuf], ext: &str) -> ReadResult<PathBuf> {
+286:pub fn import<S: Copy, P: Clone>(
+288:    mut f: impl FnMut(Import<S, P>) -> Result<(), String>,
+312:impl<S, P, R> Loader<S, P, R> {
+318:    pub fn with_read<R2>(self, read: R2) -> Loader<S, P, R2> {
+325:impl<S, R> Loader<S, PathBuf, R> {
+327:    pub fn with_std_read(
+330:    ) -> Loader<S, PathBuf, impl FnMut(Import<&str, PathBuf>) -> ReadResult<PathBuf> + '_> {
+335:impl<'s, P: Clone + Eq, R: FnMut(Import<&'s str, P>) -> ReadResult<P>> Loader<&'s str, P, R> {
+337:    pub fn load(
+367:    fn find(&mut self, arena: &'s Arena, import: Import<&'s str, P>) -> Result<usize, String> {
+395:fn parse_main(code: &str) -> Result<parse::Module<&str, Term<&str>>, Error<&str>> {
+403:fn parse_defs(code: &str) -> Result<parse::Module<&str, Vec<Def<&str>>>, Error<&str>> {
+419:pub fn parse<'s, T: Default, F>(s: &'s str, f: F) -> Option<T>
+429:pub fn span(whole: &str, part: &str) -> core::ops::Range<usize> {

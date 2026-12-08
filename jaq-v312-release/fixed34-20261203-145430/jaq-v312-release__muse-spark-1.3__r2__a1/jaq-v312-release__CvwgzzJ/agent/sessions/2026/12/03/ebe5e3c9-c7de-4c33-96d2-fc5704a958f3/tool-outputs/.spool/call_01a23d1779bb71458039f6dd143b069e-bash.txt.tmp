@@ -1,0 +1,51 @@
+///
+/// This panics on control-flow exceptions (tail calls, breaks),
+/// which cannot occur in the places where this is used.
+fn into_valr<V>(x: ValX<'_, V>) -> ValR<V> {
+    x.map_err(|e| e.get_err().ok().expect("unexpected control-flow exception"))
+}
+
+/// Name, arguments, and implementation of a filter.
+pub type Filter<V> = (&'static str, Box<[Bind]>, Native<V>);
+
+/// Native filters available from `jaq-core` alone.
+///
+/// This holds native filters that previously lived in `jaq-std`,
+/// such as `first(f)` or `range(from; to; by)`, as well as
+/// the path-related filters `path(f)` and `setpath($path; $v)`.
+pub fn funs<V: ValT>() -> impl Iterator<Item = Filter<V>> {
+    let funs = [
+        run(inputs()),
+        run(range()),
+        run(keys_unsorted()),
+        run(first()),
+        run(last()),
+        run(limit()),
+        run(skip()),
+        run(path()),
+        run(path_value()),
+        run(setpath()),
+        run(delpaths()),
+    ];
+    funs.into_iter().chain([upd(error())])
+}
+
+/// Convert a filter with a run pointer to a native filter.
+pub fn run<V>((name, arity, run): Filter<RunPtr<V>>) -> Filter<Native<V>> {
+    (name, arity, Native::new(run))
+}
+
+/// Convert a filter with a run and an update pointer to a native filter.
+fn upd<V>((name, arity, (run, update)): Filter<(RunPtr<V>, UpdatePtr<V>)>) -> Filter<Native<V>> {
+    (name, arity, Native::new(run).with_update(update))
+}
+
+/// Box Once and Map Errors to exceptions.
+fn bome<'a, V: 'a>(r: ValR<V>) -> ValXs<'a, V> {
+    box_once(r.map_err(Exn::from))
+}
+
+/// Create a filter that takes a single variable argument and whose output is given by
+/// the function `f` that takes the input value and the value of the variable.
+pub fn unary<'a, V: Clone>(mut cv: Cv<'a, V>, f: impl Fn(V, V) -> ValR<V> + 'a) -> ValXs<'a, V> {
+    bome(f(cv.1, cv.0.pop_var()))

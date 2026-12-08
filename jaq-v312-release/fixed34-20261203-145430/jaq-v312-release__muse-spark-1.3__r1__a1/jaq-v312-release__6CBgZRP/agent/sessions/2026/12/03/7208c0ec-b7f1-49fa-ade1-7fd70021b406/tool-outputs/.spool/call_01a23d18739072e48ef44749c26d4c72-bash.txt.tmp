@@ -1,0 +1,198 @@
+/// [`LexWrite::num_string`]
+/// return the string representation `R` of the number prefix via [`Num<R>`].
+///
+/// JSON numbers start with a string corresponding to the regex
+/// `-?(0|[1-9]\d*)`.
+/// By initialising the number lexers in this module with a custom lexer state,
+/// such as [`LexWrite::num_string_with`] with [`Num::signed_digits`],
+/// you can lex numbers that
+/// start with strings corresponding to different regexes.
+///
+/// This type does not only store valid numbers,
+/// but more generally valid number _prefixes_, such as `"1."`.
+/// Use [`Num::validated`] or [`Num::validate`] to check whether
+/// a number prefix is actually a valid JSON number.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Num<R = u8> {
+    read: R,
+    parts: Parts,
+}
+
+impl Num {
+    /// Parse numbers starting with `[+-]?\d+`.
+    pub fn signed_digits() -> Self {
+        Self::default().map_read(|_| b'e')
+    }
+
+    /// Parse numbers starting with `\d+`.
+    pub fn unsigned_digits() -> Self {
+        Self::default().map_read(|_| b'.')
+    }
+
+    /// Returns whether the next character `c` is part of the current number.
+    fn num_part(&mut self, c: u8) -> bool {
+        let Parts { zero, dot, exp } = &mut self.parts;
+        match (self.read, c) {
+            (0, b'-') => (),
+            (0 | b'-', b'0') if !*dot && !*exp => *zero = true,
+            (_, b'0'..=b'9') if !*zero || *dot || *exp => (),
+            (b'0'..=b'9', b'.') if !*dot && !*exp => *dot = true,
+            (b'0'..=b'9', b'e' | b'E') if !*exp => *exp = true,
+            (b'e' | b'E', b'+' | b'-') => (),
+            _ => return false,
+        };
+        self.read = c;
+        true
+    }
+
+    /// Return the [`Parts`] of the number if it is valid.
+    pub fn validate(self) -> Result<Parts, Error> {
+        self.read
+            .is_ascii_digit()
+            .then(|| self.parts)
+            .ok_or(Error::ExpectedDigit)
+    }
+}
+
+impl<R> Num<R> {
+    /// Return the contents and the [`Parts`] of the number, even if it is invalid.
+    ///
+    /// Because number lexing does not fail,
+    /// this function can return contents that are not numbers, such as
+    /// `""` and `"1."`.
+    ///
+    /// This can be useful if you wish to parse supersets of JSON,
+    /// where you want to accept things like `"+Infinity"` as a number.
+    pub fn unvalidated(self) -> (R, Parts) {
+        (self.read, self.parts)
+    }
+
+    fn map_read<R2>(self, f: impl FnOnce(R) -> R2) -> Num<R2> {
+        let read = f(self.read);
+        let parts = self.parts;
+        Num { read, parts }
+    }
+}
+
+impl Parts {
+    /// Return true if the number contains neither a dot not an exponent.
+    pub fn is_int(&self) -> bool {
+        !self.dot && !self.exp
+    }
+}
+
+impl<B: AsRef<[u8]>> Num<B> {
+    /// Return the contents and the [`Parts`] of the number if it is valid.
+    pub fn validated(self) -> Result<(B, Parts), Error> {
+        let Self { read, parts } = self;
+        let valid = read.as_ref().last().map_or(false, u8::is_ascii_digit);
+        valid.then(|| (read, parts)).ok_or(Error::ExpectedDigit)
+    }
+}
+
+/// Number lexing, ignoring the number.
+pub trait Lex: Read {
+    /// Lex a number without saving its contents.
+    fn num_ignore(&mut self) -> Num {
+        self.num_ignore_with(Num::default())
+    }
+
+    /// Lex a number without saving its contents, using an initial lexer state.
+    fn num_ignore_with(&mut self, mut num: Num) -> Num {
+        self.skip_until(|c| !num.num_part(c));
+        num
+    }
+}
+
+impl<T> Lex for T where T: Read {}
+
+/// Number lexing, keeping the number.
+pub trait LexWrite: Lex + Write {
+    /// String type to save numbers as.
+=== str Lex ===
+            None => Ok(()),
+        }
+    }
+}
+
+/// String lexing that does never allocate.
+pub trait Lex: escape::Lex {
+    /// Read a string without saving it.
+    fn str_ignore(&mut self) -> Result<(), Error> {
+        self.str_foreach(|_| ())
+    }
+
+    /// Run a function for every character of the string.
+    fn str_foreach(&mut self, f: impl FnMut(u8)) -> Result<(), Error> {
+        let mut state = State::default();
+        self.foreach_until(f, |c| state.process(c));
+        state.finish(|| self.take_next())
+    }
+}
+
+impl<T> Lex for T where T: escape::Lex {}
+
+/// String lexing that allocates only when lexing from iterators.
+pub trait LexWrite: escape::Lex + Read + Write {
+    /// Read a string to bytes, copying escape sequences one-to-one.
+    fn str_bytes(&mut self, bytes: &mut Self::Bytes) -> Result<(), Error> {
+        let mut state = State::default();
+        self.write_until(bytes, |c| state.process(c));
+        state.finish(|| self.take_next())
+    }
+
+    /// Lex a string by executing `on_string` on every string and `on_bytes` on every escape sequence.
+    fn str_fold<E: From<Error>, T>(
+        &mut self,
+        mut out: T,
+        on_string: impl Fn(&mut Self::Bytes, &mut T) -> Result<(), E>,
+        on_escape: impl Fn(&mut Self, &mut T) -> Result<(), E>,
+    ) -> Result<T, E> {
+        fn string_end(c: u8) -> bool {
+            matches!(c, b'\\' | b'"' | 0..=0x1F)
+        }
+
+        let mut bytes = Self::Bytes::default();
+        self.write_until(&mut bytes, string_end);
+        on_string(&mut bytes, &mut out)?;
+        match self.take_next().ok_or(Error::Eof)? {
+            b'\\' => (),
+            b'"' => return Ok(out),
+            0..=0x1F => return Err(Error::Control)?,
+            _ => unreachable!(),
+        }
+        loop {
+            on_escape(self, &mut out)?;
+            self.write_until(&mut bytes, string_end);
+            on_string(&mut bytes, &mut out)?;
+            match self.take_next().ok_or(Error::Eof)? {
+                b'\\' => continue,
+                b'"' => return Ok(out),
+                0..=0x1F => return Err(Error::Control)?,
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+impl<T> LexWrite for T where T: Read + Write {}
+
+/// String lexing that always allocates when lexing from iterators and
+/// allocates when lexing from slices that contain escape sequences.
+pub trait LexAlloc: LexWrite {
+    /// The type of string that we are lexing into.
+    type Str: AsRef<str>;
+
+    /// Lex a JSON string to a Rust string.
+    fn str_string(&mut self) -> Result<Self::Str, Error>;
+}
+
+#[cfg(feature = "alloc")]
+impl<'a> LexAlloc for crate::SliceLexer<'a> {
+    type Str = alloc::borrow::Cow<'a, str>;
+
+    fn str_string(&mut self) -> Result<Self::Str, Error> {
+        use alloc::borrow::Cow;
+
+        let on_string = |bytes: &mut Self::Bytes, out: &mut Self::Str| {
+            match core::str::from_utf8(bytes).map_err(Error::Utf8)? {

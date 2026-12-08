@@ -1,0 +1,964 @@
+//! Combined file loading, lexing, and parsing for multiple modules.
+
+#[cfg(feature = "arbitrary")]
+mod arbitrary;
+pub mod lex;
+pub mod parse;
+mod prec_climb;
+pub mod test;
+
+use crate::{ops, path};
+#[cfg(feature = "std")]
+use alloc::boxed::Box;
+use alloc::{string::String, vec::Vec};
+pub use lex::Lexer;
+use lex::Token;
+pub use parse::Parser;
+use parse::{Def, Term};
+#[cfg(feature = "std")]
+use std::path::{Path, PathBuf};
+
+#[cfg(feature = "std")]
+extern crate std;
+
+/// Storage for loaded modules.
+///
+/// Once Rust has [internal references](https://smallcultfollowing.com/babysteps/blog/2024/06/02/the-borrow-checker-within/#step-4-internal-references),
+/// this should become unnecessary.
+/// I can't wait for it to happen!
+#[derive(Default)]
+pub struct Arena(typed_arena::Arena<String>);
+
+/// Combined file loader, lexer, and parser for multiple modules.
+pub struct Loader<S, P, R> {
+    #[allow(clippy::type_complexity)]
+    mods: Vec<(File<S, P>, Result<Module<S>, Error<S>>)>,
+    /// function to read module file contents from a path
+    read: R,
+    /// currently processed modules
+    ///
+    /// This is used to detect circular dependencies between modules.
+    open: Vec<P>,
+}
+
+/// Contents `C` and path `P` of a (module) file.
+///
+/// This is useful for creating precise error messages.
+#[derive(Clone, Debug, Default)]
+pub struct File<C, P> {
+    /// contents of the file
+    pub code: C,
+    /// path of the file
+    pub path: P,
+}
+
+/// Information to resolve module/data imports.
+pub struct Import<'a, S, P> {
+    /// absolute path of the module where the import/include directive appears
+    ///
+    /// This is a path `P`, not a string `S`, because it usually does not appear in the source.
+    pub parent: &'a P,
+    /// relative path of the imported/included module, as given in the source
+    pub path: &'a S,
+    /// metadata attached to the import/include directive
+    pub meta: &'a Option<Term<S>>,
+}
+
+impl<C, P> File<C, P> {
+    /// Apply a function to the contents of a file.
+    ///
+    /// This is useful to go from a reference `&str` to an owned `String`,
+    /// in order to save the `File` without its corresponding [`Arena`].
+    pub fn map_code<C2>(self, f: impl Fn(C) -> C2) -> File<C2, P> {
+        File {
+            code: f(self.code),
+            path: self.path,
+        }
+    }
+}
+
+/// Error occurring during loading of a single module.
+#[derive(Debug)]
+pub enum Error<S> {
+    /// input/output errors, for example when trying to load a module that does not exist
+    Io(Vec<(S, String)>),
+    /// lex   errors, for example when loading a module `($) (`
+    Lex(Vec<lex::Error<S>>),
+    /// parse errors, for example when loading a module `(+) *`
+    Parse(Vec<parse::Error<S>>),
+}
+
+/// Module containing strings `S` and a body `B`.
+#[derive(Default)]
+pub struct Module<S, B = Vec<Def<S>>> {
+    /// metadata (optional)
+    pub(crate) meta: Option<Term<S>>,
+    /// included and imported modules
+    ///
+    /// Suppose that we have [`Modules`] `mods` and the current [`Module`] is `mods[id]`.
+    /// Then for every `(id_, name)` in `mods[id].1.mods`, we have that
+    /// the included/imported module is stored in `mods[id_]` (`id_ < id`), and
+    /// the module is included if `name` is `None` and imported if `name` is `Some(name)`.
+    pub(crate) mods: Vec<(usize, Option<S>)>,
+    /// imported variables, storing path and name (always starts with `$`)
+    pub(crate) vars: Vec<(S, S, Option<Term<S>>)>,
+    /// everything that comes after metadata and includes/imports
+    pub(crate) body: B,
+}
+
+/// Tree of modules containing definitions.
+///
+/// By convention, the last module contains a single definition that is the `main` filter.
+pub type Modules<S, P> = Vec<(File<S, P>, Module<S>)>;
+
+/// Errors occurring during loading of multiple modules.
+///
+/// For example, suppose that we have
+/// a file `l.jq` that yields a lex error,
+/// a file `p.jq` that yields a parse error, and
+/// a file `i.jq` that includes a non-existing module.
+/// If we then include all these files in our main program,
+/// [`Errors`] will contain each file with a different [`Error`].
+pub type Errors<S, P, E = Error<S>> = Vec<(File<S, P>, E)>;
+
+impl<S: core::ops::Deref<Target = str>, B> parse::Module<S, B> {
+    fn map(
+        self,
+        mut f: impl FnMut(&S, Option<Term<S>>) -> Result<usize, String>,
+    ) -> Result<Module<S, B>, Error<S>> {
+        // the prelude module is included implicitly in every module (except itself)
+        let mut mods = Vec::from([(0, None)]);
+        let mut vars = Vec::new();
+        let mut errs = Vec::new();
+        for (path, as_, meta) in self.deps {
+            match as_ {
+                Some(x) if x.starts_with('$') => vars.push((path, x, meta)),
+                as_ => match f(&path, meta) {
+                    Ok(mid) => mods.push((mid, as_)),
+                    Err(e) => errs.push((path, e)),
+                },
+            }
+        }
+        if errs.is_empty() {
+            Ok(Module {
+                meta: self.meta,
+                mods,
+                vars,
+                body: self.body,
+            })
+        } else {
+            Err(Error::Io(errs))
+        }
+    }
+}
+
+impl<S, B> Module<S, B> {
+    fn map_body<B2>(self, f: impl FnOnce(B) -> B2) -> Module<S, B2> {
+        Module {
+            meta: self.meta,
+            mods: self.mods,
+            vars: self.vars,
+            body: f(self.body),
+        }
+    }
+}
+
+type ReadResult<P> = Result<File<String, P>, String>;
+type ReadFn<P> = fn(Import<&str, P>) -> ReadResult<P>;
+
+impl<'s, P: Default> Loader<&'s str, P, ReadFn<P>> {
+    /// Initialise the loader with prelude definitions.
+    ///
+    /// The prelude is a special module that is implicitly included by all other modules
+    /// (including the main module).
+    /// That means that all filters defined in the prelude can be called from any module.
+    ///
+    /// The prelude is normally initialised with filters like `map` or `true`.
+    pub fn new(prelude: impl IntoIterator<Item = Def<&'s str>>) -> Self {
+        let defs = [Def::new("!empty", Vec::new(), Term::empty())];
+
+        let prelude = Module {
+            body: defs.into_iter().chain(prelude).collect(),
+            ..Module::default()
+        };
+
+        Self {
+            // the first module is reserved for the prelude
+            mods: Vec::from([(File::default(), Ok(prelude))]),
+            read: |_path| Err("module loading not supported".into()),
+            open: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<S: PartialEq> Term<S> {
+    fn obj_key(&self, key: S) -> Option<&Self> {
+        if let Term::Obj(kvs) = self {
+            kvs.iter().find_map(|(k, v)| {
+                if *k.as_str()? == key {
+                    v.as_ref()
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        }
+    }
+
+    fn unconcat(&self) -> Box<dyn Iterator<Item = &Self> + '_> {
+        match self {
+            Self::BinOp(l, parse::BinaryOp::Comma, r) => Box::new(l.unconcat().chain(r.unconcat())),
+            _ => Box::new(core::iter::once(self)),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn expand_prefix(path: &Path, pre: &str, f: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let rest = path.strip_prefix(pre).ok()?;
+    let mut replace = f()?;
+    replace.push(rest);
+    Some(replace)
+}
+
+#[cfg(feature = "std")]
+impl<'a> Import<'a, &'a str, PathBuf> {
+    fn meta_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let paths = self.meta.as_ref().and_then(|meta| {
+            let v = meta.obj_key("search")?;
+            let iter = if let Term::Arr(Some(a)) = v {
+                Box::new(a.unconcat().filter_map(|v| v.as_str()))
+            } else if let Some(s) = v.as_str() {
+                Box::new(core::iter::once(s))
+            } else {
+                Box::new(core::iter::empty()) as Box<dyn Iterator<Item = _>>
+            };
+            Some(iter.map(|s| Path::new(*s).to_path_buf()))
+        });
+        paths.into_iter().flatten()
+    }
+
+    /// Try to find a file with given extension in the given search paths.
+    pub fn find(self, paths: &[PathBuf], ext: &str) -> Result<PathBuf, String> {
+        let parent = Path::new(self.parent).parent().unwrap_or(Path::new("."));
+
+        let mut rel = Path::new(self.path).to_path_buf();
+        if !rel.is_relative() {
+            Err("non-relative path")?
+        }
+        rel.set_extension(ext);
+
+        #[cfg(target_os = "windows")]
+        let home = "USERPROFILE";
+        #[cfg(not(target_os = "windows"))]
+        let home = "HOME";
+
+        use std::env;
+        let home = || env::var_os(home).map(PathBuf::from);
+        let origin = || env::current_exe().ok()?.parent().map(PathBuf::from);
+        let expand = |path: &PathBuf| {
+            let home = expand_prefix(path, "~", home);
+            let orig = expand_prefix(path, "$ORIGIN", origin);
+            home.or(orig).unwrap_or_else(|| path.clone())
+        };
+
+        // search paths given in the metadata are relative to the parent file, whereas
+        // search paths given on the command-line (`paths`, via `-L`) are not
+        let meta = self.meta_paths().map(|p| parent.join(expand(&p)));
+        meta.chain(paths.iter().map(expand))
+            .map(|path| path.join(&rel))
+            .filter_map(|path| path.canonicalize().ok())
+            .find(|path| path.is_file())
+            .ok_or_else(|| "file not found".into())
+    }
+
+    fn read(self, paths: &[PathBuf], ext: &str) -> ReadResult<PathBuf> {
+        use alloc::string::ToString;
+        let path = self.find(paths, ext)?;
+        let code = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        Ok(File { code, path })
+    }
+}
+
+/// Apply function to path of every imported data file, accumulating errors.
+pub fn import<S: Copy, P: Clone>(
+    mods: &Modules<S, P>,
+    mut f: impl FnMut(Import<S, P>) -> Result<(), String>,
+) -> Result<(), Errors<S, P>> {
+    let mut errs = Vec::new();
+    let mut vals = Vec::new();
+    for (mod_file, module) in mods {
+        let mut mod_errs = Vec::new();
+        for (path, _name, meta) in &module.vars {
+            let parent = &mod_file.path;
+            match f(Import { parent, path, meta }) {
+                Ok(v) => vals.push(v),
+                Err(e) => mod_errs.push((*path, e)),
+            }
+        }
+        if !mod_errs.is_empty() {
+            errs.push((mod_file.clone(), Error::Io(mod_errs)));
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs)
+    }
+}
+
+impl<S, P, R> Loader<S, P, R> {
+    /// Provide a function to return the contents of included/imported module files.
+    ///
+    /// For every included/imported module, the loader will call this function to
+    /// obtain the contents of the module.
+    /// For example, if we have `include "foo"`, the loader calls `read("foo")`.
+    pub fn with_read<R2>(self, read: R2) -> Loader<S, P, R2> {
+        let Self { mods, open, .. } = self;
+        Loader { mods, read, open }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<S, R> Loader<S, PathBuf, R> {
+    /// Read the contents of included/imported module files by performing file I/O.
+    pub fn with_std_read(
+        self,
+        paths: &[PathBuf],
+    ) -> Loader<S, PathBuf, impl FnMut(Import<&str, PathBuf>) -> ReadResult<PathBuf> + '_> {
+        self.with_read(|import: Import<&str, PathBuf>| import.read(paths, "jq"))
+    }
+}
+
+impl<'s, P: Clone + Eq, R: FnMut(Import<&'s str, P>) -> ReadResult<P>> Loader<&'s str, P, R> {
+    /// Load a set of modules, starting from a given file.
+    pub fn load(
+        mut self,
+        arena: &'s Arena,
+        file: File<&'s str, P>,
+    ) -> Result<Modules<&'s str, P>, Errors<&'s str, P>> {
+        let result = parse_main(file.code)
+            .and_then(|m| {
+                m.map(|path, meta| {
+                    let (parent, meta) = (&file.path, &meta);
+                    self.find(arena, Import { parent, path, meta })
+                })
+            })
+            .map(|m| m.map_body(|body| Vec::from([Def::new("main", Vec::new(), body)])));
+        self.mods.push((file, result));
+
+        let mut mods = Vec::new();
+        let mut errs = Vec::new();
+        for (file, result) in self.mods {
+            match result {
+                Ok(m) => mods.push((file, m)),
+                Err(e) => errs.push((file, e)),
+            }
+        }
+        if errs.is_empty() {
+            Ok(mods)
+        } else {
+            Err(errs)
+        }
+    }
+
+    fn find(&mut self, arena: &'s Arena, import: Import<&'s str, P>) -> Result<usize, String> {
+        let file = (self.read)(import)?;
+
+        let mut mods = self.mods.iter();
+        if let Some(id) = mods.position(|(file_, _)| file.path == file_.path) {
+            return Ok(id);
+        };
+        if self.open.contains(&file.path) {
+            return Err("circular include/import".into());
+        }
+
+        let code = &**arena.0.alloc(file.code);
+        self.open.push(file.path.clone());
+        let defs = parse_defs(code).and_then(|m| {
+            m.map(|path, meta| {
+                let (parent, meta) = (&file.path, &meta);
+                self.find(arena, Import { parent, path, meta })
+            })
+        });
+        assert!(self.open.pop().as_ref() == Some(&file.path));
+
+        let id = self.mods.len();
+        let path = file.path;
+        self.mods.push((File { path, code }, defs));
+        Ok(id)
+    }
+}
+
+fn parse_main(code: &str) -> Result<parse::Module<&str, Term<&str>>, Error<&str>> {
+    let tokens = lex::Lexer::new(code).lex().map_err(Error::Lex)?;
+    let conv_err = |(expected, found)| (expected, Token::opt_as_str(found, code));
+    parse::Parser::new(&tokens)
+        .parse(|p| p.module(|p| p.term()))
+        .map_err(|e| Error::Parse(e.into_iter().map(conv_err).collect()))
+}
+
+fn parse_defs(code: &str) -> Result<parse::Module<&str, Vec<Def<&str>>>, Error<&str>> {
+    let tokens = lex::Lexer::new(code).lex().map_err(Error::Lex)?;
+    let conv_err = |(expected, found)| (expected, Token::opt_as_str(found, code));
+    parse::Parser::new(&tokens)
+        .parse(|p| p.module(|p| p.defs()))
+        .map_err(|e| Error::Parse(e.into_iter().map(conv_err).collect()))
+}
+
+/// Lex a string and parse resulting tokens, returning [`None`] if any error occurred.
+///
+/// Example:
+///
+/// ~~~
+/// # use jaq_core::load::parse;
+/// let t = parse("[] | .[]", |p| p.term());
+/// ~~~
+pub fn parse<'s, T: Default, F>(s: &'s str, f: F) -> Option<T>
+where
+    F: for<'t> FnOnce(&mut Parser<'s, 't>) -> parse::Result<'s, 't, T>,
+{
+    Parser::new(&Lexer::new(s).lex().ok()?).parse(f).ok()
+}
+
+/// Return the span of a string slice `part` relative to a string slice `whole`.
+///
+/// The caller must ensure that `part` is fully contained inside `whole`.
+pub fn span(whole: &str, part: &str) -> core::ops::Range<usize> {
+    let start = part.as_ptr() as usize - whole.as_ptr() as usize;
+    start..start + part.len()
+}
+//! Precedence climbing for parsing expressions with binary operators.
+//!
+//! This allows you to parse expressions that are
+//! separated by binary operators with precedence and associativity.
+//! For example, in the expression `1 + 2 * 3`, we usually want to
+//! parse this into `1 + (2 * 3)`, not `(1 + 2) * 3`.
+//! This is handled by saying that `*` has higher *precedence* than `+`.
+//! Also, when we have a power operator `^`, we want
+//! `2 ^ 3 ^ 4` to mean `(2 ^ 3) ^ 4`, not `2 ^ (3 ^ 4)`.
+//! This is handled by saying that `^` is *left-associative*.
+//!
+//! This was adapted from
+//! <https://ycpcs.github.io/cs340-fall2017/lectures/lecture06.html#implementation>.
+
+use core::iter::Peekable;
+
+/// Associativity of an operator.
+pub enum Associativity {
+    /// `(x + y) + z`
+    Left,
+    /// `x + (y + z)`
+    Right,
+}
+
+/// Binary operator.
+pub trait Op {
+    /// "Stickiness" of the operator
+    fn precedence(&self) -> usize;
+    /// Is the operator left- or right-associative?
+    fn associativity(&self) -> Associativity;
+}
+
+/// An expression that can be built from other expressions with some operator.
+pub trait Expr<O: Op> {
+    /// Combine two expressions with an operator.
+    fn from_op(lhs: Self, op: O, rhs: Self) -> Self;
+}
+
+/// Perform precedence climbing.
+pub fn climb<O: Op, T: Expr<O>>(head: T, iter: impl IntoIterator<Item = (O, T)>) -> T {
+    climb1(head, &mut iter.into_iter().peekable(), 0)
+}
+
+fn climb1<O: Op, T: Expr<O>, I>(mut x: T, iter: &mut Peekable<I>, min_prec: usize) -> T
+where
+    I: Iterator<Item = (O, T)>,
+{
+    while let Some((op, mut rhs)) = iter.next_if(|(op, _)| op.precedence() >= min_prec) {
+        let right_assoc = matches!(op.associativity(), Associativity::Right);
+        let this_prec = op.precedence();
+
+        while let Some(next) = iter.peek() {
+            let next_prec = next.0.precedence();
+
+            if next_prec > this_prec || (right_assoc && next_prec == this_prec) {
+                rhs = climb1(rhs, iter, next_prec);
+            } else {
+                break;
+            }
+        }
+        x = T::from_op(x, op, rhs);
+    }
+    x
+}
+
+/// Simple arithmetic expressions
+#[test]
+fn test() {
+    enum Arith {
+        Add,
+        Sub,
+        Mul,
+        Div,
+    }
+
+    impl Op for Arith {
+        fn precedence(&self) -> usize {
+            match self {
+                Arith::Add | Arith::Sub => 0,
+                Arith::Mul | Arith::Div => 1,
+            }
+        }
+
+        fn associativity(&self) -> Associativity {
+            Associativity::Right
+        }
+    }
+
+    impl Expr<Arith> for isize {
+        fn from_op(lhs: Self, op: Arith, rhs: Self) -> Self {
+            match op {
+                Arith::Add => lhs + rhs,
+                Arith::Sub => lhs - rhs,
+                Arith::Mul => lhs * rhs,
+                Arith::Div => lhs / rhs,
+            }
+        }
+    }
+
+    use Arith::{Add, Div, Mul, Sub};
+    // 1 + 2 * 3 - 6 / 2 =
+    // 1 +   6   -   3   = 4
+    let head: isize = 1;
+    let tail = [(Add, 2), (Mul, 3), (Sub, 6), (Div, 2)];
+    let out = climb(head, tail);
+    assert_eq!(out, 4);
+}
+//! Boxed iterators.
+
+use alloc::boxed::Box;
+
+/// A boxed iterator.
+pub type BoxIter<'a, T> = Box<dyn Iterator<Item = T> + 'a>;
+
+/// A boxed iterator over `Result`s.
+pub type Results<'a, T, E> = BoxIter<'a, Result<T, E>>;
+
+/// Return a boxed iterator that yields a single element.
+pub fn box_once<'a, T: 'a>(x: T) -> BoxIter<'a, T> {
+    Box::new(core::iter::once(x))
+}
+
+/// If `x` is an `Err`, return it as iterator, else apply `f` to `x` and return its output.
+pub fn then<'a, T, U: 'a, E: 'a>(
+    x: Result<T, E>,
+    f: impl FnOnce(T) -> Results<'a, U, E>,
+) -> Results<'a, U, E> {
+    x.map_or_else(|e| box_once(Err(e)), f)
+}
+
+/// Return next element if iterator returns at most one element, else `None`.
+///
+/// This is one of the most important functions for performance in jaq.
+/// It enables optimisations for the case when a filter yields exactly one output,
+/// which is very common in typical jq programs.
+///
+/// For example, for the filter `f | g`, this function is called on the outputs of `f`.
+/// If `f` yields a single output `y`, then the output of `f | g` is `y` applied to `g`.
+/// This has two beneficial consequences:
+///
+/// 1. We can estimate the number of outputs of `f | g` by estimating the outputs of `g`.
+///    (In general, we cannot do this even when we know the number of outputs of `f`,
+///    because `g` might yield a different number of elements for each output of `f`.)
+/// 2. We do not need to clone the context when passing it to `g`,
+///    because we know that `g` is only called once.
+///
+/// This optimisation applies to many other filters as well.
+///
+/// To see the impact of this function, you can replace its implementation with just `None`.
+/// This preserves correctness, but can result in severely degraded performance.
+fn next_if_one<T>(iter: &mut impl Iterator<Item = T>) -> Option<T> {
+    if iter.size_hint().1 == Some(1) {
+        let ly = iter.next()?;
+        // the Rust documentation states that
+        // "a buggy iterator may yield [..] more than the upper bound of elements",
+        // but so far, it seems that all iterators here are not buggy :)
+        debug_assert!(iter.next().is_none());
+        return Some(ly);
+    }
+    None
+}
+
+/// For every element `y` returned by `l`, return the output of `r(y, x)`.
+///
+/// In case that `l` returns only a single element, this does not clone `x`.
+pub fn map_with<'a, T: Clone + 'a, U: 'a, V: 'a>(
+    mut l: impl Iterator<Item = U> + 'a,
+    x: T,
+    r: impl Fn(U, T) -> V + 'a,
+) -> BoxIter<'a, V> {
+    match next_if_one(&mut l) {
+        Some(ly) => box_once(r(ly, x)),
+        None => Box::new(l.map(move |ly| r(ly, x.clone()))),
+    }
+}
+
+/// For every element `y` returned by `l`, return the outputs of `r(y, x)`.
+///
+/// In case that `l` returns only a single element, this does not clone `x`.
+pub fn flat_map_with<'a, T: Clone + 'a, U: 'a, V: 'a>(
+    mut l: impl Iterator<Item = U> + 'a,
+    x: T,
+    r: impl Fn(U, T) -> BoxIter<'a, V> + 'a,
+) -> BoxIter<'a, V> {
+    match next_if_one(&mut l) {
+        Some(ly) => Box::new(r(ly, x)),
+        None => Box::new(l.flat_map(move |ly| r(ly, x.clone()))),
+    }
+}
+
+/// Combination of [`Iterator::flat_map`] and [`then`].
+pub fn flat_map_then<'a, T: 'a, U: 'a, E: 'a>(
+    mut l: impl Iterator<Item = Result<T, E>> + 'a,
+    r: impl Fn(T) -> Results<'a, U, E> + 'a,
+) -> Results<'a, U, E> {
+    match next_if_one(&mut l) {
+        Some(ly) => then(ly, r),
+        None => Box::new(l.flat_map(move |y| then(y, |y| r(y)))),
+    }
+}
+
+/// Combination of [`flat_map_with`] and [`then`].
+pub fn flat_map_then_with<'a, T: Clone + 'a, U: 'a, V: 'a, E: 'a>(
+    l: impl Iterator<Item = Result<U, E>> + 'a,
+    x: T,
+    r: impl Fn(U, T) -> Results<'a, V, E> + 'a,
+) -> Results<'a, V, E> {
+    flat_map_with(l, x, move |y, x| then(y, |y| r(y, x)))
+}
+//! Functions on iterators over results.
+
+use crate::box_iter::Results;
+use alloc::vec::Vec;
+
+enum Fold<'a, X, Y, E> {
+    /// things to be processed
+    Input(Y),
+    /// things to be output, then to be input
+    Output(X, Results<'a, Y, E>),
+}
+
+pub(crate) fn fold<'a, T: 'a, TC: Clone + 'a, U: 'a, UC: 'a, E: 'a>(
+    xs: impl Iterator<Item = Result<T, E>> + Clone + 'a,
+    init: U,
+    f: impl Fn(T, U) -> Results<'a, U, E> + 'a,
+    tc: impl Fn(&T) -> TC + 'a,
+    inner: impl Fn(TC, &U) -> Option<UC> + 'a,
+    outer: impl Fn(U) -> Option<UC> + 'a,
+) -> impl Iterator<Item = Result<UC, E>> + 'a {
+    let mut stack = Vec::from([(xs, Fold::<TC, U, E>::Input(init))]);
+    core::iter::from_fn(move || loop {
+        let (mut xs, fold) = stack.pop()?;
+        match fold {
+            Fold::Output(x, mut ys) => match ys.next() {
+                None => continue,
+                Some(y) => {
+                    // do not grow the stack if the output is empty
+                    if ys.size_hint() != (0, Some(0)) {
+                        stack.push((xs.clone(), Fold::Output(x.clone(), ys)));
+                    }
+                    match y {
+                        Ok(y) => {
+                            let inner = inner(x, &y);
+                            stack.push((xs, Fold::Input(y)));
+                            if let Some(inner) = inner {
+                                return Some(Ok(inner));
+                            }
+                        }
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+            },
+            Fold::Input(y) => match xs.next() {
+                None => {
+                    if let Some(outer) = outer(y) {
+                        return Some(Ok(outer));
+                    }
+                }
+                Some(Ok(x)) => stack.push((xs, Fold::Output(tc(&x), f(x, y)))),
+                Some(Err(e)) => return Some(Err(e)),
+            },
+        }
+    })
+}
+/// A more flexible version of `&mut impl Iterator`.
+pub struct RcIter<I: ?Sized>(core::cell::RefCell<I>);
+
+impl<T, I: Iterator<Item = T> + ?Sized> Iterator for &RcIter<I> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        self.0.borrow_mut().next()
+    }
+}
+
+impl<I> RcIter<I> {
+    /// Construct a new mutable iterator.
+    pub const fn new(iter: I) -> Self {
+        Self(core::cell::RefCell::new(iter))
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct List<T>(alloc::rc::Rc<Node<T>>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Node<T> {
+    Nil,
+    Cons(T, List<T>),
+}
+
+impl<T> Clone for List<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> Default for List<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Clone> List<T> {
+    pub fn pop(self) -> Option<(T, Self)> {
+        match alloc::rc::Rc::try_unwrap(self.0).unwrap_or_else(|rc| (*rc).clone()) {
+            Node::Nil => None,
+            Node::Cons(head, tail) => Some((head, tail)),
+        }
+    }
+}
+
+impl<T> List<T> {
+    /// Return an empty list.
+    pub fn new() -> Self {
+        Self(Node::Nil.into())
+    }
+
+    /// Append a new element to the list.
+    pub fn cons(self, x: T) -> Self {
+        Self(Node::Cons(x, self).into())
+    }
+
+    /// Repeatedly add elements to the list.
+    pub fn extend(self, iter: impl IntoIterator<Item = T>) -> Self {
+        iter.into_iter().fold(self, Self::cons)
+    }
+
+    /// Return the element most recently added to the list.
+    pub fn head(&self) -> Option<&T> {
+        match &*self.0 {
+            Node::Nil => None,
+            Node::Cons(x, _) => Some(x),
+        }
+    }
+
+    /// Get the `n`-th element from the list, starting from the most recently added.
+    pub fn get(&self, n: usize) -> Option<&T> {
+        self.skip(n).head()
+    }
+
+    /// Remove the `n` top values from the list.
+    ///
+    /// If `n` is greater than the number of list elements, return nil.
+    pub fn skip(&self, n: usize) -> &Self {
+        let mut cur = self;
+        for _ in 0..n {
+            match &*cur.0 {
+                Node::Cons(_, xs) => cur = xs,
+                Node::Nil => break,
+            }
+        }
+        cur
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = &T> {
+        use alloc::boxed::Box;
+        match &*self.0 {
+            Node::Cons(x, xs) => Box::new(core::iter::once(x).chain(xs.iter())),
+            Node::Nil => Box::new(core::iter::empty()) as Box<dyn Iterator<Item = _>>,
+        }
+    }
+}
+
+#[test]
+fn test() {
+    use alloc::{vec, vec::Vec};
+    let eq = |l: &List<_>, a| assert_eq!(l.iter().cloned().collect::<Vec<_>>(), a);
+
+    let l = List::new().cons(2).cons(1).cons(0);
+    eq(&l, vec![0, 1, 2]);
+
+    eq(l.skip(0), vec![0, 1, 2]);
+    eq(l.skip(1), vec![1, 2]);
+    eq(l.skip(2), vec![2]);
+    eq(l.skip(3), vec![]);
+
+    assert_eq!(l.get(0), Some(&0));
+    assert_eq!(l.get(1), Some(&1));
+    assert_eq!(l.get(2), Some(&2));
+    assert_eq!(l.get(3), None);
+}
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use once_cell::unsync::Lazy;
+
+#[derive(Clone)]
+pub struct List<'a, T>(Rc<Lazy<Node<'a, T>, Eval<'a, T>>>);
+struct Node<'a, T>(Option<(T, List<'a, T>)>);
+type Eval<'a, T> = Box<dyn FnOnce() -> Node<'a, T> + 'a>;
+
+impl<T> Drop for List<'_, T> {
+    fn drop(&mut self) {
+        while let Some((_head, tail)) = Rc::get_mut(&mut self.0)
+            .and_then(Lazy::get_mut)
+            .and_then(|node| node.0.take())
+        {
+            *self = tail;
+        }
+    }
+}
+
+impl<'a, T> Node<'a, T> {
+    fn from_iter(mut iter: impl Iterator<Item = T> + 'a) -> Self {
+        Self(iter.next().map(|x| (x, List::from_iter(iter))))
+    }
+}
+
+impl<'a, T> List<'a, T> {
+    pub fn from_iter(iter: impl Iterator<Item = T> + 'a) -> Self {
+        Self(Rc::new(Lazy::new(Box::new(|| Node::from_iter(iter)))))
+    }
+}
+
+impl<'a, T: Clone + 'a> Iterator for List<'a, T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        match &Lazy::force(&self.0).0 {
+            None => None,
+            Some((x, xs)) => {
+                let x = x.clone();
+                *self = xs.clone();
+                Some(x)
+            }
+        }
+    }
+}
+
+#[test]
+fn drop() {
+    let list = List::from_iter(0..100_000);
+    // clone() ensures that we keep a copy of the whole list around
+    // sum() then evaluates the whole list
+    assert_eq!(list.clone().sum::<u64>(), 4999950000);
+    // at the end, a long, fully evaluated list is dropped,
+    // which would result in a stack overflow without the custom `Drop` impl
+    std::mem::drop(list);
+}
+use alloc::vec::Vec;
+use core::ops::ControlFlow;
+
+pub struct Stack<I, F>(Vec<I>, F);
+
+impl<I, F> Stack<I, F> {
+    pub fn new(v: Vec<I>, f: F) -> Self {
+        Self(v, f)
+    }
+}
+
+/// If `F` returns `Break(x)`, then `x` is returned
+/// If `F` returns `Continue(iter)`, then the iterator is pushed onto the stack
+impl<I: Iterator, F: Fn(I::Item) -> ControlFlow<I::Item, I>> Iterator for Stack<I, F> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // uncomment this to verify that the stack does not grow
+        //println!("stack size: {}", self.0.len());
+        loop {
+            let mut top = self.0.pop()?;
+            if let Some(next) = top.next() {
+                // try not to grow the stack with empty iterators left behind
+                if top.size_hint() != (0, Some(0)) {
+                    self.0.push(top);
+                }
+                match self.1(next) {
+                    ControlFlow::Break(next) => return Some(next),
+                    ControlFlow::Continue(iter) => self.0.push(iter),
+                }
+            }
+        }
+    }
+}
+//! Functions and types for `IntoIterator` and `FnOnce() -> Iterator`.
+
+#[derive(Clone)]
+pub struct Delay<F>(F);
+
+impl<I: Iterator, F: FnOnce() -> I> IntoIterator for Delay<F> {
+    type Item = I::Item;
+    type IntoIter = I;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0()
+    }
+}
+
+#[derive(Clone)]
+pub enum Either<L, R> {
+    L(L),
+    R(R),
+}
+
+pub struct EitherIter<L, R>(Either<L, R>);
+
+impl<L: Iterator, R: Iterator<Item = L::Item>> Iterator for EitherIter<L, R> {
+    type Item = L::Item;
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            Either::L(l) => l.next(),
+            Either::R(r) => r.next(),
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            Either::L(l) => l.size_hint(),
+            Either::R(r) => r.size_hint(),
+        }
+    }
+}
+
+impl<L: IntoIterator, R: IntoIterator<Item = L::Item>> IntoIterator for Either<L, R> {
+    type Item = L::Item;
+    type IntoIter = EitherIter<L::IntoIter, R::IntoIter>;
+    fn into_iter(self) -> Self::IntoIter {
+        EitherIter(match self {
+            Self::L(l) => Either::L(l.into_iter()),
+            Self::R(r) => Either::R(r.into_iter()),
+        })
+    }
+}
+
+pub fn collect_if_once<I: Iterator, F: FnOnce() -> I + Clone>(
+    f: F,
+) -> Either<core::iter::Once<I::Item>, Delay<F>> {
+    let mut iter = f.clone()();
+    if iter.size_hint().1 == Some(1) {
+        if let Some(x) = iter.next() {
+            assert!(iter.next().is_none());
+            return Either::L(core::iter::once(x));
+        }
+    }
+    Either::R(Delay(f))
+}

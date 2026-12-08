@@ -1,0 +1,167 @@
+            } else if next == b',' {
+                self.take_next();
+                next = pf(self).ok_or(Expect::Value)?;
+            } else {
+                return Err(Expect::CommaOrEnd)?;
+            }
+        }
+    }
+
+    /// Parse once using given function and assure that the function has consumed all tokens.
+    fn exactly_one<T, E: From<Expect>, PF, F>(&mut self, mut pf: PF, f: F) -> Result<T, E>
+    where
+        PF: FnMut(&mut Self) -> Option<u8>,
+        F: FnOnce(u8, &mut Self) -> Result<T, E>,
+    {
+        let next = pf(self).ok_or(Expect::Value)?;
+        let v = f(next, self)?;
+        match pf(self) {
+            None => Ok(v),
+            Some(_) => Err(Expect::Eof)?,
+        }
+    }
+}
+
+impl<T> Lex for T where T: crate::Read {}
+=== lib.rs traits ===
+//! See the `cat` example for a more worked version of a JSON "pretty" printer
+//! that can be also used to lazily filter parts of the data based on a path.
+//! hifijson also powers all JSON reading in the [jaq](https://crates.io/crates/jaq) crate,
+//! for which it was originally created.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+macro_rules! impl_from {
+    ($from:ty, $to:ty, $proj:expr) => {
+        impl From<$from> for $to {
+            fn from(x: $from) -> Self {
+                $proj(x)
+            }
+        }
+    };
+}
+
+macro_rules! impl_error {
+    ($ty:ty) => {
+        #[cfg(feature = "std")]
+        impl std::error::Error for $ty {}
+    };
+}
+
+#[cfg(feature = "alloc")]
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
+use core::fmt::{self, Display};
+
+mod read;
+mod write;
+
+pub use read::Read;
+pub use write::Write;
+
+pub mod escape;
+pub mod num;
+pub mod str;
+pub mod token;
+
+pub use token::Expect;
+
+pub mod ignore;
+#[cfg(feature = "serde")]
+pub mod serde;
+#[cfg(feature = "alloc")]
+pub mod value;
+
+/// Lexing without any need for memory allocation.
+pub trait Lex: token::Lex + num::Lex + str::Lex {}
+impl<T> Lex for T where T: token::Lex + num::Lex + str::Lex {}
+
+/// Lexing that does not allocate memory from slices, but from iterators.
+pub trait LexWrite: Lex + num::LexWrite + str::LexWrite {}
+impl<T> LexWrite for T where T: Lex + num::LexWrite + str::LexWrite {}
+
+/// Lexing that allocates memory both from slices and iterators.
+pub trait LexAlloc: LexWrite + str::LexAlloc {}
+impl<T> LexAlloc for T where T: LexWrite + str::LexAlloc {}
+
+/// JSON lexer from a shared byte slice.
+pub struct SliceLexer<'a> {
+    slice: &'a [u8],
+}
+
+impl<'a> SliceLexer<'a> {
+    /// Create a new slice lexer.
+    ///
+    /// A fast way to obtain the contents of a file as `&[u8]` is memory mapping;
+    /// see for example the [memmap2](https://docs.rs/memmap2) crate.
+    ///
+    pub fn new(slice: &'a [u8]) -> Self {
+        Self { slice }
+    }
+
+    /// Return remaining input as a subslice of the original data.
+    ///
+    /// This can be used to obtain the number of bytes consumed, e.g.
+    /// to find the place where an error occurred:
+    ///
+    /// ~~~
+    /// use hifijson::{token::Lex, value, Read};
+    /// let input = b"true false";
+    /// let mut lexer = hifijson::SliceLexer::new(input);
+    /// let parse = || Some(value::parse_unbounded(lexer.ws_peek()?, &mut lexer));
+    /// let mut vals = core::iter::from_fn(parse);
+    ///
+    /// assert_eq!(vals.next(), Some(Ok(value::Value::Bool(true))));
+    /// let offset = lexer.as_slice().as_ptr() as usize - input.as_ptr() as usize;
+    /// assert_eq!(offset, 4);
+    /// ~~~
+    pub fn as_slice(&self) -> &'a [u8] {
+        self.slice
+    }
+}
+
+/// JSON lexer from an iterator over (fallible) bytes.
+///
+/// This can be used to lex from a [`Read`](std::io::Read) as follows:
+///
+/// ~~~
+/// use std::io::Read;
+/// let read = std::io::stdin();
+/// let lexer = hifijson::IterLexer::new(read.bytes());
+/// ~~~
+pub struct IterLexer<E, I> {
+    bytes: I,
+    last: Option<u8>,
+    /// error occurred during reading a byte
+    pub error: Option<E>,
+}
+
+impl<E, I: Iterator<Item = Result<u8, E>>> IterLexer<E, I> {
+    /// Create a new iterator lexer.
+    pub fn new(iter: I) -> Self {
+        Self {
+            bytes: iter,
+            last: None,
+            error: None,
+        }
+    }
+}
+
+/// Parse error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// maximal parsing depth has been exceeded
+    Depth,
+    /// number lexing has failed
+    Num(num::Error),
+    /// string lexing has failed
+    Str(str::Error),
+    /// we did not obtain a token that we expected
+    Token(token::Expect),
+}
+
+impl_from!(num::Error, Error, Error::Num);

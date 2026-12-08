@@ -1,0 +1,122 @@
+/workspace/repo/README.md:435:    3.0
+/workspace/repo/README.md:595:* [serde_json] to read and [colored_json] to output JSON,
+/workspace/repo/README.md:601:[serde_json]: https://docs.rs/serde_json/
+/workspace/repo/jaq-core/src/val.rs:4://! you need to implement the [`ValT`] trait.
+/workspace/repo/jaq-core/src/val.rs:28:pub trait ValT:
+===
+pub trait FilterT<F: FilterT<F, V = Self::V> = Self> {
+    /// Type of values that the filter takes and yields.
+    ///
+    /// This is an associated type because it is strictly determined by `F`.
+    type V: ValT;
+
+    /// `f.run((c, v))` returns the output of `v | f` in the context `c`.
+    fn run<'a>(&'a self, lut: &'a Lut<F>, cv: Cv<'a, Self::V>) -> ValXs<'a, Self::V>;
+
+    /// `p.update((c, v), f)` returns the output of `v | p |= f` in the context `c`.
+    fn update<'a>(
+        &'a self,
+        lut: &'a Lut<F>,
+        cv: Cv<'a, Self::V>,
+        f: BoxUpdate<'a, Self::V>,
+    ) -> ValXs<'a, Self::V>;
+
+    /// For every value `v` returned by `self.run(cv)`, call `f(cv, v)` and return all results.
+    ///
+    /// This has a special optimisation for the case where only a single `v` is returned.
+    /// In that case, we can consume `cv` instead of cloning it.
+    fn pipe<'a, T: 'a>(
+        &'a self,
+        lut: &'a Lut<F>,
+        cv: Cv<'a, Self::V>,
+        f: impl Fn(Cv<'a, Self::V>, Self::V) -> Results<'a, T, Self::V> + 'a,
+    ) -> Results<'a, T, Self::V> {
+        flat_map_then_with(self.run(lut, cv.clone()), cv, move |y, cv| f(cv, y))
+    }
+
+    /// Run `self` and `r` and return the cartesian product of their outputs.
+    fn cartesian<'a>(
+        &'a self,
+        r: &'a Self,
+        lut: &'a Lut<F>,
+        cv: Cv<'a, Self::V>,
+    ) -> box_iter::BoxIter<'a, Pair<ValX<'a, Self::V>>> {
+        flat_map_with(self.run(lut, cv.clone()), cv, move |l, cv| {
+            map_with(r.run(lut, cv), l, |r, l| (l, r))
+        })
+    }
+}
+
+type Pair<T> = (T, T);
+===
+    }
+
+    fn as_f64(&self) -> Result<f64, Error> {
+        Self::as_float(self)
+    }
+}
+
+/// Definitions of the standard library.
+pub fn defs() -> impl Iterator<Item = load::parse::Def<&'static str>> {
+    load::parse(include_str!("defs.jq"), |p| p.defs())
+        .unwrap()
+        .into_iter()
+}
+
+impl Val {
+    /// Return 0 for null, the absolute value for numbers, and
+    /// the length for strings, arrays, and objects.
+    ///
+    /// Fail on booleans.
+    fn length(&self) -> ValR {
+        match self {
+            Val::Null => Ok(Val::Int(0)),
+            Val::Bool(_) => Err(Error::str(format_args!("{self} has no length"))),
+            Val::Int(i) => Ok(Val::Int(i.abs())),
+            Val::Num(n) => Val::from_dec_str(n).length(),
+            Val::Float(f) => Ok(Val::Float(f.abs())),
+            Val::Str(s) => Ok(Val::Int(s.chars().count() as isize)),
+            Val::Arr(a) => Ok(Val::Int(a.len() as isize)),
+            Val::Obj(o) => Ok(Val::Int(o.len() as isize)),
+        }
+    }
+
+    /// Return the indices of `y` in `self`.
+    fn indices<'a>(&'a self, y: &'a Val) -> Result<Box<dyn Iterator<Item = usize> + 'a>, Error> {
+        match (self, y) {
+            (Val::Str(_), Val::Str(y)) if y.is_empty() => Ok(Box::new(core::iter::empty())),
+            (Val::Arr(_), Val::Arr(y)) if y.is_empty() => Ok(Box::new(core::iter::empty())),
+            (Val::Str(x), Val::Str(y)) => {
+                let iw = str_windows(x, y.chars().count()).enumerate();
+                Ok(Box::new(iw.filter_map(|(i, w)| (w == **y).then_some(i))))
+            }
+            (Val::Arr(x), Val::Arr(y)) => {
+                let iw = x.windows(y.len()).enumerate();
+                Ok(Box::new(iw.filter_map(|(i, w)| (w == **y).then_some(i))))
+            }
+            (Val::Arr(x), y) => {
+                let ix = x.iter().enumerate();
+                Ok(Box::new(ix.filter_map(move |(i, x)| (x == y).then_some(i))))
+            }
+            (x, y) => Err(Error::index(x.clone(), y.clone())),
+        }
+    }
+}
+
+/// Return the string windows having `n` characters, where `n` > 0.
+///
+/// Taken from <https://users.rust-lang.org/t/iterator-over-windows-of-chars/17841/3>.
+fn str_windows(line: &str, n: usize) -> impl Iterator<Item = &str> {
+    line.char_indices()
+        .zip(line.char_indices().skip(n).chain(Some((line.len(), ' '))))
+        .map(move |((i, _), (j, _))| &line[i..j])
+}
+
+/// Functions of the standard library.
+#[cfg(feature = "parse")]
+pub fn funs() -> impl Iterator<Item = Filter<Native<Val>>> {
+    base_funs().chain([run(parse_fun())])
+}
+
+/// Minimal set of filters for JSON values.
+pub fn base_funs() -> impl Iterator<Item = Filter<Native<Val>>> {

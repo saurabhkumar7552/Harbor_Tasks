@@ -1,0 +1,1200 @@
+{#stdlib}
+# Standard library
+
+This section lists all named filters that are available by default in any jq module.
+These filters are also known as "builtins".
+
+## Basic
+
+{#error}
+### `error`, `error(f)`
+
+The filter `error(f)` throws an error for every output of `f`,
+with the output as payload.
+The filter `error` is equivalent to `error(.)`.
+It is possible to use `error(f)` also on the left-hand side of assignments.
+
+Examples:
+
+- `error(empty) -->` (no output)
+- `try error(41)       catch (. + 1) --> 42`
+- `try (41 | error   ) catch (. + 1) --> 42`
+- `try (error(41) = 1) catch (. + 1) --> 42`
+
+### `length`
+
+The output of the filter `length` depends on its input type:
+
+- `null`: `0`, i.e. `null | length --> 0`
+- boolean: error, i.e. `true | try length catch "fail" --> "fail"`
+- number: the absolute value of the number, i.e. `-1, 1 | length --> 1 1`
+- text string: the number of characters, i.e. `"ゼノギアス" | length --> 5`
+- byte string: the number of bytes, i.e. `"ゼノギアス" | tobytes | length --> 15`
+- array: the number of values, i.e. `[1, [2, 3], 4] | length --> 3`
+- object: the number of key-value pairs, i.e. `{a: 0, b: 1} | length --> 2`
+
+{#keys}
+### `keys`, `keys_unsorted`
+
+The filter `keys_unsorted` yields an array that contains
+all keys if the input is an object or
+all indices if the input is an array.
+The filter `keys` is equivalent to `keys_unsorted | sort`.
+For example:
+
+- `{c: 1, b: 2, a: 1} | keys_unsorted --> ["c", "b", "a"]`
+- `{c: 1, b: 2, a: 1} | keys          --> ["a", "b", "c"]`
+- `[1, 2, 3] | keys_unsorted --> [0, 1, 2]`
+- `[1, 2, 3] | keys          --> [0, 1, 2]`
+
+::: Advanced
+The filter `keys_unsorted` is equivalent to
+`to_entries | map(.key)` and
+`[path(.[])[]]`. For example:
+
+- `{a: 1, b: 2} | keys_unsorted          --> ["a", "b"]`
+- `{a: 1, b: 2} | to_entries | map(.key) --> ["a", "b"]`
+- `{a: 1, b: 2} | [path(.[])[]]          --> ["a", "b"]`
+:::
+
+{#entries}
+### `to_entries`, `from_entries`, `with_entries(f)`
+
+The filter `to_entries` takes as input an array or an object.
+It converts them to an array of objects of the shape
+`{key: k, value: v}`, such that `.[k]` on the original input yields `v`.
+For example:
+
+- `[   1,    2] | to_entries --> [{"key":  0 , "value": 1}, {"key":  1 , "value": 2}]`
+- `{a: 1, b: 2} | to_entries --> [{"key": "a", "value": 1}, {"key": "b", "value": 2}]`
+
+The filter `from_entries` constructs an object from
+an array of entries as given by `to_entries`.
+For example, `{a: 1, b: 2} | to_entries | from_entries --> {"a": 1, "b": 2}`.
+
+The filter `with_entries(f)` is equivalent to `to_entries | map(f) | from_entries`.
+For example, `{"a": 1, "b": 2} | with_entries(.key |= ascii_upcase) --> {"A": 1, "B": 2}`
+
+::: Compatibility
+`jq` equally interprets the following keys in `from_entries`:
+
+- `"key"`, `"Key"`, `"name"`, `"Name"`
+- `"value"`, `"Value"`
+
+In contrast, jaq only considers `"key"` and `"value"`.
+However, you can easily transform input before passing it to `from_entries`:
+
+- `[{name: "foo", value: "bar"}] | from_entries --> {null: "bar"}` (yields `{"foo": "bar"}` in jq)
+- `[{name: "foo", value: "bar"}] | map({key: .name, value}) | from_entries --> {"foo": "bar"}`
+:::
+
+
+## Stream consumers
+
+{#first-last}
+### `first`, `first(f)`, `last`, `last(f)`
+
+The filter `first(f)` yields the first output of `f` if there is one, else nothing.
+For example,
+`first(1, 2, 3) --> 1` and
+`first(empty) -->` (no output).
+
+This filter stops evaluating `f` after the first output, meaning that
+it yields an output even if `f` yields infinitely many outputs.
+For example,
+`first(repeat(0)) --> 0` and
+`first(1, def f: f; f) --> 1`.
+
+Similarly, `last(f)` yields the last output of `f` if there is one, else nothing.
+If `f` yields an error, then the first error of `f` is yielded.
+For example,
+`last(1, 2, 3) --> 3`,
+`last(empty) -->` (no output), and
+`try last(1, error("fail"), 3) catch . --> "fail"`.
+
+The filters `first` and `last` are short forms for
+`first(.[])` and `last(.[])`, respectively.
+You can use them to retrieve the first/last element of an array, such as
+`[1, 2, 3] | first, last --> 1 3`.
+
+{#limit}
+### `limit($n; f)`
+
+The filter `limit($n; f)` yields the first `$n` outputs of `f`.
+If `$n <= 0`, it yields no outputs.
+For example:
+
+- `limit( 3; 1, 2      ) --> 1 2`
+- `limit( 3; 1, 2, 3, 4) --> 1 2 3`
+- `limit(-1; 1, 2      ) -->` (no output)
+
+::: Compatibility
+When `$n < 0`, `jq` yields an error instead.
+:::
+
+{#skip}
+### `skip($n; f)`
+
+The filter `skip($n; f)` yields all outputs after the first `$n` outputs of `f`.
+If `$n <= 0`, it yields all outputs of `f`.
+For example:
+
+- `skip( 3; 1, 2      ) -->` (no output)
+- `skip( 1; 1, 2, 3, 4) --> 2 3 4`
+- `skip(-1; 1, 2      ) --> 1 2`
+
+{#nth}
+### `nth($i)`, `nth($i; f)`
+
+The filter `nth($i; f)` yields the `$i`-th output of `f`.
+If `f` yields less than `$i` outputs, then this filter yields no output.
+For example:
+
+- `nth(0; 1, 2, 3) --> 1`
+- `nth(2; 1, 2, 3) --> 3`
+- `nth(3; 1, 2, 3) -->` (no output)
+
+The filter `nth($i)` is a short form for `.[$i]`; e.g.
+`[1, 2, 3] | nth(0) --> 1`.
+
+{#isempty}
+### `isempty(f)`
+
+The filter `isempty(f)` yields `true` if `f` yields no outputs, else `false`.
+If the first output of `f` is an error, `isempty(f)` yields that error instead.
+For example:
+
+- `isempty(   empty) --> true`
+- `isempty(1,     2) --> false`
+- `isempty(1, error) --> false`
+- `try isempty(error, 1) catch "fail" --> "fail"`
+
+{#any}
+### `any`, `any(p)`, `any(f; p)`
+
+The filter `any(f; p)` yields `true` if
+any output of `f | p` has the boolean value `true`, else `false`.
+For example:
+
+- `any(0, 1, 2; . == 42) --> false`
+- `any(0, 1, 2; . == 42, . == 2) --> true`
+
+The filters `any(p)` and `any` are short forms of
+`any(.[]; p)` and `any(.)`, respectively.
+For example:
+
+- `[1, 2, 3] | any(. % 2 == 0) --> true`
+- `[false, true] | any --> true`
+
+{#all}
+### `all`, `all(p)`, `all(f; p)`
+
+The filter `all(f; p)` yields `true` if
+all outputs of `f | p` have the boolean value `true`, else `false`.
+For example:
+
+- `all(0, 1, 2; . >  0) --> false`
+- `all(0, 1, 2; . >= 0) --> true`
+
+The filters `all(p)` and `all` are defined analogously to `any(p)` and `any`.
+
+{#add}
+### `add`, `add(f)`
+
+The filter `add(f)` yields the sum of all elements yielded by `f`, or
+`null` if `f` yields no outputs.
+For example:
+
+- `add(1, 2, 3) --> 6`
+- `add(empty) --> null`
+
+The filter `add` is a short form of `add(.[])`.
+You can use it to add all values of an array or object:
+
+- `[1, 2, 3]    | add --> 6`
+- `{a: 1, b: 2} | add --> 3`
+
+::: Advanced
+The filter `add(f)` is equivalent to
+`reduce f as $x (null; . + $x)`. For example:
+`reduce (1, 2, 3) as $x (null; . + $x) --> 6`.
+:::
+
+
+
+## Stream generators
+
+### `empty`
+
+The filter `empty` yields no output.
+
+::: Advanced
+This filter is defined as `({}[] as $x | .)`.
+While a simpler filter like `[][]` also yields no outputs,
+this rather contrived-looking definition guarantees that
+`empty` can be used on the left-hand side of [assignments](#assignments).
+This comes into play when you use [`select(p)`](#select),
+which uses `empty` under the hood.
+:::
+
+{#range}
+### `range($upto)`, `range($from; $upto)`, `range($from; $upto; $step)`
+
+The filter `range($from; $upto; $step)`
+adds `$step` to `$from` until it exceeds `$upto`.
+For example:
+
+- `range(1;  9;  2) --> 1 3 5 7`
+- `range(1; 10;  2) --> 1 3 5 7 9`
+- `range(9;  1; -2) --> 9 7 5 3`
+- `range(9;  0; -2) --> 9 7 5 3 1`
+
+The filter `range($from; $upto)` is a short form of `range($from; $upto; 1)` and
+the filter `range($upto)` is a short form of `range(0; $upto)`.
+For example:
+
+- `range(5) --> 0 1 2 3 4`
+- `range(2; 5) --> 2 3 4`
+
+::: Compatibility
+In `jq`, `range/1` and `range/2` are more restrictive versions of `range/3`
+that prohibit non-numeric arguments.
+:::
+
+::: Advanced
+The filter is equivalent to:
+
+```
+def range($from; $to; $by): $from |
+   if $by > 0 then while(.  < $to; . + $by)
+ elif $by < 0 then while(.  > $to; . + $by)
+   else            while(. != $to; . + $by)
+   end;
+range(1; 10; 2) -->
+1 3 5 7 9
+```
+
+For that reason, we can also use it with other values than numbers:
+
+- `range(""; "aaa"; "a") --> "" "a" "aa"`
+- `range([]; [1, 1, 1]; [1]) --> [] [1] [1, 1]`
+
+This makes it quite easy to accidentally create an infinite sequence, e.g. by
+`range(""; "b"; "a")`.
+:::
+
+{#recurse}
+### `recurse`, `recurse(f)`
+
+The filter `recurse(f)` is equivalent to `., (f | recurse(f))`.
+It first outputs its input, then runs `f` and `recurse(f)` on its outputs.
+This is useful to create infinite sequences.
+You can create a finite sequence by having `f` return `empty`, e.g. via `select`.
+For example:
+
+- `0 | limit(5; recurse(.+1))       --> 0 1 2 3 4`
+- `0 | recurse(.+1 | select(. < 5)) --> 0 1 2 3 4`
+
+The filter `recurse(f; p)` is equivalent to `recurse(f | select(p))`.
+That means that it recurses only on
+outputs of `f` for which `p` yields a `true` output.
+For example:
+
+- `0 | recurse(.+1; . < 5) --> 0 1 2 3 4`
+
+The filter `recurse` is a short form for `recurse(.[]?)`.
+It returns all values recursively contained in the input, e.g.
+`[1, [2], {a: 3}] | recurse --> [1, [2], {"a": 3}] 1 [2] 2 {"a":3} 3`.
+It yields the same outputs as `..` ([recursion](#recursion)).
+
+::: Advanced
+We can write a Fibonacci generator as follows:
+
+```
+def fib: def next: [.[1], add]; [0, 1] | recurse(next)[1];
+limit(5; fib) --> 1 1 2 3 5
+```
+
+The `next` filter takes an array with
+the two previous values (`.[0], .[1]`), and
+yields a new array containing
+the second previous value (`.[1]`) as well as
+the sum of the previous two values (`add`).
+:::
+
+{#repeat}
+### `repeat(f)`
+
+The filter `repeat(f)` runs `f` and yields its outputs over and over again.
+For example,
+`2 | limit(7; repeat(1, ., 3)) --> 1 2 3 1 2 3 1`.
+
+::: Advanced
+This filter does not cache the outputs of `f`.
+:::
+
+{#while-until}
+### `while(p; f)`, `until(p; f)`
+
+The filter `while(p; f)` yields its input and applies `f` to it,
+while `p` returns true.
+
+The filter `until(p; f)` applies `f` to its input until `p` returns true,
+at which point the filter returns its input.
+
+Examples:
+
+- `0 | while(. <= 3; . + 1) --> 0 1 2 3`
+- `0 | until(. >= 3; . + 1) --> 3`
+
+
+## Selection
+
+The filters in this section classify their inputs or output them selectively.
+
+{#select}
+### `select(p)`
+
+The filter `select(p)` yields its input for each true output of `p`.
+For example,
+`(0, 1, -1, 2, -2) | select(. >= 0) --> 0 1 2`.
+
+{#select-type}
+### `nulls`, `booleans`, `numbers`, `strings`, `arrays`, `objects`
+
+Any of these filters yields its input if it is of the given type, else nothing.
+For example:
+
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | nulls    --> null`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | booleans --> true`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | numbers  --> 0`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | strings  --> "Hi!"`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | arrays   --> [1, 2]`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | objects  --> {"a": 1}`
+
+::: Advanced
+These filters are equivalent to
+`select(. == null)`,
+`select(isboolean)`,
+...,
+`select(isobject)`.
+:::
+
+{#istype}
+### `isboolean`, `isnumber`, `isstring`, `isarray`, `isobject`
+
+For every filter in this section, like `isboolean`, ..., `isobject`, there is
+a corresponding filter in the previous section like, `booleans`, ..., `objects`.
+Any of these filters yields `true` if
+its corresponding filter in the previous section yields some output, else `false`.
+For example:
+
+- `null | isboolean --> false`, because `null | booleans -->` (no output).
+- `true | isboolean --> true `, because `true | booleans --> true`.
+
+::: Compatibility
+`jq` does not implement these filters.
+:::
+
+{#select-number}
+### `normals`, `finites`
+
+These filters return its input if
+`isnormal` or `isfinite` is `true`, respectively, else `false`.
+
+### `values`, `iterables`, `scalars`
+
+The filter `values` yields its input if it is *not* `null`, else nothing.
+
+If a value is either an array or an object,
+it is said to be *iterable*; otherwise,
+it is said to be *scalar*.
+(The [iteration](#iterating) filter `.[]` succeeds on any iterable value,
+whereas it fails on any scalar.)
+
+The filters `iterables` and `scalars` yield their input if
+it is iterable or scalar, respectively, else nothing.
+
+Examples:
+
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | values    --> true 0 "Hi!" [1, 2] {"a": 1}`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | scalars   --> null true 0 "Hi!"`
+- `null, true, 0, "Hi!", [1, 2], {a: 1} | iterables --> [1, 2] {"a": 1}`
+
+{#isnumber}
+### `isnan`, `isinfinite`, `isfinite`, `isnormal`
+
+The filter `isnan` yields `true` if
+its input is `NaN`, else `false`.
+Note that it is *not* equivalent to `. == nan`, because
+`nan` is not equal to itself; see [equality](#equality).
+
+The filter `isinfinite` yields `true` if
+its input is either `Infinity` or `-Infinity`, else `false`.
+
+The filter `isfinite` yields `true` if
+its input is a number that is not infinite, else `false`.
+
+The filter `isnormal` yields `true` if
+its input is a number that is neither `0`, `NaN`, nor infinite.
+
+Examples:
+
+- `nan      | isnan, isinfinite, isfinite, isnormal --> true  false true  false`
+- `infinite | isnan, isinfinite, isfinite, isnormal --> false true  false false`
+- `0        | isnan, isinfinite, isfinite, isnormal --> false false true  false`
+- `1        | isnan, isinfinite, isfinite, isnormal --> false false true  true`
+
+### `type`
+
+The filter `type` returns the type of its input value as string. For example:
+
+- `null  | type --> "null"`
+- `false | type --> "boolean"`
+- `0     | type --> "number"`
+- `"foo" | type --> "string"`
+- `[1]   | type --> "array"`
+- `{}    | type --> "object"`
+
+Note that both text strings and byte strings both have the same type `"string"`.
+
+::: Advanced
+The `type` filter can be relatively slow to run;
+if you use it for simple comparisons such as
+`type == "string"`, then you can also use filters like
+[`isstring`](#istype).
+:::
+
+
+## Membership
+
+{#contains-inside}
+### `contains($x)`, `inside($x)`
+
+The filter `contains($x)` yields `true`
+if any of the following conditions holds, else `false`.
+
+- The input is a string and `$x` is a substring of it.
+- The input is an array, `$x` is an array, and
+  for every value `v` in `$x`,
+  there is some value in the input that `contains(v)`.
+- The input is an object, `$x` is an object, and
+  for every key-value pair `{k: v}` in `$x`,
+  there is a value for the key `k` in the input that `contains(v)`.
+- The input is `null`, boolean, or a number, and `$x` is equal to the input.
+
+Examples:
+
+- `"Hello, world!" | contains("world")  --> true`
+- `[1, 2, 3]       | contains([1, 3])   --> true`
+- `[[1, 2], 3]     | contains([3, [1]]) --> true`
+- `{a: 1, b: 2}    | contains({a: 1})   --> true`
+- `{a: [1, 2]}     | contains({a: [1]}) --> true`
+- `0               | contains(0)        --> true`
+
+The filter `inside($x)` is a flipped version of `contains`.
+For example,
+`"world" | inside("Hello, world") --> true`.
+
+::: Advanced
+The filter `inside($x)` is equivalent to `. as $i | $x | contains($i)`.
+:::
+
+{#indices}
+### `indices($x)`
+
+The filter `indices($x)` yields the following:
+
+- If the input and `$x` are either both strings or both arrays, then it yields
+  the indices `i` for which `.[i:][:$x | length] == $x`; e.g.
+  `"Alice, Bob, and Carol" | indices(", ") --> [5, 10]` and
+  `[0, 1, 2, 3, 1, 2, 3] | indices([1, 2]) --> [1, 4]`.
+- If the input is an array and `$x` is not an array, then it yields
+  the indices `i` for which `.[i] == $x`; e.g.
+  `[0, 1, 2, 3, 1, 2, 3] | indices(1) --> [1, 4]`.
+- Otherwise, it yields an error.
+
+This means that `[[1, 2], 3] | indices([1, 2]) --> []`, because
+the input array has neither `1` nor `2`, just `[1, 2]` and `3`.
+
+::: Advanced
+We can verify the property given above:
+
+```
+def verify($x): all(indices($x)[] as $i | .[$i:][:$x | length]; . == $x);
+("Alice, Bob, and Carol" | verify(", "  )),
+([0, 1, 2, 3, 1, 2, 3]   | verify([1, 2]))
+--> true true
+```
+:::
+
+{#index-rindex}
+### `index($x)`, `rindex($x)`
+
+The filters `index($x)` and `rindex($x)` are shorthand for
+`indices($x) | first` and
+`indices($x) | last`, respectively.
+For example:
+
+- `"Alice, Bob, and Carol" | index(", ") --> 5`
+- `[0, 1, 2, 3, 1, 2, 3] | rindex([1, 2]) --> 4`
+- `"Hello world!" | index(", ") --> null`
+- `[0, 1, 2] | rindex(3) --> null`
+
+{#has-in}
+### `has($k)`, `in($x)`
+
+The filter `has($k)` yields `true` if
+`.[$k]` points to data in the input, else `false`.
+For example:
+
+- `[1, 2, 3]    | has( 0 ,  3 ) --> true false`
+- `{a: 1, b: 2} | has("a", "c") --> true false`
+
+The filter `in($x)` is a flipped version of `has`, just like
+`inside` is a flipped version of `contains`.
+For example,
+`"a" | in({a: 1, b: 2}) --> true`.
+
+::: Compatibility
+Whenever `has($k)` in `jq` returns `true`, jaq also returns `true`.
+However, when `has($k)` yields `true` in jaq,
+it may also yield `false` or an error in `jq`:
+
+- `[1, 2, 3] | has(-1, -2, -3) --> true true true` (`false false false` in `jq`)
+- `[1, 2, 3] | has({start: 1}) --> true` (error in `jq`)
+
+This difference arises because in `jq`,
+`has($k)` has a much weaker relationship with `.[$k]` than in jaq.
+The following properties hold in both `jq` and jaq:
+
+- `[1, 2, 3] | .[-1, -2, -3] --> 3 2 1`
+- `[1, 2, 3] | .[{start: 1}] --> [2, 3]`
+:::
+
+::: Advanced
+For `null`, `has($k)` always yields `false`; e.g., `null | has(1) --> false`.
+
+For booleans, numbers, and text strings, `has($k)` always yields an error; e.g.
+`true | try has(1) catch -1 --> -1`.
+
+For byte strings, arrays, and objects,
+`has($k)` yields `true` for the following values of `$k`:
+
+- `"" | tobytes | all(has(range(-length; length)); .) --> true`
+- `[1, 2, 3]    | all(has(range(-length; length)); .) --> true`
+- `{a: 1, b: 2} | all(has(keys[]                ); .) --> true`
+:::
+
+
+
+## Updates
+
+{#map}
+### `map(f)`, `map_values(f)`
+
+The filter `map(f)` obtains all values of the input (via `.[]`),
+applies `f` to the values, and collects all results into an array.
+For example:
+
+- `[1, 2, 3]    | map(., .*2) --> [1, 2, 2, 4, 3, 6]`.
+- `{a: 1, b: 2} | map(., .*2) --> [1, 2, 2, 4]`.
+- `[1, 2, 3, 4] | map(select(. % 2 == 0)) --> [2, 4]`.
+
+The filter `map_values(f)` has the same effect as `map(f)`
+when the input is an array, but when the input is an object,
+`map_values(f)` also outputs an object.
+For example:
+
+- `[1, 2, 3, 4] | map_values(.*2) --> [2, 4, 6, 8]`
+- `{a: 1, b: 2} | map_values(.*2) --> {"a": 2, "b": 4}`
+
+::: Advanced
+The filter `map(f)` is equivalent to `[.[] | f]` and
+the filter `map_values(f)` is equivalent to `.[] |= f`.
+:::
+
+{#walk}
+### `walk(f)`
+
+The filter `walk(f)` recursively updates its input with `f`.
+For example:
+
+- `[[1, 2], [3]] | walk(numbers += 1) --> [[2, 3], [4]]`
+
+::: Advanced
+
+In jaq, `walk(f)` is defined as `.. |= f`, whereas
+in `jq`, a definition similar to the following is used:
+
+```
+def walk(f): def rec: (.[]? |= rec) | f; rec;
+```
+
+This is a more efficient version of:
+
+```
+def walk(f): (.[]? |= walk(f)) | f;
+```
+
+We can show that in jaq, `.. |= f` and `jq`'s definition of `walk(f)` are equivalent.
+For this, we will use equivalences about [pathless updates](#pathless).
+
+First, let us recall that `.. |= f` is equivalent to the following in jaq:
+
+```
+def rec_up: (.[]? | rec_up), .; rec_up |= f
+```
+
+We can thus unfold `.. |= f`:
+
+```
+..                   |= f  === (unfolding .. |= f)
+rec_up               |= f  === (unfolding rec_up)
+((.[]? | rec_up), .) |= f  === (because (l, r) |= f  ===  (l |= f) | (r |= f))
+((.[]? | rec_up) |= f)  | (. |= f)  === (because . |= f  ===  f)
+((.[]? | rec_up) |= f)  | f         === (because (l | r) |= f  ===  l |= (r |= f))
+(.[]? |= (rec_up |= f)) | f         === (because rec_up |= f  ===  .. |= f)
+(.[]? |= (.. |= f))     | f
+```
+
+We can see thus that
+`.. |= f` is equivalent to
+`(.[]? |= (.. |= f)) | f`.
+In the same sense,
+`walk(f)` is equivalent to
+`(.[]? |= walk(f)) | f`.
+We can conclude that `.. |= f` is equivalent to `walk(f)`.
+
+Note, however, that this equivalence does *not* hold in `jq`,
+because `jq`'s updates work differently than jaq's.
+The difference shows in particular when `f` returns multiple values.
+
+:::
+
+{#del}
+### `del(f)`
+
+The filter `del(f)` deletes values at the locations given by `f`.
+It is equivalent to `f |= empty`.
+For example:
+
+- `[1, 2, 3, 4] | del(.[] | select(. % 2 == 0)) --> [1, 3]`
+- `[1, 2, 3]    | del(.[1]) --> [1, 3]`
+- `[1, 2, 3]    | del(.[1:]) --> [1]`
+- `{a: 1, b: 2} | del(.a) --> {"b": 2}`
+
+{#paths-stdlib}
+## Paths
+
+{#path}
+### `path(f)`
+
+The filter `path(f)` records for each output of `f` its position in the input,
+and yields that position as a *path*.
+A path is an array that may contain indices or "slice objects".
+The latter must contain a `"start"` and/or an `"end"` key with an integer value.
+For example:
+
+- `[{a: 1}, {a: 2}] | path(.[].a) --> [0, "a"] [1, "a"]`
+- `[1, 2, 3] | path(.[1:][:-1]) --> [{"start": 1}, {"end": -1}]`
+- `[1, 2, 3] | path(.[1:   -1]) --> [{"start": 1,   "end": -1}]`
+
+If `f` returns values that do not point to the input, then `path(f)` yields an error.
+
+- `try path(0           ) catch "fail" --> "fail"`
+- `try path(. as $x | $x) catch "fail" --> "fail"`
+
+::: Advanced
+The filter `path(f)` is at the heart of how
+`jq` executes assignments such as `p |= u`,
+whereas jaq pursues a different, "pathless" approach.
+See the section on [path-based updates](#path-based) for details on how
+`path(f)` is calculated.
+:::
+
+{#paths}
+### `paths`, `paths(p)`
+
+The filter `paths` yields the paths to all ancestor values of the input.
+It is equivalent to `skip(1; path(..))`.
+
+The filter `paths(p)` yields the paths to all ancestor values of the input
+for which `p` yields true.
+
+Examples:
+
+- `[1, {a: 2}] | paths           --> [0] [1] [1, "a"]`
+- `[1, {a: 2}] | paths(isnumber) --> [0]     [1, "a"]`
+- `[1, {a: 2}] | paths(isobject) -->     [1]         `
+
+::: Advanced
+We have that `paths` is equivalent to `paths(true)`.
+Furthermore, `paths(p)` is equivalent to:
+
+```
+def paths(p): paths as $path | if getpath($path) | p then $path else empty end;
+[1, {a: 2}] | paths(isnumber) --> [0] [1, "a"]
+```
+:::
+
+{#getpath}
+### `getpath($path)`
+
+The filter `getpath($path)` is the inverse filter for `path(f)`.
+If `path(f)` yields no error, then
+`getpath(path(f))` yields the same outputs as `f`.
+For example:
+
+- `[{a: 1}, {a: 2}] | getpath([0, "a"], [1, "a"]) --> 1 2`
+- `[1, 2, 3] | getpath([{"start": 1}, {"end": -1}]) --> [2]`
+- `[1, 2, 3] | getpath([{"start": 1,   "end": -1}]) --> [2]`
+
+{#setpath}
+### `setpath($path; $v)`
+
+The filter `setpath($path; $v)` sets the value at `$path` to `$v`.
+It is equivalent to `getpath($path) = $v`.
+For example:
+
+- `[[1, 2], [3, 4]] | setpath([1, 0]; 5) --> [[1, 2], [5, 4]]`
+
+{#delpaths}
+### `delpaths($paths)`
+
+The filter `delpaths($paths)` takes an array of paths and
+deletes all corresponding values in the order given by the array.
+For example:
+
+- `[1, 2, 3] | delpaths([[0]])      --> [2, 3]`
+- `[{a: 1, b: 2}, 3] | delpaths([[0, "b"], [1]]) --> [{"a": 1}]`
+
+::: Compatibility
+In `jq`,
+the `$paths` are interpreted relative to the _original_ input value, whereas
+in jaq, they are interpreted relative to the _current_ value. 
+For example,
+`[1, 2, 3] | delpaths([[0], [0]]) --> [3]` in jaq, because
+it first deletes the `0`-th element `1` (yielding `[2, 3]`),
+then it  deletes the `0`-th element `2` (yielding `[3]`).
+Here, `jq` yields `[2, 3]`, because the `0`-th element always
+refers to the `0`-th element of the original input, which is `1`.
+
+To use `delpaths` in an interoperable fashion, use `$paths` such that:
+
+- Paths to descendants come before paths to their ancestors.
+- Paths to array elements to the right come before paths to elements to the left.
+
+For example, `..` returns
+_ancestors_ before descendants and
+array elements to the _left_ before elements to the right.
+To use the output of `..` in `delpaths`, it suffices to
+reverse the order of its outputs:
+
+- `["a", 0, "b", 1] | delpaths([path(.. | strings)] | reverse) --> [0,  1 ]` (right)
+- `["a", 0, "b", 1] | delpaths([path(.. | strings)]          ) --> [0, "b"]` (wrong)
+:::
+
+{#pick}
+### `pick(f)`
+
+The filter `pick(f)` constructs an object that
+contains only those parts of the input that `f` returns.
+For example:
+
+- `{a: {b: 1, c: 2}, d: 3} | pick(.       ) --> {"a": {"b": 1, "c": 2}, "d": 3}`
+- `{a: {b: 1, c: 2}, d: 3} | pick(.a.c    ) --> {"a": {        "c": 2}        }`
+- `{a: {b: 1, c: 2}, d: 3} | pick(.a.c, .d) --> {"a": {        "c": 2}, "d": 3}`
+
+::: Compatibility
+In `jq`, `pick(f)` also supports paths to arrays; for example:
+
+- `[1, 2, 3] | pick(.[0 ])` yields `[1]`
+- `[1, 2, 3] | pick(.[1 ])` yields `[null, 2]`
+- `[1, 2, 3] | pick(.[1:])` yields `[2, 3]`
+
+While implementing this functionality in jaq, I found many corner cases
+that would have made the proper documentation of this filter very complex.
+I also found a few surprising behaviours in `jq`, e.g. that
+`[1, 2, 3] | pick(.[-1])` yields an error.
+In the end, I decided to support only the simpler and well-understandable
+subset of paths to objects.
+:::
+
+::: Advanced
+We have the property that `pick(f, g)` is equivalent to `pick(f) * pick(g)`.
+:::
+
+
+{#booleans-stdlib}
+## Booleans
+
+### `true`, `false`
+
+The filters `true` and `false` yield the values `true` and `false`, respectively:
+
+- `true  --> true`
+- `false --> false`
+
+### `not`
+
+The filter `not` converts its input to its [boolean value](#booleans) and returns its negation.
+For example:
+
+- `true  | not --> false`
+- `false | not --> true`
+- `"foo" | not --> false`
+
+::: Advanced
+The filter `not` is equivalent to `if . then false else true end`.
+We can obtain the boolean value of a value by `not | not`; i.e.
+`"" | not | not --> true`.
+:::
+
+### `toboolean`
+
+The filter `toboolean` is for booleans what [`tonumber`](#tonumber) is for numbers. 
+For example:
+
+- `  true   | toboolean --> true`
+- ` "true"  | toboolean --> true`
+- `"[true]" | try toboolean catch "fail" --> "fail"`
+
+
+{#numbers-stdlib}
+## Numbers
+
+### `tonumber`
+
+The filter `tonumber` takes as input either a number or a string.
+If the input is a number, it is returned unchanged;
+if the input is a string, it is parsed to a number, failing if this does not succeed.
+For example:
+
+- `  42   | tonumber --> 42`
+- ` "42"  | tonumber --> 42`
+- `"[42]" | try tonumber catch "fail" --> "fail"`
+
+### `infinite`, `nan`
+
+The filters `infinite` and `nan` yield the floating-point numbers
+`Infinity` and `NaN`:
+
+- `infinite --> Infinity`
+- `nan | isnan --> true`
+  (we cannot test for equality with `NaN` here, because `nan == nan --> false`)
+
+::: Advanced
+
+We can also produce `Infinity` and `NaN` by:
+
+- `1 / 0 --> Infinity`
+- `0 / 0 | isnan --> true`
+
+:::
+
+### `abs`
+
+The filter `abs`
+yields the negation of the input if the input is smaller than `0`, else it
+yields the input.
+Note that due to this definition, strings, arrays, and objects
+are also returned unchanged, because they are larger than `0`;
+see [ordering](#ordering).
+
+Examples:
+
+- `-2.0, -1, 0, 1, 2.0 | abs --> 2.0 1 0 1 2.0`
+- `"foo", [], {}       | abs --> "foo" [] {}`
+
+{#round}
+
+### `floor`, `round`, `ceil`
+
+The filters `floor`, `round` and `ceil` round a number
+to its closest smaller integer,
+to its closest integer, and
+to its closest larger integer, respectively.
+For example:
+
+- ` 0.5 | floor, round, ceil -->  0  1 1`
+- ` 0.4 | floor, round, ceil -->  0  0 1`
+- ` 0.0 | floor, round, ceil -->  0  0 0`
+- `-0.4 | floor, round, ceil --> -1  0 0`
+- `-0.5 | floor, round, ceil --> -1 -1 0`
+- `0, 1 | round --> 0 1`
+- `nan | round | isnan --> true`
+- `infinite | round --> Infinity`
+
+### Math
+
+jaq implements many mathematical functions via [`libm`](https://docs.rs/libm).
+If not specified otherwise, these filters take and return floating-point numbers.
+
+Zero-argument filters:
+
+- `acos`
+- `acosh`
+- `asin`
+- `asinh`
+- `atan`
+- `atanh`
+- `cbrt`
+- `cos`
+- `cosh`
+- `erf`
+- `erfc`
+- `exp`
+- `exp10`
+- `exp2`
+- `expm1`
+- `fabs`
+- `frexp`, which returns pairs of (float, integer).
+- `gamma`
+- `ilogb`, which returns integers.
+- `j0`
+- `j1`
+- `lgamma`
+- `log`
+- `log10`
+- `log1p`
+- `log2`
+- `logb`
+- `modf`, which returns pairs of (float, float).
+- `nearbyint`
+- `pow10`
+- `rint`
+- `significand`
+- `sin`
+- `sinh`
+- `sqrt`
+- `tan`
+- `tanh`
+- `tgamma`
+- `trunc`
+- `y0`
+- `y1`
+
+Two-argument filters that ignore `.`:
+
+- `atan2`
+- `copysign`
+- `drem`
+- `fdim`
+- `fmax`
+- `fmin`
+- `fmod`
+- `hypot`
+- `jn`, which takes an integer as first argument.
+- `ldexp`, which takes an integer as second argument.
+- `nextafter`
+- `nexttoward`
+- `pow`
+- `remainder`
+- `scalb`
+- `scalbln`, which takes as integer as second argument.
+- `yn`, which takes an integer as first argument.
+
+Three-argument filters that ignore `.`:
+
+- `fma`
+
+Examples:
+
+- `(3.141592 | sin) < (-5 | pow10) --> true` establishes that
+  `sin(pi)` is smaller than `10^-5`.
+- `fmax(2; 3) --> 3.0`
+- `fma(2; 3; 4) --> 10.0`
+
+
+{#arrays-stdlib}
+## Arrays
+
+{#sort}
+### `sort`, `sort_by(f)`
+
+The filter `sort` takes an array and sorts it.
+For example:
+
+```
+[true, 1, "abc", [1], {"a": 1}, null, false, 0, "ABC", [], {}] | sort -->
+[null, false, true, 0, 1, "ABC", "abc", [], [1], {}, {"a": 1}]
+```
+
+The filter `sort_by(f)` evaluates
+the filter `f` for each value in the input array, and
+sorts the values by the output of `f`.
+For example:
+
+- `[0, 1, 2, 3] | sort_by(. % 2) --> [0, 2, 1, 3]`
+- `[{a: 1, b: 2}, {a: 0, b: 3}] | sort_by(. ) --> [{"a": 0, "b": 3}, {"a": 1, "b": 2}]`
+- `[{a: 1, b: 2}, {a: 0, b: 3}] | sort_by(.a) --> [{"a": 0, "b": 3}, {"a": 1, "b": 2}]`
+- `[{a: 1, b: 2}, {a: 0, b: 3}] | sort_by(.b) --> [{"a": 1, "b": 2}, {"a": 0, "b": 3}]`
+
+::: Advanced
+
+We have the following correspondences:
+
+- `sort_by` is equivalent to `sort_by(.)`.
+- `sort_by(f)` is equivalent to `sort_by([f])`.
+
+:::
+
+{#group}
+### `group_by(f)`
+
+The filter `group_by(f)` sorts its input array by `f`, then
+groups all values for which `f` produced identical outputs into the same array.
+For example:
+
+- `["foo", "", "bar", "quux", "baz"] | group_by(length) -->
+   [[""], ["foo", "bar", "baz"], ["quux"]]`
+- `[1, 2, 3, 4] | group_by(. % 2) --> [[2, 4], [1, 3]]`
+
+{#unique}
+### `unique`, `unique_by(f)`
+
+The filter `unique_by(f)` sorts its input array by `f`.
+If `f` produces the same outputs for multiple values in the array,
+only the first is kept.
+For example:
+
+- `["foo", "", "bar", "quux", "baz"] | unique_by(length) --> ["", "foo", "quux"]`
+- `[1, 2, 3, 4] | unique_by(. % 2) --> [2, 1]`
+
+The filter `unique` is equivalent to `unique_by(.)`.
+It sorts the input array and removes any duplicates; e.g.
+`[3, 2, 1, 3, 4] | unique --> [1, 2, 3, 4]`.
+
+{#min-max}
+### `min`, `max`, `min_by(f)`, `max_by(f)`
+
+The filters `min` and `max` yield the smallest and largest element of an array, respectively.
+For example:
+
+- `[1, 2, 3] | min --> 1`
+- `[1, 2, 3] | max --> 3`
+
+The filters `min_by(f)` and `max_by(f)` evaluate
+the filter `f` for each value in the input array, and
+yield the value for which `f` produces the smallest or largest output,
+respectively.
+For example:
+
+- `["abc", [1, 2], {"a": 1}] | min_by(length) --> {"a": 1}`
+- `["abc", [1, 2], {"a": 1}] | max_by(length) --> "abc"`
+
+You can yield multiple values in `f` to break ties such as:
+
+- `["abc", [1, 2], {"a": 1, "b": 3}] | min_by(length, add?) --> [1, 2]`
+
+::: Advanced
+We have the following correspondences:
+
+- `min` and `max` are equivalent to `min_by(.)` and `max_by(.)`, respectively.
+- `min_by(f)` and `max_by(f)` are equivalent to `min_by([f])` and `max_by([f])`, respectively.
+:::
+
+### `reverse`
+
+The filter `reverse` takes an array and reverses it.
+For example, `[1, 2, 3] | reverse --> [3, 2, 1]`.
+
+### `transpose`
+
+The filter `transpose` takes an array of arrays and yields its transposition.
+
+Examples:
+
+- `[[1 ,  2, 3], [4, 5, 6]] | transpose --> [[1, 4], [2, 5], [3, 6]]`
+- `[[1], [2, 3], [4, 5, 6]] | transpose --> [[1, 2, 4], [null, 3, 5], [null, null, 6]]`
+
+::: Advanced
+
+More precisely, `transpose` yields an array `$t` that contains
+`map(length) | max` arrays of length `length`, such that
+`$t[x][y] == .[y][x]` for every `x` and `y`.
+We can verify this:
+
+```
+def verify: transpose as $t |
+  ($t | length) == (map(length) | max),
+  (range($t | length) as $x |
+    ($t[$x] | length) == length,
+    (range(length) as $y |
+      $t[$x][$y] == .[$y][$x]
+    )
+  );
+[[1,   2, 3], [4, 5, 6]],
+[[1], [2, 3], [4, 5, 6]] | all(verify; .) --> true true
+```
+
+:::
+
+{#flatten}
+### `flatten`, `flatten($depth)`
+
+The filter `flatten` flattens input arrays, and
+the filter `flatten($depth)` flattens input arrays up to a certain depth.
+For example:
+
+- `[1, [2, [3]], {a: [1, [2]]}] | flatten    --> [1,  2,  3  , {"a": [1, [2]]}]`
+- `[1, [2, [3]], {a: [1, [2]]}] | flatten(0) --> [1, [2, [3]], {"a": [1, [2]]}]`
+- `[1, [2, [3]], {a: [1, [2]]}] | flatten(1) --> [1,  2, [3] , {"a": [1, [2]]}]`
+- `[1, [2, [3]], {a: [1, [2]]}] | flatten(2) --> [1,  2,  3  , {"a": [1, [2]]}]`
+- `null, true, 0, "Hi" | flatten --> [null] [true] [0] ["Hi"]`
+
+Note that `flatten` does not impact arrays that are descendants of an object.
+
+::: Advanced
+We can define `flatten/0` and `flatten/1` as:
+
+```
+def flattens    : if isarray             then .[] | flattens       end;
+def flattens($d): if isarray and $d >= 0 then .[] | flattens($d-1) end;
+def flatten    : [flattens    ];
+def flatten($d): [flattens($d)];
+[1, [2, [3]], {"a": [1, [2]]}] | flatten, flatten(0), flatten(1), flatten(2) -->
+[1,  2,  3  , {"a": [1, [2]]}]
+[1, [2, [3]], {"a": [1, [2]]}]
+[1,  2, [3] , {"a": [1, [2]]}]
+[1,  2,  3  , {"a": [1, [2]]}]
+```
+:::
+
+{#bsearch}
+### `bsearch($x)`
+
+The filter `bsearch($x)` takes a sorted array and
+performs a binary search for `$x` in the array.
+If the array contains `$x`, then
+the filter yields a positive `$i` such that `.[$i] == $x`; otherwise,
+the filter yields a negative `$i` such that inserting `$x` at the index `-$i-1`
+in the array would preserve its the ordering.
+
+Examples:
+
+- `[0, 4, 8] | bsearch(8, 4, 0) --> 2 1 0`
+- `[0, 4, 8] | bsearch(-2, 2, 6, 10) --> -1 -2 -3 -4`
+
+If the input array is not sorted, then the output of this filter is meaningless.
+
+::: Advanced
+We can verify the property above for negative `$i`.
+First, let us search for the value `6` that is not in the input array:
+
+`[0, 4, 8] | bsearch(6) --> -3`.
+
+Now, the definition postulates that we can insert `6` at the index `-$i-1`,
+which is `--3-1 --> 2`:
+
+`[0, 4, 8] | .[2:2] = [6] --> [0, 4, 6, 8]`.
+
+We can see that the resulting array is sorted.
+:::
+
+{#combinations}
+### `combinations`, `combinations($n)`
+
+The filter `combinations` takes as input an array of arrays, such as
+`[a1, ..., an]`.

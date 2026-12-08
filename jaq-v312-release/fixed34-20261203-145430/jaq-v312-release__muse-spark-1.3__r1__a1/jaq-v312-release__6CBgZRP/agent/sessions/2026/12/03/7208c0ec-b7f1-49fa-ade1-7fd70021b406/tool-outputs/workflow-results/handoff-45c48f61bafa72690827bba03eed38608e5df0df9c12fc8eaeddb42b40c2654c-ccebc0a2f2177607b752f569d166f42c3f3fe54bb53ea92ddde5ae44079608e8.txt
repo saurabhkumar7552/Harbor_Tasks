@@ -1,0 +1,25 @@
+SURVEY (all bodies opened):
+
+Root: Cargo workspace {jaq-core 2.2.1, jaq-std 2.1.2, jaq-json 1.1.3, jaq 2.3.0, jaq-play}, resolver 2, release strip+1codegen. No 3.x spec/migration doc found in repo (only README perf line mentioning 3.0 unrelated); 'what must change for 3.x' below is inference from current architecture.
+
+jaq-core/src/lib.rs: no_std+alloc (+std feature), forbid unsafe. Re-exports Compiler, Error/Exn, Ctx/Cv/FilterT/Native/RunPtr/UpdatePtr, RcIter, ValR/ValX/ValXs + ValT/ValX(s). Defines Bind<V,F>{Var,Fun} arg-binding + Filter<F>(TermId,Lut<F>) with run()->Iterator<ValR> stripping TailCall/Break via get_err, and yields() test helper. Inputs<'i,V>=RcIter<dyn Iterator<Result<V,String>>>.
+
+compile.rs: Lut<F>{terms:Vec<Term>,funs:Vec<F>}; Term enum Id/Recurse/ToString/Int/Num/Str/Arr/ObjEmpty/ObjSingle/Var/CallDef(id,args,skip,Option<Tailrec>)/Native(id,args)/Label/Neg/Pipe/Comma/Assign/Update/UpdateMath/UpdateAlt/Logic/Math/Cmp/Alt/TryCatch/Ite/Fold/Foreach/Path. Pattern{Var,Idx}. Compiler<S,F> with lut,mod_map,imported/included mods,global/imported vars,locals,tailrecs,errs; with_funs(name,Box<[Arg]>,F), with_global_vars, compile(modules)->Filter. Tailrec Throw/Catch via Exn::TailCall + Stack driver in filter.rs.
+
+filter.rs: FilterT<F=Self>{type V:ValT; run, update, pipe (single-output opt), cartesian}. Native<V>{run:RunPtr,update:UpdatePtr} + ::new/::with_update; impl FilterT for Native<V:ValT>; impl FilterT<F> for TermId (Id) = whole AST interpreter (Id/Recurse/recurse_run, TryCatch, Pipe/Comma/Alt/Ite, Path explode+run, Update family, Fold/Reduce/Foreach, Var/CallDef tailrec Stack, Native via bind_vars, Label/Break). Ctx{vars:RcList, labels, inputs:&Inputs} + cons/pop var/fun, cons_label/skip_vars; bind_vars/bind_pat/bind_pats/run_and_bind; recurse_update leaf-to-root; fold_update. UpdatePtr defaults to path_expr error.
+
+load/*: Arena(typed_arena<String>), File{code,path}, Loader{mods,read,open} with_std_read/import/include, Module/Import, Errors Io/Lex/Parse; lex.rs/parse.rs/prec_climb.rs produce Def/Term AST consumed by Compiler.
+
+val.rs: ValT: Clone+Display+From<bool,isize,String>+FromIterator+PartialEq/PartialOrd+Add/Sub/Mul/Div/Rem/Neg<Output=ValR> + from_num/from_map/values/index/range/map_values/map_index/map_range/as_bool/as_str (+as_int etc further down). Range<V>=Range<Option<V>>.
+
+path.rs: Path<F>(Vec<(Part<F>,Opt)>), Part{Index,Range}, Opt{Optional,Essential}+fail(); explode()->combinations+transpose; run/collect/update over ValT.
+
+exn.rs: Exn<'a,V>(Inner{Err(Error),TailCall(&TermId,Vars,V),Break(usize)}); Error<V> multi-part Val/Str list + new/path_expr/typ/math constructors.
+
+jaq-std/src/lib.rs: defs()=parse defs.jq; Filter=(name,Box<[Bind]>,F); funs()=base+extra (all features); base_funs()=generic run-fns+upd(error); extra_funs()=std/format/math/regex/time+debug/stderr. ValT: jaq_core::ValT+Ord+From<f64> +into_seq/as_isize/as_f64; helpers run((name,arity,run)), unary(cv,f), v(n)->Box<[Bind]>, upd(). defs.jq: empty/null/debug/error/halt, booleans, isboolean/isnumber/..., nan/infinite, abs/logb/significand/pow10, map/select/... (jq-compat prelude).
+
+jaq-json/src/lib.rs: Val{Null,Bool,Int(isize),Float(f64),Num(Rc<String>),Str(Rc<String>),Arr(Rc<Vec>),Obj(Rc<IndexMap foldhash))} + Type error labels; impl ValT + ValTx-ish helpers (length/indices/str_windows, from_dec_str, as_float); defs()=defs.jq (tonumber/transpose/keys/to_entries/from_entries/paths/in/inside/index/@json...); funs()=base+parse (parse feature), base_funs()=keys/length/getpath/etc native fns.
+
+jaq/src: main.rs (mimalloc, env_logger LOG=jaq=debug, Cli::parse, version/help, color, real_main, exit codes); cli.rs (null/raw/slurp/compact/raw/join/in-place/sort-keys/color/tab/indent/from-file/library-path/arg/argjson/slurpfile/rawfile/filter/files/args/run-tests/exit-status); filter.rs parse_compile(): Loader::new(std+ json defs).with_std_read(paths)+import(json data via read::json_array)+Compiler.with_funs(std+ json+repl::fun).with_global_vars.compile; run(): RcIter inputs/null-input, per-input filter.run, exit-status bool; read.rs (memmap+mmap fallback, hifijson Slice/IterLexer, raw/slurp/collect_if, json_array); write.rs (PpOpts pretty printer, yansi color); repl.rs (repl native fun depth-guarded rustyline loop, eval via parse_compile+run+print).
+
+FOR 3.x (inferred, no repo spec): likely breaking API cleanup — (1) FilterT: remove F param / GAT workaround (RunPtr comment cites rust#108185), simplify Native defaults; (2) ValT: tighten/loosen bounds (Ord+From<f64> currently only in jaq-std::ValT; unify), revisit Num/Float/Int trichotomy and error constructors; (3) compile: rework Sig/Arg/Bind generics, global-var/import plumbing, tailrec detection; (4) load: Arena lifetime ergonomics (internal-references TODO), error types; (5) std/json split: feature-gate surface (base vs extra funs), defs.jq vs native boundary; (6) CLI: filter.rs parse_compile default lib paths + json-import side channel, run() RcIter limitation comment. Confirm against actual 3.x proposal before acting.

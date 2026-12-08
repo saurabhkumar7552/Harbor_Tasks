@@ -1,0 +1,204 @@
+ 21011 /workspace/spec/manual/advanced.dj
+ 14810 /workspace/spec/manual/cli.dj
+ 38334 /workspace/spec/manual/corelang.dj
+ 18493 /workspace/spec/manual/formats.dj
+  2872 /workspace/spec/manual/intro.dj
+ 68864 /workspace/spec/manual/stdlib.dj
+164384 total
+===
+{#stdlib}
+# Standard library
+
+This section lists all named filters that are available by default in any jq module.
+These filters are also known as "builtins".
+
+## Basic
+
+{#error}
+### `error`, `error(f)`
+
+The filter `error(f)` throws an error for every output of `f`,
+with the output as payload.
+The filter `error` is equivalent to `error(.)`.
+It is possible to use `error(f)` also on the left-hand side of assignments.
+
+Examples:
+
+- `error(empty) -->` (no output)
+- `try error(41)       catch (. + 1) --> 42`
+- `try (41 | error   ) catch (. + 1) --> 42`
+- `try (error(41) = 1) catch (. + 1) --> 42`
+
+### `length`
+
+The output of the filter `length` depends on its input type:
+
+- `null`: `0`, i.e. `null | length --> 0`
+- boolean: error, i.e. `true | try length catch "fail" --> "fail"`
+- number: the absolute value of the number, i.e. `-1, 1 | length --> 1 1`
+- text string: the number of characters, i.e. `"ゼノギアス" | length --> 5`
+- byte string: the number of bytes, i.e. `"ゼノギアス" | tobytes | length --> 15`
+- array: the number of values, i.e. `[1, [2, 3], 4] | length --> 3`
+- object: the number of key-value pairs, i.e. `{a: 0, b: 1} | length --> 2`
+
+{#keys}
+### `keys`, `keys_unsorted`
+
+The filter `keys_unsorted` yields an array that contains
+all keys if the input is an object or
+all indices if the input is an array.
+The filter `keys` is equivalent to `keys_unsorted | sort`.
+For example:
+
+- `{c: 1, b: 2, a: 1} | keys_unsorted --> ["c", "b", "a"]`
+- `{c: 1, b: 2, a: 1} | keys          --> ["a", "b", "c"]`
+- `[1, 2, 3] | keys_unsorted --> [0, 1, 2]`
+- `[1, 2, 3] | keys          --> [0, 1, 2]`
+
+::: Advanced
+The filter `keys_unsorted` is equivalent to
+`to_entries | map(.key)` and
+`[path(.[])[]]`. For example:
+
+- `{a: 1, b: 2} | keys_unsorted          --> ["a", "b"]`
+- `{a: 1, b: 2} | to_entries | map(.key) --> ["a", "b"]`
+- `{a: 1, b: 2} | [path(.[])[]]          --> ["a", "b"]`
+:::
+
+{#entries}
+### `to_entries`, `from_entries`, `with_entries(f)`
+
+The filter `to_entries` takes as input an array or an object.
+It converts them to an array of objects of the shape
+`{key: k, value: v}`, such that `.[k]` on the original input yields `v`.
+For example:
+
+- `[   1,    2] | to_entries --> [{"key":  0 , "value": 1}, {"key":  1 , "value": 2}]`
+- `{a: 1, b: 2} | to_entries --> [{"key": "a", "value": 1}, {"key": "b", "value": 2}]`
+
+The filter `from_entries` constructs an object from
+an array of entries as given by `to_entries`.
+For example, `{a: 1, b: 2} | to_entries | from_entries --> {"a": 1, "b": 2}`.
+
+The filter `with_entries(f)` is equivalent to `to_entries | map(f) | from_entries`.
+For example, `{"a": 1, "b": 2} | with_entries(.key |= ascii_upcase) --> {"A": 1, "B": 2}`
+
+::: Compatibility
+`jq` equally interprets the following keys in `from_entries`:
+
+- `"key"`, `"Key"`, `"name"`, `"Name"`
+- `"value"`, `"Value"`
+
+In contrast, jaq only considers `"key"` and `"value"`.
+However, you can easily transform input before passing it to `from_entries`:
+
+- `[{name: "foo", value: "bar"}] | from_entries --> {null: "bar"}` (yields `{"foo": "bar"}` in jq)
+- `[{name: "foo", value: "bar"}] | map({key: .name, value}) | from_entries --> {"foo": "bar"}`
+:::
+
+
+## Stream consumers
+
+{#first-last}
+### `first`, `first(f)`, `last`, `last(f)`
+
+The filter `first(f)` yields the first output of `f` if there is one, else nothing.
+For example,
+`first(1, 2, 3) --> 1` and
+`first(empty) -->` (no output).
+
+This filter stops evaluating `f` after the first output, meaning that
+it yields an output even if `f` yields infinitely many outputs.
+For example,
+`first(repeat(0)) --> 0` and
+`first(1, def f: f; f) --> 1`.
+
+Similarly, `last(f)` yields the last output of `f` if there is one, else nothing.
+If `f` yields an error, then the first error of `f` is yielded.
+For example,
+`last(1, 2, 3) --> 3`,
+`last(empty) -->` (no output), and
+`try last(1, error("fail"), 3) catch . --> "fail"`.
+
+The filters `first` and `last` are short forms for
+`first(.[])` and `last(.[])`, respectively.
+You can use them to retrieve the first/last element of an array, such as
+`[1, 2, 3] | first, last --> 1 3`.
+
+{#limit}
+### `limit($n; f)`
+
+The filter `limit($n; f)` yields the first `$n` outputs of `f`.
+If `$n <= 0`, it yields no outputs.
+For example:
+
+- `limit( 3; 1, 2      ) --> 1 2`
+- `limit( 3; 1, 2, 3, 4) --> 1 2 3`
+- `limit(-1; 1, 2      ) -->` (no output)
+
+::: Compatibility
+When `$n < 0`, `jq` yields an error instead.
+:::
+
+{#skip}
+### `skip($n; f)`
+
+The filter `skip($n; f)` yields all outputs after the first `$n` outputs of `f`.
+If `$n <= 0`, it yields all outputs of `f`.
+For example:
+
+- `skip( 3; 1, 2      ) -->` (no output)
+- `skip( 1; 1, 2, 3, 4) --> 2 3 4`
+- `skip(-1; 1, 2      ) --> 1 2`
+
+{#nth}
+### `nth($i)`, `nth($i; f)`
+
+The filter `nth($i; f)` yields the `$i`-th output of `f`.
+If `f` yields less than `$i` outputs, then this filter yields no output.
+For example:
+
+- `nth(0; 1, 2, 3) --> 1`
+- `nth(2; 1, 2, 3) --> 3`
+- `nth(3; 1, 2, 3) -->` (no output)
+
+The filter `nth($i)` is a short form for `.[$i]`; e.g.
+`[1, 2, 3] | nth(0) --> 1`.
+
+{#isempty}
+### `isempty(f)`
+
+The filter `isempty(f)` yields `true` if `f` yields no outputs, else `false`.
+If the first output of `f` is an error, `isempty(f)` yields that error instead.
+For example:
+
+- `isempty(   empty) --> true`
+- `isempty(1,     2) --> false`
+- `isempty(1, error) --> false`
+- `try isempty(error, 1) catch "fail" --> "fail"`
+
+{#any}
+### `any`, `any(p)`, `any(f; p)`
+
+The filter `any(f; p)` yields `true` if
+any output of `f | p` has the boolean value `true`, else `false`.
+For example:
+
+- `any(0, 1, 2; . == 42) --> false`
+- `any(0, 1, 2; . == 42, . == 2) --> true`
+
+The filters `any(p)` and `any` are short forms of
+`any(.[]; p)` and `any(.)`, respectively.
+For example:
+
+- `[1, 2, 3] | any(. % 2 == 0) --> true`
+- `[false, true] | any --> true`
+
+{#all}
+### `all`, `all(p)`, `all(f; p)`
+
+The filter `all(f; p)` yields `true` if
+all outputs of `f | p` have the boolean value `true`, else `false`.
+For example:
+
+- `all(0, 1

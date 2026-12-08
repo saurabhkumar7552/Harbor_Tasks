@@ -1,0 +1,146 @@
+ Cargo.lock                   |  264 +++++--
+ Cargo.toml                   |    3 +-
+ jaq-core/Cargo.toml          |    9 +-
+ jaq-core/src/exn.rs          |   24 +-
+ jaq-core/src/filter.rs       |  277 +++++++-
+ jaq-core/src/lib.rs          |  113 ++-
+ jaq-core/src/load/lex.rs     |    1 +
+ jaq-core/src/load/parse.rs   |   44 +-
+ jaq-core/src/val.rs          |   18 +
+ jaq-core/tests/common/mod.rs |   19 +-
+ jaq-json/Cargo.toml          |   29 +-
+ jaq-json/src/defs.jq         |    9 +-
+ jaq-json/src/lib.rs          | 1572 ++++++++++++++++++++++--------------------
+ jaq-json/tests/common/mod.rs |   21 +-
+ jaq-std/Cargo.toml           |   13 +-
+ jaq-std/src/defs.jq          |   51 +-
+ jaq-std/src/lib.rs           |  138 +++-
+ jaq-std/src/time.rs          |    9 +-
+ jaq-std/tests/common/mod.rs  |   17 +-
+ jaq/Cargo.toml               |    3 +-
+ jaq/src/cli.rs               |  125 +++-
+ jaq/src/filter.rs            |   30 +-
+ jaq/src/main.rs              |   53 +-
+ jaq/src/read.rs              |  246 +++++--
+ jaq/src/write.rs             |  267 ++++---
+ 25 files changed, 2196 insertions(+), 1159 deletions(-)
+diff --git a/jaq-core/src/filter.rs b/jaq-core/src/filter.rs
+index 4d6f531..9ccfc41 100755
+--- a/jaq-core/src/filter.rs
++++ b/jaq-core/src/filter.rs
+@@ -6,6 +6,7 @@ use crate::fold::fold;
+ use crate::val::{ValT, ValX, ValXs};
+ use crate::{exn, rc_lazy_list, Bind as Arg, Error, Exn, Inputs, RcList};
+ use alloc::boxed::Box;
++use alloc::vec::Vec;
+ use dyn_clone::DynClone;
+ 
+ // we can unfortunately not make a `Box<dyn ... + Clone>`
+@@ -44,6 +45,8 @@ pub struct Ctx<'a, V> {
+     /// This is used to create fresh break IDs.
+     labels: usize,
+     inputs: &'a Inputs<'a, V>,
++    /// Name of the current input file.
++    pub input_filename: alloc::rc::Rc<alloc::string::String>,
+ }
+ 
+ impl<'a, V> Ctx<'a, V> {
+@@ -53,6 +56,7 @@ impl<'a, V> Ctx<'a, V> {
+             vars: Vars(RcList::new().extend(vars.into_iter().map(Bind::Var))),
+             labels: 0,
+             inputs,
++            input_filename: alloc::rc::Rc::new(alloc::string::String::from("<stdin>")),
+         }
+     }
+ 
+@@ -88,9 +92,16 @@ impl<'a, V> Ctx<'a, V> {
+             vars,
+             labels: self.labels,
+             inputs: self.inputs,
++            input_filename: self.input_filename.clone(),
+         }
+     }
+ 
++    /// Set the input filename.
++    pub fn with_input_filename(mut self, name: alloc::string::String) -> Self {
++        self.input_filename = alloc::rc::Rc::new(name);
++        self
++    }
++
+     /// Return remaining input values.
+     pub fn inputs(&self) -> &'a Inputs<'a, V> {
+         self.inputs
+@@ -281,6 +292,8 @@ pub type Cv<'c, V> = (Ctx<'c, V>, V);
+ pub struct Native<V> {
+     run: RunPtr<V>,
+     update: UpdatePtr<V>,
++    /// Optional filter name (used for path evaluation).
++    pub name: Option<&'static str>,
+ }
+ 
+ /// Run function pointer.
+@@ -298,10 +311,19 @@ impl<V> Native<V> {
+     pub const fn new(run: RunPtr<V, Self>) -> Self {
+         Self {
+             run,
+-            update: |_, _, _| box_once(Err(Exn::from(Error::path_expr()))),
++            update: |_, cv, _| box_once(Err(Exn::from(Error::path_expr(cv.1)))),
++            name: None,
+         }
+     }
+ 
++    /// Create a named native filter.
++    pub const fn named(name: &'static str, run: RunPtr<V, Self>) -> Self {
++        Self { name: Some(name), ..Self::new(run) }
++    }
++
++    /// Set the filter name.
++    pub fn with_name(mut self, name: &'static str) -> Self { self.name = Some(name); self }
++
+     /// Specify an update function (used for `filter |= ...`).
+     pub const fn with_update(self, update: UpdatePtr<V, Self>) -> Self {
+         Self { update, ..self }
+@@ -334,9 +356,19 @@ impl<F: FilterT<F>> FilterT<F> for Id {
+         match &lut.terms[self.0] {
+             Ast::Id => box_once(Ok(cv.1)),
+             Ast::Recurse => recurse_run(cv.1),
+-            Ast::ToString => box_once(match cv.1.as_str() {
+-                Some(_) => Ok(cv.1),
+-                None => Ok(Self::V::from(cv.1.to_string())),
++            Ast::ToString => box_once(if cv.1.is_bytes_val() {
++                match cv.1.as_bytes_val() {
++                    Some(b) => Self::V::from_bytes_val(b.to_vec(), false).map_err(Exn::from),
++                    None => Ok(Self::V::from(cv.1.to_string())),
++                }
++            } else {
++                match cv.1.as_str() {
++                    Some(_) => Ok(cv.1),
++                    None => match cv.1.as_bytes_val() {
++                        Some(b) => Self::V::from_bytes_val(b.to_vec(), false).map_err(Exn::from),
++                        None => Ok(Self::V::from(cv.1.to_string())),
++                    },
++                }
+             }),
+             Ast::Int(n) => box_once(Ok(Self::V::from(*n))),
+             Ast::Num(x) => box_once(Self::V::from_num(x).map_err(Exn::from)),
+@@ -462,10 +494,12 @@ impl<F: FilterT<F>> FilterT<F> for Id {
+             },
+             Ast::CallDef(id, args, skip, tailrec) => {
+                 use core::ops::ControlFlow;
++                let fname = cv.0.input_filename.clone();
+                 let with_vars = move |vars| Ctx {
+                     vars,
+                     labels: cv.0.labels,
+                     inputs: cv.0.inputs,
++                    input_filename: fname.clone(),
+                 };
+                 let cvs = bind_vars(args, lut, cv.0.clone().skip_vars(*skip), cv);
+                 match tailrec {
+@@ -505,7 +539,7 @@ impl<F: FilterT<F>> FilterT<F> for Id {
+         cv: Cv<'a, Self::V>,
+         f: BoxUpdate<'a, Self::V>,
+     ) -> ValXs<'a, Self::V> {
+-        let err = box_once(Err(Exn::from(Error::path_expr())));
++        let err = box_once(Err(Exn::from(Error::path_expr(cv.1.clone()))));
+         match &lut.terms[self.0] {
+             Ast::ToString => err,

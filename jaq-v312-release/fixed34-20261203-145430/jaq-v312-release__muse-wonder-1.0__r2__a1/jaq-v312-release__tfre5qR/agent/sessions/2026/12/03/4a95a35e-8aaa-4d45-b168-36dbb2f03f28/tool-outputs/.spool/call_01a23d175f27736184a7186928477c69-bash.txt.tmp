@@ -1,0 +1,88 @@
+            Ast::Int(n) => box_once(Ok(Self::V::from(*n))),
+            Ast::Num(x) => box_once(Self::V::from_num(x).map_err(Exn::from)),
+            Ast::Str(s) => box_once(Ok(Self::V::from(s.clone()))),
+            Ast::Arr(f) => box_once(f.run(lut, cv).collect()),
+            Ast::ObjEmpty => box_once(Self::V::from_map([]).map_err(Exn::from)),
+            Ast::ObjSingle(k, v) => Box::new(
+                Self::cartesian(k, v, lut, cv).map(|(k, v)| Ok(Self::V::from_map([(k?, v?)])?)),
+            ),
+            Ast::TryCatch(f, c) => {
+                let mut ys = f.run(lut, (cv.0.clone(), cv.1));
+                let mut end: Option<ValXs<_>> = None;
+                Box::new(core::iter::from_fn(move || match &mut end {
+                    Some(end) => end.next(),
+                    None => match ys.next()? {
+                        Err(e2) if matches!(&*e2.0, exn::Inner::Err(_)) => { let e = match *e2.0 { exn::Inner::Err(e) => e, _ => unreachable!() }; => {
+                            end = Some(c.run(lut, (cv.0.clone(), e.into_val())));
+                            end.as_mut().and_then(|end| end.next())
+                        }
+                        y => Some(y),
+                    },
+                }))
+            }
+            Ast::Neg(f) => Box::new(f.run(lut, cv).map(|v| Ok((-v?)?))),
+
+            // `l | r`
+            Ast::Pipe(l, None, r) => {
+                flat_map_then_with(l.run(lut, (cv.0.clone(), cv.1)), cv.0, move |y, ctx| {
+                    r.run(lut, (ctx, y))
+                })
+            }
+            // `l as $x | r`, `l as [...] | r`, or `l as {...} | r`
+                let with_vars = move |vars| Ctx {
+                    vars,
+                    labels: cv.0.labels,
+                    inputs: cv.0.inputs,
+                    input_filename: fname,
+                };
+                let cvs = bind_vars(args, lut, cv.0.clone().skip_vars(*skip), cv);
+                match tailrec {
+                    None => flat_map_then(cvs, |cv| id.run(lut, cv)),
+                    Some(Tailrec::Catch) => Box::new(crate::Stack::new(
+                        [flat_map_then(cvs, |cv| id.run(lut, cv))].into(),
+                        move |r| match r {
+                            Err(Exn(exn::Inner::TailCall(id_, vars, v))) if id == id_ => {
+                                ControlFlow::Continue(id.run(lut, (with_vars(vars), v)))
+                            }
+                            Ok(_) | Err(_) => ControlFlow::Break(r),
+                        },
+                    )),
+                    Some(Tailrec::Throw) => Box::new(cvs.map(move |cv| {
+                        cv.and_then(|cv| Err(Exn(exn::Inner::TailCall(id, cv.0.vars, cv.1))))
+                    })),
+                }
+            }
+            Ast::Native(id, args) => {
+                let cvs = bind_vars(args, lut, cv.0.with_vars(Vars::new([])), cv);
+                flat_map_then(cvs, |cv| lut.funs[*id].run(lut, cv))
+            }
+            Ast::Label(id) => {
+                let ctx = cv.0.cons_label();
+                let labels = ctx.labels;
+                Box::new(id.run(lut, (ctx, cv.1)).map_while(move |y| match y {
+                    Err(Exn(exn::Inner::Break(b))) if b == labels => None,
+                    y => Some(y),
+                }))
+            }
+        }
+
+/// Function from a value to a stream of value results.
+#[derive(Debug, Clone)]
+pub struct Filter<F>(compile::TermId, compile::Lut<F>);
+
+impl<F: FilterT> Filter<F> {
+    /// Run a filter on given input, yielding output values.
+    pub fn run<'a>(&'a self, cv: Cv<'a, F::V>) -> impl Iterator<Item = ValR<F::V>> + 'a {
+        self.0.run(&self.1, cv).map(|v| {
+            v.map_err(|e| match e.0 {
+                exn::Inner::Err(err) => err,
+                exn::Inner::Halt(c) => Error::halt(c),
+                _ => panic!("internal exception leaked"),
+            })
+        })
+    }
+
+    /// Run a filter on given input, panic if it does not yield the given output.
+    ///
+    /// This is for testing purposes.
+    pub fn yields(&self, x: F::V, ys: impl Iterator<Item = ValR<F::V>>) {
