@@ -1,0 +1,474 @@
+ve_with_error ____________________________
+
+    def test_remove_with_error():
+        def starts_with_dot(key: str) -> str:
+            """Check if key starts with dot."""
+            if not key.startswith("."):
+                raise Invalid("Key does not start with .")
+            return key
+    
+        def does_not_start_with_dot(key: str) -> str:
+            """Check if key does not start with dot."""
+            if key.startswith("."):
+                raise Invalid("Key starts with .")
+            return key
+    
+        schema = Schema(
+            {
+                Remove(All(str, starts_with_dot)): object,
+                does_not_start_with_dot: Any(None),
+            }
+        )
+>       out_ = schema({".remove": None, "ok": None})
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+voluptuous/tests/tests.py:245: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+voluptuous/schema_builder.py:287: in __call__
+    return self._compiled([], data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+voluptuous/schema_builder.py:611: in validate_dict
+    return base_validate(path, iteritems(data), out)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = [], iterable = dict_items([('.remove', None), ('ok', None)])
+out = {'ok': None}
+
+    def validate_mapping(path, iterable, out):
+        required_keys = all_required_keys.copy()
+    
+        # Build a map of all provided key-value pairs.
+        # The type(out) is used to retain ordering in case a ordered
+        # map type is provided as input.
+        key_value_map = type(out)()
+        for key, value in iterable:
+            key_value_map[key] = value
+    
+        # Insert default values for non-existing keys.
+        for key in all_default_keys:
+            if not isinstance(key.default, Undefined) and \
+               key.schema not in key_value_map:
+                # A default value has been specified for this missing
+                # key, insert it.
+                key_value_map[key.schema] = key.default()
+    
+        errors = []
+        for key, value in key_value_map.items():
+            key_path = path + [key]
+            remove_key = False
+    
+            # Optimization. Validate against the matching key first, then fallback to the rest
+            relevant_candidates = itertools.chain(candidates_by_key.get(key, []), additional_candidates)
+    
+            # compare each given key/value against all compiled key/values
+            # schema key, (compiled key, compiled value)
+            error = None
+            for skey, (ckey, cvalue) in relevant_candidates:
+                try:
+                    new_key = ckey(key_path, key)
+                except er.Invalid as e:
+                    if len(e.path) > len(key_path):
+                        raise
+                    if not error or len(e.path) > len(error.path):
+                        error = e
+                    continue
+                # Backtracking is not performed once a key is selected, so if
+                # the value is invalid we immediately throw an exception.
+                exception_errors = []
+                # check if the key is marked for removal
+                is_remove = new_key is Remove
+                try:
+                    cval = cvalue(key_path, value)
+                    # include if it's not marked for removal
+                    if not is_remove:
+                        out[new_key] = cval
+                    else:
+                        remove_key = True
+                        continue
+                except er.MultipleInvalid as e:
+                    exception_errors.extend(e.errors)
+                except er.Invalid as e:
+                    exception_errors.append(e)
+    
+                if exception_errors:
+                    if is_remove or remove_key:
+                        continue
+                    for err in exception_errors:
+                        if len(err.path) <= len(key_path):
+                            err.error_type = invalid_msg
+                        errors.append(err)
+                    # If there is a validation error for a required
+                    # key, this means that the key was provided.
+                    # Discard the required key so it does not
+                    # create an additional, noisy exception.
+                    required_keys.discard(skey)
+                    break
+    
+                # Key and value okay, mark as found in case it was
+                # a Required() field.
+                required_keys.discard(skey)
+    
+                break
+            else:
+                if error:
+                    errors.append(error)
+                elif remove_key:
+                    # remove key
+                    continue
+                elif self.extra == ALLOW_EXTRA:
+                    out[key] = value
+                elif self.extra != REMOVE_EXTRA:
+                    errors.append(er.Invalid('extra keys not allowed', key_path))
+                    # else REMOVE_EXTRA: ignore the key so it's removed from output
+    
+        # for any required keys left that weren't found and don't have defaults:
+        for key in required_keys:
+            msg = key.msg if hasattr(key, 'msg') and key.msg else 'required key not provided'
+            errors.append(er.RequiredFieldInvalid(msg, path + [key]))
+        if errors:
+>           raise er.MultipleInvalid(errors)
+E           voluptuous.error.MultipleInvalid: Key starts with . @ data['.remove']
+
+voluptuous/schema_builder.py:449: MultipleInvalid
+__________________________ test_any_with_extra_allow ___________________________
+
+    def test_any_with_extra_allow():
+        schema = Schema(
+            {
+                Any("name", "area"): str,
+                "domain": str,
+            },
+            extra=ALLOW_EXTRA,
+        )
+    
+>       result = schema(
+            {
+                "name": "one",
+                "domain": "two",
+                "additional_key": "extra",
+            }
+        )
+
+voluptuous/tests/tests.py:1763: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+voluptuous/schema_builder.py:287: in __call__
+    return self._compiled([], data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+voluptuous/schema_builder.py:611: in validate_dict
+    return base_validate(path, iteritems(data), out)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = []
+iterable = dict_items([('name', 'one'), ('domain', 'two'), ('additional_key', 'extra')])
+out = {'name': 'one', 'domain': 'two'}
+
+    def validate_mapping(path, iterable, out):
+        required_keys = all_required_keys.copy()
+    
+        # Build a map of all provided key-value pairs.
+        # The type(out) is used to retain ordering in case a ordered
+        # map type is provided as input.
+        key_value_map = type(out)()
+        for key, value in iterable:
+            key_value_map[key] = value
+    
+        # Insert default values for non-existing keys.
+        for key in all_default_keys:
+            if not isinstance(key.default, Undefined) and \
+               key.schema not in key_value_map:
+                # A default value has been specified for this missing
+                # key, insert it.
+                key_value_map[key.schema] = key.default()
+    
+        errors = []
+        for key, value in key_value_map.items():
+            key_path = path + [key]
+            remove_key = False
+    
+            # Optimization. Validate against the matching key first, then fallback to the rest
+            relevant_candidates = itertools.chain(candidates_by_key.get(key, []), additional_candidates)
+    
+            # compare each given key/value against all compiled key/values
+            # schema key, (compiled key, compiled value)
+            error = None
+            for skey, (ckey, cvalue) in relevant_candidates:
+                try:
+                    new_key = ckey(key_path, key)
+                except er.Invalid as e:
+                    if len(e.path) > len(key_path):
+                        raise
+                    if not error or len(e.path) > len(error.path):
+                        error = e
+                    continue
+                # Backtracking is not performed once a key is selected, so if
+                # the value is invalid we immediately throw an exception.
+                exception_errors = []
+                # check if the key is marked for removal
+                is_remove = new_key is Remove
+                try:
+                    cval = cvalue(key_path, value)
+                    # include if it's not marked for removal
+                    if not is_remove:
+                        out[new_key] = cval
+                    else:
+                        remove_key = True
+                        continue
+                except er.MultipleInvalid as e:
+                    exception_errors.extend(e.errors)
+                except er.Invalid as e:
+                    exception_errors.append(e)
+    
+                if exception_errors:
+                    if is_remove or remove_key:
+                        continue
+                    for err in exception_errors:
+                        if len(err.path) <= len(key_path):
+                            err.error_type = invalid_msg
+                        errors.append(err)
+                    # If there is a validation error for a required
+                    # key, this means that the key was provided.
+                    # Discard the required key so it does not
+                    # create an additional, noisy exception.
+                    required_keys.discard(skey)
+                    break
+    
+                # Key and value okay, mark as found in case it was
+                # a Required() field.
+                required_keys.discard(skey)
+    
+                break
+            else:
+                if error:
+                    errors.append(error)
+                elif remove_key:
+                    # remove key
+                    continue
+                elif self.extra == ALLOW_EXTRA:
+                    out[key] = value
+                elif self.extra != REMOVE_EXTRA:
+                    errors.append(er.Invalid('extra keys not allowed', key_path))
+                    # else REMOVE_EXTRA: ignore the key so it's removed from output
+    
+        # for any required keys left that weren't found and don't have defaults:
+        for key in required_keys:
+            msg = key.msg if hasattr(key, 'msg') and key.msg else 'required key not provided'
+            errors.append(er.RequiredFieldInvalid(msg, path + [key]))
+        if errors:
+>           raise er.MultipleInvalid(errors)
+E           voluptuous.error.MultipleInvalid: not a valid value @ data['additional_key']
+
+voluptuous/schema_builder.py:449: MultipleInvalid
+__________________________ test_any_with_extra_remove __________________________
+
+    def test_any_with_extra_remove():
+        schema = Schema(
+            {
+                Any("name", "area"): str,
+                "domain": str,
+            },
+            extra=REMOVE_EXTRA,
+        )
+    
+>       result = schema(
+            {
+                "name": "one",
+                "domain": "two",
+                "additional_key": "extra",
+            }
+        )
+
+voluptuous/tests/tests.py:1787: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+voluptuous/schema_builder.py:287: in __call__
+    return self._compiled([], data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+voluptuous/schema_builder.py:611: in validate_dict
+    return base_validate(path, iteritems(data), out)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = []
+iterable = dict_items([('name', 'one'), ('domain', 'two'), ('additional_key', 'extra')])
+out = {'name': 'one', 'domain': 'two'}
+
+    def validate_mapping(path, iterable, out):
+        required_keys = all_required_keys.copy()
+    
+        # Build a map of all provided key-value pairs.
+        # The type(out) is used to retain ordering in case a ordered
+        # map type is provided as input.
+        key_value_map = type(out)()
+        for key, value in iterable:
+            key_value_map[key] = value
+    
+        # Insert default values for non-existing keys.
+        for key in all_default_keys:
+            if not isinstance(key.default, Undefined) and \
+               key.schema not in key_value_map:
+                # A default value has been specified for this missing
+                # key, insert it.
+                key_value_map[key.schema] = key.default()
+    
+        errors = []
+        for key, value in key_value_map.items():
+            key_path = path + [key]
+            remove_key = False
+    
+            # Optimization. Validate against the matching key first, then fallback to the rest
+            relevant_candidates = itertools.chain(candidates_by_key.get(key, []), additional_candidates)
+    
+            # compare each given key/value against all compiled key/values
+            # schema key, (compiled key, compiled value)
+            error = None
+            for skey, (ckey, cvalue) in relevant_candidates:
+                try:
+                    new_key = ckey(key_path, key)
+                except er.Invalid as e:
+                    if len(e.path) > len(key_path):
+                        raise
+                    if not error or len(e.path) > len(error.path):
+                        error = e
+                    continue
+                # Backtracking is not performed once a key is selected, so if
+                # the value is invalid we immediately throw an exception.
+                exception_errors = []
+                # check if the key is marked for removal
+                is_remove = new_key is Remove
+                try:
+                    cval = cvalue(key_path, value)
+                    # include if it's not marked for removal
+                    if not is_remove:
+                        out[new_key] = cval
+                    else:
+                        remove_key = True
+                        continue
+                except er.MultipleInvalid as e:
+                    exception_errors.extend(e.errors)
+                except er.Invalid as e:
+                    exception_errors.append(e)
+    
+                if exception_errors:
+                    if is_remove or remove_key:
+                        continue
+                    for err in exception_errors:
+                        if len(err.path) <= len(key_path):
+                            err.error_type = invalid_msg
+                        errors.append(err)
+                    # If there is a validation error for a required
+                    # key, this means that the key was provided.
+                    # Discard the required key so it does not
+                    # create an additional, noisy exception.
+                    required_keys.discard(skey)
+                    break
+    
+                # Key and value okay, mark as found in case it was
+                # a Required() field.
+                required_keys.discard(skey)
+    
+                break
+            else:
+                if error:
+                    errors.append(error)
+                elif remove_key:
+                    # remove key
+                    continue
+                elif self.extra == ALLOW_EXTRA:
+                    out[key] = value
+                elif self.extra != REMOVE_EXTRA:
+                    errors.append(er.Invalid('extra keys not allowed', key_path))
+                    # else REMOVE_EXTRA: ignore the key so it's removed from output
+    
+        # for any required keys left that weren't found and don't have defaults:
+        for key in required_keys:
+            msg = key.msg if hasattr(key, 'msg') and key.msg else 'required key not provided'
+            errors.append(er.RequiredFieldInvalid(msg, path + [key]))
+        if errors:
+>           raise er.MultipleInvalid(errors)
+E           voluptuous.error.MultipleInvalid: not a valid value @ data['additional_key']
+
+voluptuous/schema_builder.py:449: MultipleInvalid
+________________________ test_required_complex_key_any _________________________
+
+    def test_required_complex_key_any():
+        """Test Required with Any validator for multiple possible keys"""
+        schema = Schema(
+            {Required(Any("color", "temperature", "brightness")): str, "device_id": str}
+        )
+    
+        # Should pass - defines one of the required keys
+        result = schema({"color": "red", "device_id": "light1"})
+        assert result == {"color": "red", "device_id": "light1"}
+    
+        # Should pass - defines several of the required keys
+        result = schema({"color": "blue", "brightness": "50%", "device_id": "light1"})
+        assert result == {"color": "blue", "brightness": "50%", "device_id": "light1"}
+    
+        # Should fail - has none of the required keys
+        with pytest.raises(MultipleInvalid) as ctx:
+            schema({"device_id": "light1"})
+    
+        error_msg = str(ctx.value)
+>       assert (
+            "at least one of ['color', 'temperature', 'brightness'] is required"
+            in error_msg
+        )
+E       assert "at least one of ['color', 'temperature', 'brightness'] is required" in "required key not provided @ data[Any('color', 'temperature', 'brightness', msg=None)]"
+
+voluptuous/tests/tests.py:2061: AssertionError
+____________________ test_required_complex_key_mixed_types _____________________
+
+    def test_required_complex_key_mixed_types():
+        """Test Required with Any validator containing mixed key types"""
+        schema = Schema({Required(Any("string_key", 123, 45.6)): str, "other": int})
+    
+        # Should work with string key
+        result = schema({"string_key": "value", "other": 1})
+        assert result == {"string_key": "value", "other": 1}
+    
+        # Should work with int key
+        result = schema({123: "value", "other": 1})
+        assert result == {123: "value", "other": 1}
+    
+        # Should work with float key
+        result = schema({45.6: "value", "other": 1})
+        assert result == {45.6: "value", "other": 1}
+    
+        # Should fail with none present
+        with pytest.raises(MultipleInvalid) as ctx:
+            schema({"other": 1})
+    
+        error_msg = str(ctx.value)
+>       assert "at least one of ['string_key', 123, 45.6] is required" in error_msg
+E       assert "at least one of ['string_key', 123, 45.6] is required" in "required key not provided @ data[Any('string_key', 123, 45.6, msg=None)]"
+
+voluptuous/tests/tests.py:2111: AssertionError
+___________ test_required_complex_key_multiple_complex_requirements ____________
+
+    def test_required_complex_key_multiple_complex_requirements():
+        """Test multiple Required complex keys in same schema"""
+        schema = Schema(
+            {
+                Required(Any("color", "hue")): str,
+                Required(Any("brightness", "intensity")): str,
+                "device": str,
+            }
+        )
+    
+        # Should pass with one from each group
+        result = schema({"color": "red", "brightness": "high", "device": "light"})
+        assert result == {"color": "red", "brightness": "high", "device": "light"}
+    
+        # Should fail if missing on any group
+        with pytest.raises(MultipleInvalid) as ctx:
+            schema({"brightness": "high", "device": "light"})
+    
+        error_msg = str(ctx.value)
+>       assert "at least one of ['color', 'hue'] is required" in error_msg
+E       assert "at least one of ['color', 'hue'] is required" in "required key not provided @ data[Any('color', 'hue', msg=None)]"
+
+voluptuous/tests/tests.py:2133: AssertionError
+------------------ generated xml file: /tmp/swe-evo-junit.xml ------------------
+======================== 8 failed, 160 passed in 3.88s =========================
+
