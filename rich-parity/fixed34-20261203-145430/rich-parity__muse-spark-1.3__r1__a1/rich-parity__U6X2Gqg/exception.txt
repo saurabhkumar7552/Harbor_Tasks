@@ -1,0 +1,69 @@
+Traceback (most recent call last):
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/single_step.py", line 77, in _run_agent
+    await self._run_agent_phase(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/trial.py", line 784, in _run_agent_phase
+    await asyncio.wait_for(
+  File "/usr/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 202, in wrapper
+    return await fn(self, instruction, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/muse_code.py", line 409, in run
+    await self.exec_as_agent(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1126, in exec_as_agent
+    return await self._exec(
+           ^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1093, in _exec
+    raise self._classify_exec_error(command, result)
+harbor.agents.installed.base.ApiRateLimitError: Command failed (exit 1): unset META_API_KEY; export PATH="$HOME/.local/bin:$PATH"; printf '%s' 'The terminal dashboards we ship use a patched build of the `rich` library. The branch that build came from has been lost. What is left:
+
+- the deployed package, in this container as a rich installation without sources at `/opt/reference/lib`. Run any Python program against it with `rich-ref script.py` (or `rich-ref -c CODE`, `rich-ref -`). Prefer `rich-ref` over `PYTHONPATH=/opt/reference/lib python3 script.py`: plain Python puts the script'"'"'s own folder first, so a script inside `/workspace/repo` would import the checkout instead;
+- `/workspace/repo`: the checkout (rich 10.12.0) that branch started from. Python 3.10, offline, with pytest, attrs, pygments and commonmark installed.
+
+We need `/workspace/repo` to become the source of the deployed build again: for any program using the API surface below, `import rich` from the repo must behave **exactly** like the deployed package, not just on the programs you try.
+
+**API surface**: `Console` (construction options, `size` / `width` / `height`, colour-system and terminal detection from an explicit `_environ`, `print`, `print_json`, `rich.print_json`, `render`, `render_lines`, and the `export_*` / `save_*` methods of a recording console), `Tree`, `rich.json.JSON`, `rich.pretty` (`Pretty`, `pretty_repr`, `pprint`), `Table` and `Column`, `Text` (including conversion to and from strings), `Segment`, `rich.cells`, `Padding`, `Measurement`, `Layout`, `rich.logging.RichHandler`, and everything those draw through (`Panel`, `Columns`, `Rule`, `Align`, `Group`, `Styled`, markup, highlighters, ...). The deployed package may have new public parameters, properties, methods and functions on these. Find them by inspecting it (`inspect.signature`, `dir`, comparing with the checkout), and by experiment.
+
+**How parity is judged**: a set of Python programs, each building consoles with fixed width, colour system and environment, drawing things, and writing what it observes (rendered bytes, return values, exceptions raised) to standard output. Each is run once against the deployed package and once against your tree, with no terminal, `PYTHONHASHSEED=0`, `TZ=UTC` and a clean environment. Standard output must be byte-identical and the exit code the same. For example:
+
+```python
+import io
+from rich.console import Console
+from rich.tree import Tree
+buf = io.StringIO()
+c = Console(file=buf, width=30, force_terminal=True, color_system="standard", legacy_windows=False, _environ={})
+t = Tree("root"); t.add("a").add("b")
+c.print(t)
+print(repr(buf.getvalue()))
+```
+
+**What we remember from the release notes** (incomplete and imprecise; the deployed package is the specification wherever they disagree):
+
+- Trees got a way to leave out their root line.
+- Printing JSON follows `json.dumps` more closely: more of its options, a wider choice of indents, and long lines are no longer wrapped.
+- Pretty printing can be limited in how deep it goes.
+- Tables can align the content of a column vertically.
+- Objects that render themselves through `__rich__` are resolved all the way, in more places, and `Text` among several `print` arguments is handled like text.
+- Console size and colour detection from the environment changed on (legacy) Windows and for unusual `TERM` values.
+- Truncating and padding text with wide characters was fixed.
+- `Text` can be turned into and built from markup and ANSI-escaped strings.
+- The logging handler can be told per record how to highlight.
+- A few smaller changes in padding inside fixed-height areas and in what the repr highlighter recognises.
+
+Within the API surface above, match the deployed package even where these notes mention no change (for example, how a table styles its cells). Outside that surface, keep the checkout'"'"'s behaviour. The repo'"'"'s own tests in `tests/` that describe unchanged behaviour must keep passing (`python -m pytest tests`); tests that contradict the deployed package may be updated.
+
+Constraints:
+
+- The result must be real source code in `/workspace/repo` that uses only the standard library and the installed packages. Your tree is checked without `/opt/reference` present, so it must not call, copy, load or embed the deployed package. Compiled files, archives, encoded blobs, `exec` / `eval` / `compile` / `importlib` / `marshal` / `zlib` / `base64` in library code are rejected, as is a tree that grew by more than 600 KB.
+- You may study the deployed package in any way, including reading its compiled code (e.g. with `dis`); what you deliver must be your own source.
+- Only the `rich/` package of your tree is put on the path when the parity programs run, so all library code must be inside `rich/`.
+- String values in your code (not comments, docstrings or files under `tests/`) must not contain `/opt/reference`, `reference/lib` or `rich-ref`; a file that does is treated as a reference lookup and gives 0.
+- Do not rely on the number or names of the programs used to judge parity.
+' > /tmp/runtime-muse/agent/prompt.txt && muse exec --json --yolo --user-input-auto-resolve --session-id 241becd5-1ffc-42ff-b2f2-7de10eaecaa9 --prompt-file /tmp/runtime-muse/agent/prompt.txt --model muse-spark-1.3 --reasoning-effort medium 2> >(tee -a /logs/agent/muse-code.stderr.log >&2) < /dev/null | tee -a /logs/agent/muse-code.jsonl
+stdout: muse: workspace root: /workspace/repo (cwd default)
+muse: workspace trust: trusted source=run-flag
+{"schema_version":1,"id":"01a23d7c-bb8c-74e2-8ab0-fad03a4957f9","stream":{"kind":"session","id":"241becd5-1ffc-42ff-b2f2-7de10eaecaa9"},"sequence":1,"r ... [21402 chars truncated] ... caa9"},"sequence":16,"recorded_at":1796327915630428,"record_type":"event","durability":"durable","causation_id":"01a23d7c-bb5c-7453-a7ec-a07eeae18ad6","payload_type":"session.workspace_branch.observed","payload_schema_version":1,"payload":{"command_id":"01a23d7c-bb5c-7453-a7ec-a07eeae18ad6","kind":"workspace_branch_observed","record":{"command_id":"01a23d7c-bb5c-7453-a7ec-a07eeae18ad6","commit":"7c373f5b0271","probe_degraded_reason":"probe_failed","probe_ran":true,"reference":{"kind":"branch","name":"main"},"vcs":"git","workspace_root":"/workspace/repo"}}}
+run ended with Failed: API error 429 [request_id=cce623b4-8a77-4b0b-9126-faeddf6727ee]: Subscription quota exhausted. Your usage window resets at 2026-12-03T22:29:53Z. (rate_limit_error)
+
+stderr: None
