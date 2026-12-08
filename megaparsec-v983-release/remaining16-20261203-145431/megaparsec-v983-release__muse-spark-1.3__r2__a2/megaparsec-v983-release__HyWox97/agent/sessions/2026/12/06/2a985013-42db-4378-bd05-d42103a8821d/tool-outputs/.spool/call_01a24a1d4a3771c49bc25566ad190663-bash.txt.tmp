@@ -1,0 +1,96 @@
+--
+-- This combinator implements choice. The parser @p '<|>' q@ first applies
+-- @p@. If it succeeds, the value of @p@ is returned. If @p@ fails, parser
+-- @q@ is tried.
+
+-- $many
+--
+-- @'many' p@ applies the parser @p@ /zero/ or more times and returns a list
+-- of the values returned by @p@.
+--
+-- > identifier = (:) <$> letter <*> many (alphaNumChar <|> char '_')
+
+-- $some
+--
+-- @'some' p@ applies the parser @p@ /one/ or more times and returns a list
+-- of the values returned by @p@.
+--
+-- > word = some letter
+
+-- $optional
+--
+-- @'optional' p@ tries to apply the parser @p@. It will parse @p@ or
+-- 'Nothing'. It only fails if @p@ fails after consuming input. On success
+-- result of @p@ is returned inside of 'Just', on failure 'Nothing' is
+-- returned.
+--
+-- See also: 'option'.
+
+-- $empty
+--
+-- This parser fails unconditionally without providing any information about
+-- the cause of the failure.
+--
+-- @since 0.4.0
+
+----------------------------------------------------------------------------
+-- Original combinators
+
+-- | @'between' open close p@ parses @open@, followed by @p@ and @close@.
+-- Returns the value returned by @p@.
+--
+-- > braces = between (symbol "{") (symbol "}")
+between :: (Applicative m) => m open -> m close -> m a -> m a
+between open close p = open *> p <* close
+{-# INLINE between #-}
+
+-- | @'choice' ps@ tries to apply the parsers in the list @ps@ in order,
+-- until one of them succeeds. Returns the value of the succeeding parser.
+--
+-- > choice = asum
+choice :: (Foldable f, Alternative m) => f (m a) -> m a
+choice = asum
+{-# INLINE choice #-}
+
+-- | @'count' n p@ parses @n@ occurrences of @p@. If @n@ is smaller or equal
+-- to zero, the parser equals to @'pure' []@. Returns a list of @n@ parsed
+-- values.
+--
+-- > count = replicateM
+--
+-- See also: 'skipCount', 'count''.
+count :: (Applicative m) => Int -> m a -> m [a]
+count = replicateM
+{-# INLINE count #-}
+
+-- | @'count'' m n p@ parses from @m@ to @n@ occurrences of @p@. If @n@ is
+-- not positive or @m > n@, the parser equals to @'pure' []@. Returns a list
+-- of parsed values.
+--
+-- Please note that @m@ /may/ be negative, in this case effect is the same
+-- as if it were equal to zero.
+--
+-- See also: 'skipCount', 'count'.
+count' :: (Alternative m) => Int -> Int -> m a -> m [a]
+count' m' n' p = go m' n'
+  where
+    go !m !n
+      | n <= 0 || m > n = pure []
+      | m > 0 = liftA2 (:) p (go (m - 1) (n - 1))
+      | otherwise = liftA2 (:) p (go 0 (n - 1)) <|> pure []
+{-# INLINE count' #-}
+
+-- | Combine two alternatives.
+--
+-- > eitherP a b = (Left <$> a) <|> (Right <$> b)
+eitherP :: (Alternative m) => m a -> m b -> m (Either a b)
+eitherP a b = (Left <$> a) <|> (Right <$> b)
+{-# INLINE eitherP #-}
+
+-- | @'endBy' p sep@ parses /zero/ or more occurrences of @p@, separated and
+-- ended by @sep@. Returns a list of values returned by @p@.
+--
+-- > cStatements = cStatement `endBy` semicolon
+endBy :: (Alternative m) => m a -> m sep -> m [a]
+endBy p sep = many (p <* sep)
+{-# INLINE endBy #-}

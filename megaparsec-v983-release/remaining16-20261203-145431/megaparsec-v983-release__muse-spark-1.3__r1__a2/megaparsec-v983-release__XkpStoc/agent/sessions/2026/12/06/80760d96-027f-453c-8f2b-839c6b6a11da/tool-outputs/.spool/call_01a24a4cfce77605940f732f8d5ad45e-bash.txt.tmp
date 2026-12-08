@@ -1,0 +1,207 @@
+diff --git a/Text/Megaparsec/Error.hs b/Text/Megaparsec/Error.hs
+index f226209..89cfbe0 100644
+--- a/Text/Megaparsec/Error.hs
++++ b/Text/Megaparsec/Error.hs
+@@ -41,6 +41,7 @@ module Text.Megaparsec.Error
+     -- * Pretty-printing
+     ShowErrorComponent (..),
+     errorBundlePretty,
++    errorBundlePrettyForGhcPreProcessors,
+     parseErrorPretty,
+     parseErrorTextPretty,
+     showErrorItem,
+@@ -64,6 +65,7 @@ import GHC.Generics
+ import Text.Megaparsec.Pos
+ import Text.Megaparsec.State
+ import Text.Megaparsec.Stream
++import qualified Text.Megaparsec.Unicode as Unicode
+ 
+ ----------------------------------------------------------------------------
+ -- Parse error type
+@@ -363,7 +365,48 @@ errorBundlePretty ::
+   ParseErrorBundle s e ->
+   -- | Textual rendition of the bundle
+   String
+-errorBundlePretty ParseErrorBundle {..} =
++errorBundlePretty = bundlePrettyWith ":"
++{-# INLINEABLE errorBundlePretty #-}
++
++-- | Pretty-print a 'ParseErrorBundle' in a way that is suitable for GHC
++-- pre-processors, i.e. the rendered errors use the same @file:line:column@
++-- format that GHC itself uses (@file:line:column: error:@), so that the
++-- positions can be picked up and reported correctly when the bundle is
++-- printed by a pre-processor. Apart from the header line the rendering is
++-- identical to 'errorBundlePretty'. The rendered 'String' always ends with
++-- a newline.
++--
++-- @since 9.7.0
++errorBundlePrettyForGhcPreProcessors ::
++  forall s e.
++  ( VisualStream s,
++    TraversableStream s,
++    ShowErrorComponent e
++  ) =>
++  -- | Parse error bundle to display
++  ParseErrorBundle s e ->
++  -- | Textual rendition of the bundle
++  String
++errorBundlePrettyForGhcPreProcessors = bundlePrettyWith ": error:"
++{-# INLINEABLE errorBundlePrettyForGhcPreProcessors #-}
++
++-- | Render a 'ParseErrorBundle' with the given header suffix (inserted
++-- between the pretty-printed 'SourcePos' and the newline that follows it).
++-- This is a helper shared by 'errorBundlePretty' and
++-- 'errorBundlePrettyForGhcPreProcessors'.
++bundlePrettyWith ::
++  forall s e.
++  ( VisualStream s,
++    TraversableStream s,
++    ShowErrorComponent e
++  ) =>
++  -- | Header suffix to insert after the pretty-printed 'SourcePos'
++  String ->
++  -- | Parse error bundle to display
++  ParseErrorBundle s e ->
++  -- | Textual rendition of the bundle
++  String
++bundlePrettyWith sep ParseErrorBundle {..} =
+   let (r, _) = foldl f (id, bundlePosState) bundleErrors
+    in drop 1 (r "")
+   where
+@@ -378,26 +421,24 @@ errorBundlePretty ParseErrorBundle {..} =
+         outChunk =
+           "\n"
+             <> sourcePosPretty epos
+-            <> ":\n"
++            <> sep
++            <> "\n"
+             <> offendingLine
+             <> parseErrorTextPretty e
+         offendingLine =
+           case msline of
+             Nothing -> ""
+             Just sline ->
+-              let rpadding =
+-                    if pointerLen > 0
+-                      then replicate rpshift ' '
+-                      else ""
++              let rpadding = replicate rpshift ' '
+                   pointerLen =
+                     if rpshift + elen > slineLen
+-                      then slineLen - rpshift + 1
++                      then max 1 (slineLen - rpshift + 1)
+                       else elen
+                   pointer = replicate pointerLen '^'
+                   lineNumber = (show . unPos . sourceLine) epos
+                   padding = replicate (length lineNumber + 1) ' '
+                   rpshift = unPos (sourceColumn epos) - 1
+-                  slineLen = length sline
++                  slineLen = Unicode.stringLength sline
+                in padding
+                     <> "|\n"
+                     <> lineNumber
+diff --git a/Text/Megaparsec/Internal.hs b/Text/Megaparsec/Internal.hs
+index 4357250..5a2ea34 100644
+--- a/Text/Megaparsec/Internal.hs
++++ b/Text/Megaparsec/Internal.hs
+@@ -174,7 +174,9 @@ instance (Stream s) => Applicative (ParsecT e s m) where
+   pure = pPure
+   (<*>) = pAp
+   p1 *> p2 = p1 `pBind` const p2
++  {-# INLINE (*>) #-}
+   p1 <* p2 = do x1 <- p1; void p2; return x1
++  {-# INLINE (<*) #-}
+ 
+ pPure :: (Stream s) => a -> ParsecT e s m a
+ pPure x = ParsecT $ \s _ _ eok _ -> eok x s mempty
+@@ -209,6 +211,8 @@ pAp m k = ParsecT $ \s cok cerr eok eerr ->
+ instance (Ord e, Stream s) => Alternative (ParsecT e s m) where
+   empty = mzero
+   (<|>) = mplus
++  many = pMany
++  some = pSome
+ 
+ -- | 'return' returns a parser that __succeeds__ without consuming input.
+ instance (Stream s) => Monad (ParsecT e s m) where
+@@ -352,11 +356,37 @@ pPlus m n = ParsecT $ \s cok cerr eok eerr ->
+   let meerr err ms =
+         let ncerr err' s' = cerr (err' <> err) (longestMatch ms s')
+             neok x s' hs = eok x s' (toHints (stateOffset s') err <> hs)
+-            neerr err' s' = eerr (err' <> err) (longestMatch ms s')
++            neerr err' s' = eerr (combineEmpty s err err') (longestMatch ms s')
+          in unParser n s cok ncerr neok neerr
+    in unParser m s cok cerr eok meerr
+ {-# INLINE pPlus #-}
+ 
++-- | Combine the parse errors from the two branches of an alternation when
++-- both branches have failed without consuming input.
++--
++-- If either error is at the position where the alternation started, that
++-- error is preferred. This is what makes '(<|>)' associative: hints derived
++-- from the error at the current position (see 'toHints') do not depend on
++-- how the alternation is parenthesized. Otherwise, i.e. when both branches
++-- have failed ahead of the starting position (which can happen because of
++-- 'try'), the longest match is preferred, as usual.
++combineEmpty ::
++  (Ord e, Stream s) =>
++  -- | State at the start of the alternation
++  State s e ->
++  -- | Parse error from the first branch
++  ParseError s e ->
++  -- | Parse error from the second branch
++  ParseError s e ->
++  ParseError s e
++combineEmpty s err err'
++  | errorOffset err == stateOffset s && errorOffset err' == stateOffset s =
++      err' <> err
++  | errorOffset err == stateOffset s = err
++  | errorOffset err' == stateOffset s = err'
++  | otherwise = err' <> err
++{-# INLINE combineEmpty #-}
++
+ -- | From two states, return the one with the greater number of processed
+ -- tokens. If the numbers of processed tokens are equal, prefer the second
+ -- state.
+@@ -368,6 +398,18 @@ longestMatch s1@(State _ o1 _ _) s2@(State _ o2 _ _) =
+     GT -> s1
+ {-# INLINE longestMatch #-}
+ 
++-- | The monadic implementation of 'many' used by the 'Alternative'
++-- instance.
++pMany :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pMany v = pPlus (pAp (fmap (:) v) (pMany v)) (pPure [])
++{-# INLINE pMany #-}
++
++-- | The monadic implementation of 'some' used by the 'Alternative'
++-- instance.
++pSome :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pSome v = pAp (fmap (:) v) (pMany v)
++{-# INLINE pSome #-}
++
+ -- | @since 6.0.0
+ instance (Stream s, MonadFix m) => MonadFix (ParsecT e s m) where
+   mfix f = mkParsecT $ \s -> mfix $ \(~(Reply _ _ result)) -> do
+@@ -589,7 +631,7 @@ pTakeP ::
+   Maybe String ->
+   Int ->
+   ParsecT e s m (Tokens s)
+-pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ _ eerr ->
++pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ eok eerr ->
+   let n = max 0 n'
+       pxy = Proxy :: Proxy s
+       el = Label <$> (ml >>= NE.nonEmpty)
+@@ -604,7 +646,13 @@ pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ _ eerr ->
+                   eerr
+                     (TrivialError (o + len) (pure EndOfInput) ps)
+                     (State input o pst de)
+-                else cok ts (State input' (o + len) pst de) mempty
++                else
++                  let st = State input' (o + len) pst de
++                   in if n == 0
++                        -- Taking zero (or a negative number of) tokens
++                        -- consumes nothing, so we signal that accordingly.
++                        then eok ts st mempty
++                        else cok ts st mempty
+ {-# INLINE pTakeP #-}
+ 
+ pGetParserState :: (Stream s) => ParsecT e s m (State s e)

@@ -1,0 +1,100 @@
+diff --git a/Text/Megaparsec/Internal.hs b/Text/Megaparsec/Internal.hs
+index 4357250..4dc144e 100644
+--- a/Text/Megaparsec/Internal.hs
++++ b/Text/Megaparsec/Internal.hs
+@@ -4,7 +4,7 @@
+ {-# LANGUAGE LambdaCase #-}
+ {-# LANGUAGE MultiParamTypeClasses #-}
+ {-# LANGUAGE RankNTypes #-}
+-{-# LANGUAGE Safe #-}
++{-# LANGUAGE Trustworthy #-}
+ {-# LANGUAGE ScopedTypeVariables #-}
+ {-# LANGUAGE TupleSections #-}
+ {-# LANGUAGE TypeFamilies #-}
+@@ -45,6 +45,7 @@ module Text.Megaparsec.Internal
+ where
+ 
+ import Control.Applicative
++import Debug.Trace (trace)
+ import Control.Monad
+ import Control.Monad.Cont.Class
+ import Control.Monad.Error.Class
+@@ -174,7 +175,9 @@ instance (Stream s) => Applicative (ParsecT e s m) where
+   pure = pPure
+   (<*>) = pAp
+   p1 *> p2 = p1 `pBind` const p2
++  {-# INLINE (*>) #-}
+   p1 <* p2 = do x1 <- p1; void p2; return x1
++  {-# INLINE (<*) #-}
+ 
+ pPure :: (Stream s) => a -> ParsecT e s m a
+ pPure x = ParsecT $ \s _ _ eok _ -> eok x s mempty
+@@ -209,6 +212,8 @@ pAp m k = ParsecT $ \s cok cerr eok eerr ->
+ instance (Ord e, Stream s) => Alternative (ParsecT e s m) where
+   empty = mzero
+   (<|>) = mplus
++  many = pMany
++  some = pSome
+ 
+ -- | 'return' returns a parser that __succeeds__ without consuming input.
+ instance (Stream s) => Monad (ParsecT e s m) where
+@@ -352,11 +357,32 @@ pPlus m n = ParsecT $ \s cok cerr eok eerr ->
+   let meerr err ms =
+         let ncerr err' s' = cerr (err' <> err) (longestMatch ms s')
+             neok x s' hs = eok x s' (toHints (stateOffset s') err <> hs)
+-            neerr err' s' = eerr (err' <> err) (longestMatch ms s')
++            neerr err' s' = eerr (combineEmpty s err err') (longestMatch ms s')
+          in unParser n s cok ncerr neok neerr
+    in unParser m s cok cerr eok meerr
+ {-# INLINE pPlus #-}
+ 
++-- | Combine the parse errors from the two branches of an alternation when
++-- both branches have failed without consuming input.
++--
++-- If either error is at the position where the alternation started, that
++-- error is preferred. This is what makes '(<|>)' associative: hints derived
++-- from the error at the current position (see 'toHints') do not depend on
++-- how the alternation is parenthesized. Otherwise, i.e. when both branches
++-- have failed ahead of the starting position (which can happen because of
++-- 'try'), the longest match is preferred, as usual.
++combineEmpty ::
++  (Ord e, Stream s) =>
++  -- | State at the start of the alternation
++  State s e ->
++  -- | Parse error from the first branch
++  ParseError s e ->
++  -- | Parse error from the second branch
++  ParseError s e ->
++  ParseError s e
++combineEmpty s err err' = error "COMBINE-CALLED"
++{-# INLINE combineEmpty #-}
++
+ -- | From two states, return the one with the greater number of processed
+ -- tokens. If the numbers of processed tokens are equal, prefer the second
+ -- state.
+@@ -368,6 +394,18 @@ longestMatch s1@(State _ o1 _ _) s2@(State _ o2 _ _) =
+     GT -> s1
+ {-# INLINE longestMatch #-}
+ 
++-- | The monadic implementation of 'many' used by the 'Alternative'
++-- instance.
++pMany :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pMany v = pPlus (pAp (fmap (:) v) (pMany v)) (pPure [])
++{-# INLINE pMany #-}
++
++-- | The monadic implementation of 'some' used by the 'Alternative'
++-- instance.
++pSome :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pSome v = pAp (fmap (:) v) (pMany v)
++{-# INLINE pSome #-}
++
+ -- | @since 6.0.0
+ instance (Stream s, MonadFix m) => MonadFix (ParsecT e s m) where
+   mfix f = mkParsecT $ \s -> mfix $ \(~(Reply _ _ result)) -> do
+@@ -589,7 +627,7 @@ pTakeP ::
+   Maybe String ->
+   Int ->
+   ParsecT e s m (Tokens s)
+-pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ _ eerr ->
++pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ eok eerr ->
+   let n = max 0 n'

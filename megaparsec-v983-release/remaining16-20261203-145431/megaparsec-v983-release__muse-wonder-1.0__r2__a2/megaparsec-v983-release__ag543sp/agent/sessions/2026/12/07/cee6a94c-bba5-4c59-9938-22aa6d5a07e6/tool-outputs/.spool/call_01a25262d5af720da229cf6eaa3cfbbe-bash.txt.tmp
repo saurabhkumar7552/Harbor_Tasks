@@ -1,0 +1,220 @@
+diff --git a/Text/Megaparsec/Internal.hs b/Text/Megaparsec/Internal.hs
+index 4357250..0c85130 100644
+--- a/Text/Megaparsec/Internal.hs
++++ b/Text/Megaparsec/Internal.hs
+@@ -173,8 +173,11 @@ pMap f p = ParsecT $ \s cok cerr eok eerr ->
+ instance (Stream s) => Applicative (ParsecT e s m) where
+   pure = pPure
+   (<*>) = pAp
++  {-# INLINE (<*>) #-}
+   p1 *> p2 = p1 `pBind` const p2
++  {-# INLINE (*>) #-}
+   p1 <* p2 = do x1 <- p1; void p2; return x1
++  {-# INLINE (<*) #-}
+ 
+ pPure :: (Stream s) => a -> ParsecT e s m a
+ pPure x = ParsecT $ \s _ _ eok _ -> eok x s mempty
+@@ -209,6 +212,29 @@ pAp m k = ParsecT $ \s cok cerr eok eerr ->
+ instance (Ord e, Stream s) => Alternative (ParsecT e s m) where
+   empty = mzero
+   (<|>) = mplus
++  many = pMany
++  some = pSome
++
++-- | Monadic implementation of 'many', used by the 'Alternative'
++-- instance so that it does not rely on the (less efficient)
++-- 'Applicative'-based default.
++pMany :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pMany p = go id
++  where
++    go f = do
++      r <- optional p
++      case r of
++        Nothing -> return (f [])
++        Just x -> go (f . (x :))
++{-# INLINE pMany #-}
++
++-- | Monadic implementation of 'some', see 'pMany'.
++pSome :: (Ord e, Stream s) => ParsecT e s m a -> ParsecT e s m [a]
++pSome p = do
++  x <- p
++  xs <- pMany p
++  return (x : xs)
++{-# INLINE pSome #-}
+ 
+ -- | 'return' returns a parser that __succeeds__ without consuming input.
+ instance (Stream s) => Monad (ParsecT e s m) where
+@@ -352,11 +378,42 @@ pPlus m n = ParsecT $ \s cok cerr eok eerr ->
+   let meerr err ms =
+         let ncerr err' s' = cerr (err' <> err) (longestMatch ms s')
+             neok x s' hs = eok x s' (toHints (stateOffset s') err <> hs)
+-            neerr err' s' = eerr (err' <> err) (longestMatch ms s')
++            neerr err' s' =
++              eerr
++                (mergeAltError (stateOffset s) err err')
++                (longestMatch ms s')
+          in unParser n s cok ncerr neok neerr
+    in unParser m s cok cerr eok meerr
+ {-# INLINE pPlus #-}
+ 
++-- | Merge the errors of two branches of an alternation that have both
++-- failed without consuming input. @start@ is the offset at which the
++-- alternation started.
++--
++-- If both errors were produced ahead of @start@ (which can happen
++-- because of 'try'), the longest match is preferred, as with the
++-- 'Semigroup' instance of 'ParseError'. Otherwise the error(s) that were
++-- produced at (or before) @start@ are kept: reporting an error that
++-- belongs further ahead at this point would lose the expected items of
++-- the branch that failed at @start@ and would make @(\<|\>)@
++-- non-associative, because a succeeding later branch could then no
++-- longer turn those items into hints.
++mergeAltError ::
++  (Stream s, Ord e) =>
++  Int ->
++  ParseError s e ->
++  ParseError s e ->
++  ParseError s e
++mergeAltError start e1 e2
++  | errorOffset e1 > start && errorOffset e2 > start = e2 <> e1
++  | otherwise =
++      case (errorOffset e1 <= start, errorOffset e2 <= start) of
++        (True, True) -> e2 <> e1
++        (True, False) -> e1
++        (False, True) -> e2
++        (False, False) -> e2 <> e1
++{-# INLINE mergeAltError #-}
++
+ -- | From two states, return the one with the greater number of processed
+ -- tokens. If the numbers of processed tokens are equal, prefer the second
+ -- state.
+@@ -589,7 +646,7 @@ pTakeP ::
+   Maybe String ->
+   Int ->
+   ParsecT e s m (Tokens s)
+-pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ _ eerr ->
++pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ eok eerr ->
+   let n = max 0 n'
+       pxy = Proxy :: Proxy s
+       el = Label <$> (ml >>= NE.nonEmpty)
+@@ -604,7 +661,10 @@ pTakeP ml n' = ParsecT $ \s@(State input o pst de) cok _ _ eerr ->
+                   eerr
+                     (TrivialError (o + len) (pure EndOfInput) ps)
+                     (State input o pst de)
+-                else cok ts (State input' (o + len) pst de) mempty
++                else
++                  if chunkEmpty pxy ts
++                    then eok ts (State input' (o + len) pst de) mempty
++                    else cok ts (State input' (o + len) pst de) mempty
+ {-# INLINE pTakeP #-}
+ 
+ pGetParserState :: (Stream s) => ParsecT e s m (State s e)
+diff --git a/Text/Megaparsec/Stream.hs b/Text/Megaparsec/Stream.hs
+index 57a5bd8..da164c6 100644
+--- a/Text/Megaparsec/Stream.hs
++++ b/Text/Megaparsec/Stream.hs
+@@ -52,6 +52,7 @@ import qualified Data.Text.Lazy as TL
+ import Data.Word (Word8)
+ import Text.Megaparsec.Pos
+ import Text.Megaparsec.State
++import Text.Megaparsec.Unicode (charLength, stringLength)
+ 
+ -- | Type class for inputs that can be consumed by the library.
+ --
+@@ -362,49 +363,81 @@ instance Stream B.ByteString where
+   type Token B.ByteString = Token (ShareInput B.ByteString)
+   type Tokens B.ByteString = Tokens (ShareInput B.ByteString)
+   tokenToChunk Proxy = tokenToChunk (Proxy :: Proxy (ShareInput B.ByteString))
++  {-# INLINE tokenToChunk #-}
+   tokensToChunk Proxy = tokensToChunk (Proxy :: Proxy (ShareInput B.ByteString))
++  {-# INLINE tokensToChunk #-}
+   chunkToTokens Proxy = chunkToTokens (Proxy :: Proxy (ShareInput B.ByteString))
++  {-# INLINE chunkToTokens #-}
+   chunkLength Proxy = chunkLength (Proxy :: Proxy (ShareInput B.ByteString))
++  {-# INLINE chunkLength #-}
+   chunkEmpty Proxy = chunkEmpty (Proxy :: Proxy (ShareInput B.ByteString))
++  {-# INLINE chunkEmpty #-}
+   take1_ s = second unShareInput <$> take1_ (ShareInput s)
++  {-# INLINE take1_ #-}
+   takeN_ n s = second unShareInput <$> takeN_ n (ShareInput s)
++  {-# INLINE takeN_ #-}
+   takeWhile_ p s = second unShareInput $ takeWhile_ p (ShareInput s)
++  {-# INLINE takeWhile_ #-}
+ 
+ instance Stream BL.ByteString where
+   type Token BL.ByteString = Token (ShareInput BL.ByteString)
+   type Tokens BL.ByteString = Tokens (ShareInput BL.ByteString)
+   tokenToChunk Proxy = tokenToChunk (Proxy :: Proxy (ShareInput BL.ByteString))
++  {-# INLINE tokenToChunk #-}
+   tokensToChunk Proxy = tokensToChunk (Proxy :: Proxy (ShareInput BL.ByteString))
++  {-# INLINE tokensToChunk #-}
+   chunkToTokens Proxy = chunkToTokens (Proxy :: Proxy (ShareInput BL.ByteString))
++  {-# INLINE chunkToTokens #-}
+   chunkLength Proxy = chunkLength (Proxy :: Proxy (ShareInput BL.ByteString))
++  {-# INLINE chunkLength #-}
+   chunkEmpty Proxy = chunkEmpty (Proxy :: Proxy (ShareInput BL.ByteString))
++  {-# INLINE chunkEmpty #-}
+   take1_ s = second unShareInput <$> take1_ (ShareInput s)
++  {-# INLINE take1_ #-}
+   takeN_ n s = second unShareInput <$> takeN_ n (ShareInput s)
++  {-# INLINE takeN_ #-}
+   takeWhile_ p s = second unShareInput $ takeWhile_ p (ShareInput s)
++  {-# INLINE takeWhile_ #-}
+ 
+ instance Stream T.Text where
+   type Token T.Text = Token (ShareInput T.Text)
+   type Tokens T.Text = Tokens (ShareInput T.Text)
+   tokenToChunk Proxy = tokenToChunk (Proxy :: Proxy (ShareInput T.Text))
++  {-# INLINE tokenToChunk #-}
+   tokensToChunk Proxy = tokensToChunk (Proxy :: Proxy (ShareInput T.Text))
++  {-# INLINE tokensToChunk #-}
+   chunkToTokens Proxy = chunkToTokens (Proxy :: Proxy (ShareInput T.Text))
++  {-# INLINE chunkToTokens #-}
+   chunkLength Proxy = chunkLength (Proxy :: Proxy (ShareInput T.Text))
++  {-# INLINE chunkLength #-}
+   chunkEmpty Proxy = chunkEmpty (Proxy :: Proxy (ShareInput T.Text))
++  {-# INLINE chunkEmpty #-}
+   take1_ s = second unShareInput <$> take1_ (ShareInput s)
++  {-# INLINE take1_ #-}
+   takeN_ n s = second unShareInput <$> takeN_ n (ShareInput s)
++  {-# INLINE takeN_ #-}
+   takeWhile_ p s = second unShareInput $ takeWhile_ p (ShareInput s)
++  {-# INLINE takeWhile_ #-}
+ 
+ instance Stream TL.Text where
+   type Token TL.Text = Token (ShareInput TL.Text)
+   type Tokens TL.Text = Tokens (ShareInput TL.Text)
+   tokenToChunk Proxy = tokenToChunk (Proxy :: Proxy (ShareInput TL.Text))
++  {-# INLINE tokenToChunk #-}
+   tokensToChunk Proxy = tokensToChunk (Proxy :: Proxy (ShareInput TL.Text))
++  {-# INLINE tokensToChunk #-}
+   chunkToTokens Proxy = chunkToTokens (Proxy :: Proxy (ShareInput TL.Text))
++  {-# INLINE chunkToTokens #-}
+   chunkLength Proxy = chunkLength (Proxy :: Proxy (ShareInput TL.Text))
++  {-# INLINE chunkLength #-}
+   chunkEmpty Proxy = chunkEmpty (Proxy :: Proxy (ShareInput TL.Text))
++  {-# INLINE chunkEmpty #-}
+   take1_ s = second unShareInput <$> take1_ (ShareInput s)
++  {-# INLINE take1_ #-}
+   takeN_ n s = second unShareInput <$> takeN_ n (ShareInput s)
++  {-# INLINE takeN_ #-}
+   takeWhile_ p s = second unShareInput $ takeWhile_ p (ShareInput s)
++  {-# INLINE takeWhile_ #-}
+ 
+ -- | Type class for inputs that can also be used for debugging.
+ --
+@@ -426,18 +459,23 @@ class (Stream s) => VisualStream s where
+ 
+ instance VisualStream String where
+   showTokens Proxy = stringPretty
++  tokensLength Proxy = stringLength
+ 
+ instance VisualStream B.ByteString where
+   showTokens Proxy = stringPretty . fmap (chr . fromIntegral)
++  tokensLength Proxy = stringLength . fmap (chr . fromIntegral)
+ 
+ instance VisualStream BL.ByteString where
+   showTokens Proxy = stringPretty . fmap (chr . fromIntegral)
++  tokensLength Proxy = stringLength . fmap (chr . fromIntegral)
+ 
+ instance VisualStream T.Text where
