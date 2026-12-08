@@ -1,0 +1,220 @@
+    CHECK(1 == vec[0]);
+    CHECK(2 == vec[1]);
+
+    flg->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+    vec = opt->as<std::vector<int>>();
+    CHECK(3 == vec[0]);
+    CHECK(vec.size() == 1);
+
+    flg->multi_option_policy(CLI::MultiOptionPolicy::Join);
+    CHECK("1\n2" == opt->as<std::string>());
+    flg->delimiter(',');
+    CHECK("1,2" == opt->as<std::string>());
+    flg->multi_option_policy(CLI::MultiOptionPolicy::Reverse)->expected(1, 300);
+    vec = opt->as<std::vector<int>>();
+    REQUIRE(vec.size() == 2U);
+    CHECK(2 == vec[0]);
+    CHECK(1 == vec[1]);
+}
+
+TEST_CASE_METHOD(TApp, "OneFlagShortWindows", "[app]") {
+    app.add_flag("-c,--count");
+    run();
+    CHECK(pr == pr2);
+}
+
+TEST_CASE_METHOD(TApp, "invalidDefault", "[app]") {
+    int pr{5};
+    auto *opt = app.add_option("-i", pr)
+                    ->expected(1)
+                    ->multi_option_policy(CLI::MultiOptionPolicy::Throw)
+                    ->delimiter(',')
+                    ->force_callback();
+    CHECK_THROWS(opt->default_val("4,6,2,8"));
+}
+
+TEST_CASE_METHOD(TApp, "TogetherInt", "[app]") {
+    int i{0};
+    app.add_option("-i,--int", i);
+    args = {"-i4"};
+    run();
+    CHECK(app.count("--int") == 1u);
+    CHECK(app.count("-i") == 1u);
+    CHECK(4 == i);
+    CHECK("4" == app["-i"]->as<std::string>());
+    CHECK(4.0 == app["--int"]->as<double>());
+}
+
+TEST_CASE_METHOD(TApp, "SepInt", "[app]") {
+    int i{0};
+    app.add_option("-i,--int", i);
+    args = {"-i", "4"};
+    run();
+
+    CHECK("one" == str);
+}
+
+TEST_CASE_METHOD(TApp, "JoinOpt", "[app]") {
+
+    std::string str;
+    app.add_option("--str", str)->multi_option_policy(CLI::MultiOptionPolicy::Join);
+
+    args = {"--str=one", "--str=two"};
+
+    run();
+
+    CHECK("one\ntwo" == str);
+}
+
+TEST_CASE_METHOD(TApp, "SumOpt", "[app]") {
+
+    int val = 0;
+    app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+
+    CHECK(val.front() == "string4");
+    CHECK(val.back() == "string3");
+    CHECK(opt1->get_multi_option_policy() == CLI::MultiOptionPolicy::Reverse);
+}
+
+TEST_CASE_METHOD(TApp, "JoinOpt2", "[app]") {
+
+    std::string str;
+    app.add_option("--str", str)->join();
+
+    args = {"--str=one", "--str=two"};
+
+    run();
+
+    CHECK("one\ntwo" == str);
+}
+
+TEST_CASE_METHOD(TApp, "TakeLastOptMulti", "[app]") {
+    std::vector<int> vals;
+    app.add_option("--long", vals)->expected(2)->take_last();
+
+
+// #209
+TEST_CASE_METHOD(TApp, "CustomUserSepParse", "[app]") {
+
+    std::vector<int> vals{1, 2, 3};
+    args = {"--idx", "1,2,3"};
+    auto *opt = app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2, 3}) == vals);
+    std::vector<int> vals2;
+    // check that the results vector gets the results in the same way
+    opt->results(vals2);
+    CHECK(vals == vals2);
+
+    app.remove_option(opt);
+
+    app.add_option("--idx", vals)->delimiter(',')->capture_default_str();
+    run();
+    CHECK(std::vector<int>({1, 2, 3}) == vals);
+}
+
+// #209
+TEST_CASE_METHOD(TApp, "DefaultUserSepParse", "[app]") {
+
+    std::vector<std::string> vals;
+    args = {"--idx", "1 2 3", "4 5 6"};
+    auto *opt = app.add_option("--idx", vals, "");
+    run();
+    CHECK(std::vector<std::string>({"1 2 3", "4 5 6"}) == vals);
+    opt->delimiter(',');
+    run();
+    CHECK(std::vector<std::string>({"1 2 3", "4 5 6"}) == vals);
+}
+
+// #209
+TEST_CASE_METHOD(TApp, "BadUserSepParse", "[app]") {
+
+    std::vector<int> vals;
+    app.add_option("--idx", vals);
+
+    args = {"--idx", "1;2;3"};
+
+    CHECK_THROWS_AS(run(), CLI::ConversionError);
+}
+
+// #209
+TEST_CASE_METHOD(TApp, "CustomUserSepParse2", "[app]") {
+
+    std::vector<int> vals{1, 2, 3};
+    args = {"--idx", "1,2,"};
+    auto *opt = app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+
+    app.remove_option(opt);
+
+    app.add_option("--idx", vals, "")->delimiter(',')->capture_default_str();
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+}
+
+TEST_CASE_METHOD(TApp, "CustomUserSepParseFunction", "[app]") {
+
+    std::vector<int> vals{1, 2, 3};
+    args = {"--idx", "1,2,3"};
+    app.add_option_function<std::vector<int>>("--idx", [&vals](std::vector<int> v) { vals = std::move(v); })
+        ->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2, 3}) == vals);
+}
+
+// delimiter removal
+TEST_CASE_METHOD(TApp, "CustomUserSepParseToggle", "[app]") {
+
+    std::vector<std::string> vals;
+    args = {"--idx", "1,2,3"};
+    auto *opt = app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<std::string>({"1", "2", "3"}) == vals);
+    opt->delimiter('\0');
+    run();
+    CHECK(std::vector<std::string>({"1,2,3"}) == vals);
+    opt->delimiter(',');
+    run();
+    CHECK(std::vector<std::string>({"1", "2", "3"}) == vals);
+}
+
+// #209
+TEST_CASE_METHOD(TApp, "CustomUserSepParse3", "[app]") {
+
+    std::vector<int> vals = {1, 2, 3};
+    args = {"--idx",
+            "1",
+            ","
+            "2"};
+    auto *opt = app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+    app.remove_option(opt);
+
+    app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+}
+
+// #209
+TEST_CASE_METHOD(TApp, "CustomUserSepParse4", "[app]") {
+
+    std::vector<int> vals;
+    args = {"--idx", "1,    2"};
+    auto *opt = app.add_option("--idx", vals)->delimiter(',')->capture_default_str();
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+
+    app.remove_option(opt);
+
+    app.add_option("--idx", vals)->delimiter(',');
+    run();
+    CHECK(std::vector<int>({1, 2}) == vals);
+}
+
+// #218
+TEST_CASE_METHOD(TApp, "CustomUserSepParse5", "[app]") {
+
+    std::vector<std::string> bar;
+    args = {"this", "is", "a", "test"};

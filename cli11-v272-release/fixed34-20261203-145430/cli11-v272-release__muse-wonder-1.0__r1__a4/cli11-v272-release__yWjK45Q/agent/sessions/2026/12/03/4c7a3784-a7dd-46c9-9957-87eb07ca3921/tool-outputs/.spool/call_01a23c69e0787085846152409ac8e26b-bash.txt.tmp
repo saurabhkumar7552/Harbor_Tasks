@@ -1,0 +1,142 @@
+
+    CHECK("one" == str);
+}
+
+TEST_CASE_METHOD(TApp, "JoinOpt", "[app]") {
+
+    std::string str;
+    app.add_option("--str", str)->multi_option_policy(CLI::MultiOptionPolicy::Join);
+
+    args = {"--str=one", "--str=two"};
+
+    run();
+
+    CHECK("one\ntwo" == str);
+}
+
+TEST_CASE_METHOD(TApp, "SumOpt", "[app]") {
+
+    int val = 0;
+    app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+
+    args = {"--val=1", "--val=4"};
+
+    run();
+
+    CHECK(5 == val);
+}
+
+TEST_CASE_METHOD(TApp, "SumOptFloat", "[app]") {
+
+    double val = NAN;
+    app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+
+    args = {"--val=1.3", "--val=-0.7"};
+
+    run();
+
+    CHECK(std::fabs(0.6 - val) <= std::numeric_limits<double>::epsilon());
+}
+
+TEST_CASE_METHOD(TApp, "SumOptString", "[app]") {
+
+    std::string val;
+    app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Sum);
+
+    args = {"--val=i", "--val=2"};
+
+    run();
+
+    CHECK("i2" == val);
+}
+
+TEST_CASE_METHOD(TApp, "ReverseOpt", "[app]") {
+
+    std::vector<std::string> val;
+    auto *opt1 = app.add_option("--val", val)->multi_option_policy(CLI::MultiOptionPolicy::Reverse);
+
+    args = {"--val=string1", "--val=string2", "--val", "string3", "string4"};
+
+    run();
+
+    CHECK(val.size() == 4U);
+
+    CHECK(val.front() == "string4");
+    CHECK(val.back() == "string1");
+
+    opt1->expected(1, 2);
+    run();
+    CHECK(val.size() == 2U);
+
+    CHECK(val.front() == "string4");
+    CHECK(val.back() == "string3");
+    CHECK(opt1->get_multi_option_policy() == CLI::MultiOptionPolicy::Reverse);
+}
+
+TEST_CASE_METHOD(TApp, "JoinOpt2", "[app]") {
+
+    std::string str;
+    app.add_option("--str", str)->join();
+
+    args = {"--str=one", "--str=two"};
+
+    run();
+
+    CHECK("one\ntwo" == str);
+}
+
+TEST_CASE_METHOD(TApp, "TakeLastOptMulti", "[app]") {
+    std::vector<int> vals;
+    app.add_option("--long", vals)->expected(2)->take_last();
+
+    args = {"--long", "1", "2", "3"};
+
+    run();
+
+    CHECK(std::vector<int>({2, 3}) == vals);
+}
+
+TEST_CASE_METHOD(TApp, "TakeLastOptMulti_alternative_path", "[app]") {
+    std::vector<int> vals;
+    app.add_option("--long", vals)->expected(2, -1)->take_last();
+
+    args = {"--long", "1", "2", "3"};
+
+    run();
+
+
+    // binary
+    CHECK("0b01101110010" == CLI::detail::convert_arg_for_ini("0b01101110010"));
+    // binary fail
+    CHECK("\"0b01102110010\"" == CLI::detail::convert_arg_for_ini("0b01102110010"));
+}
+
+TEST_CASE("StringBased: IniJoin", "[config]") {
+    std::vector<std::string> items = {"one", "two", "three four"};
+    std::string result = R"("one" "two" "three four")";
+
+    CHECK(result == CLI::detail::ini_join(items, ' ', '\0', '\0'));
+
+    result = R"(["one", "two", "three four"])";
+
+    CHECK(result == CLI::detail::ini_join(items));
+
+    result = R"({"one"; "two"; "three four"})";
+
+    CHECK(result == CLI::detail::ini_join(items, ';', '{', '}'));
+}
+
+TEST_CASE("StringBased: First", "[config]") {
+    std::stringstream ofile;
+
+    ofile << "one=three\n";
+    ofile << "two=four\n";
+
+    ofile.seekg(0, std::ios::beg);
+
+    std::vector<CLI::ConfigItem> output = CLI::ConfigINI().from_config(ofile);
+
+    CHECK(output.size() == 2u);
+    CHECK(output.at(0).name == "one");
+    CHECK(output.at(0).inputs.size() == 1u);
+    CHECK(output.at(0).inputs.at(0) == "three");
