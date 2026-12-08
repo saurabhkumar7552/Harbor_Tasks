@@ -1,0 +1,115 @@
+ readme.md                                          |   1 +
+ site/docs/dom.md                                   |   6 +-
+ site/docs/serialization.md                         | 132 ++++++-
+ site/docs/source-generation.md                     |  23 ++
+ .../TomlSerializerContextGenerator.cs              | 405 ++++++++++++++++++++-
+ src/Tomlyn/Helpers/TomlFormatHelper.cs             |  19 +-
+ src/Tomlyn/Model/TomlPropertiesMetadata.cs         |  15 +
+ src/Tomlyn/Parsing/Lexer.cs                        |   7 +-
+ src/Tomlyn/Parsing/TomlParser.cs                   |  15 +-
+ .../Internal/TomlBuiltInTypeInfoResolver.cs        |  76 ++++
+ .../Internal/TomlCollectionTypeInfos.cs            | 178 ++++++++-
+ .../Internal/TomlConverterTypeInfos.cs             |   2 +
+ .../Serialization/Internal/TomlModelTextWriter.cs  | 308 +++++++++++++---
+ .../Internal/TomlNullableTypeInfos.cs              |   4 +
+ .../Internal/TomlPolymorphicTypeInfo.cs            |   2 +
+ .../Internal/TomlReflectionTypeInfoResolver.cs     |  74 +++-
+ .../Internal/TomlSingleOrArrayCollectionHelper.cs  |  50 +++
+ .../TomlSourceGeneratedCollectionTypeInfos.cs      | 186 +++++++++-
+ src/Tomlyn/Serialization/TomlAttributes.cs         | 109 ++++++
+ .../Serialization/TomlPolymorphicTypeInfo.cs       |   3 +
+ src/Tomlyn/Serialization/TomlReader.cs             | 112 ++++++
+ src/Tomlyn/Serialization/TomlSerializerContext.cs  |  79 ++++
+ .../TomlSourceGenerationOptionsAttribute.cs        |   6 +
+ src/Tomlyn/Serialization/TomlWriter.cs             |  81 ++++-
+ src/Tomlyn/Text/CharHelper.cs                      |   6 +-
+ src/Tomlyn/TomlSerializerOptions.cs                |  23 +-
+ src/Tomlyn/TomlTypeInfo.cs                         |   5 +
+ 27 files changed, 1793 insertions(+), 134 deletions(-)
+---
+diff --git a/src/Tomlyn/Parsing/Lexer.cs b/src/Tomlyn/Parsing/Lexer.cs
+index e1a137a..20df5c1 100755
+--- a/src/Tomlyn/Parsing/Lexer.cs
++++ b/src/Tomlyn/Parsing/Lexer.cs
+@@ -1054,7 +1054,12 @@ namespace Tomlyn.Parsing
+                 return true;
+             }
+ 
+-            value = unchecked((long)accumulator);
++            if (accumulator > (ulong)long.MaxValue)
++            {
++                return false;
++            }
++
++            value = (long)accumulator;
+             return true;
+         }
+ 
+diff --git a/src/Tomlyn/Parsing/TomlParser.cs b/src/Tomlyn/Parsing/TomlParser.cs
+index 8a116b4..d4fd555 100755
+--- a/src/Tomlyn/Parsing/TomlParser.cs
++++ b/src/Tomlyn/Parsing/TomlParser.cs
+@@ -326,6 +326,8 @@ public sealed class TomlParser
+         private TomlSyntaxTriviaMetadata[]? _leadingTrivia;
+         private TomlSyntaxTriviaMetadata[]? _trailingTrivia;
+ 
++        private bool _lineHasContent;
++
+         private TomlParseEvent _pendingEvent;
+         private bool _hasPendingEvent;
+         private TomlSyntaxTriviaMetadata[]? _pendingLeadingTrivia;
+@@ -613,15 +615,22 @@ public sealed class TomlParser
+                 throw CreateException(CurrentSpan(), $"Expected `{expected.ToText() ?? expected.ToString()}` but was `{ToPrintable(_token)}`.");
+             }
+ 
+-            if (_captureTrivia && expected == TokenKind.NewLine && _pendingTrivia is { Count: > 0 })
++            if (_captureTrivia && expected == TokenKind.NewLine && _pendingTrivia is not null)
+             {
+-                var last = _pendingTrivia[_pendingTrivia.Count - 1];
+-                if (last.Kind == TokenKind.Comment)
++                var lastIsComment = _pendingTrivia.Count > 0 && _pendingTrivia[_pendingTrivia.Count - 1].Kind == TokenKind.Comment;
++                if (lastIsComment)
+                 {
+                     _pendingTrivia.Add(new TomlSyntaxTriviaMetadata(TokenKind.NewLine, _lexer.GetString(_token.Start.Offset, _token.End.Offset - _token.Start.Offset + 1) ?? "\n"));
+                 }
++                else if (!_lineHasContent && _containers.Count == 0)
++                {
++                    // A newline on an already-empty line is a blank line.
++                    _pendingTrivia.Add(new TomlSyntaxTriviaMetadata(TokenKind.NewLine, _lexer.GetString(_token.Start.Offset, _token.End.Offset - _token.Start.Offset + 1) ?? "\n"));
++                }
+             }
+ 
++            _lineHasContent = expected != TokenKind.NewLine;
++
+             _lexer.State = nextState;
+             NextToken();
+         }
+diff --git a/src/Tomlyn/Text/CharHelper.cs b/src/Tomlyn/Text/CharHelper.cs
+index c3f75e9..3a0623c 100755
+--- a/src/Tomlyn/Text/CharHelper.cs
++++ b/src/Tomlyn/Text/CharHelper.cs
+@@ -80,13 +80,13 @@ namespace Tomlyn.Text
+                 string? str = null;
+ 
+                 // Handle special characters for when multiline/spaces are allowed
++                var consumed = 1;
+                 if (allowNewLinesAndSpace)
+                 {
+                     if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                     {
+                         str = "\r\n";
+-                        i++;
+-                        c = '\n';
++                        consumed = 2;
+                     }
+                     else if (c == '\n')
+                     {
+@@ -113,6 +113,8 @@ namespace Tomlyn.Text
+                 {
+                     builder?.Append(c);
+                 }
++
++                i += consumed - 1;
+             }
+             return builder?.ToString() ?? text;
+         }

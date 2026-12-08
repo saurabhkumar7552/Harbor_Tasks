@@ -1,0 +1,458 @@
+2:using System.Collections.Immutable;
+3:using System.Collections.Generic;
+16:public sealed class TomlSerializerContextGenerator : IIncrementalGenerator
+42:    private static readonly DiagnosticDescriptor UnsupportedDictionaryKeyType = new(
+45:        messageFormat: "Type '{0}' contains member '{1}' of dictionary-like type '{2}' with non-string keys. TOML table keys must be strings.",
+98:    private const string TomlSerializerContextMetadataName = "Tomlyn.Serialization.TomlSerializerContext";
+99:    private const string TomlSerializableAttributeMetadataName = "Tomlyn.Serialization.TomlSerializableAttribute";
+100:    private const string TomlDerivedTypeMappingAttributeMetadataName = "Tomlyn.Serialization.TomlDerivedTypeMappingAttribute";
+101:    private const string JsonSerializableAttributeMetadataName = "System.Text.Json.Serialization.JsonSerializableAttribute";
+102:    private const string JsonSourceGenerationOptionsAttributeMetadataName = "System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute";
+103:    private const string JsonObjectCreationHandlingAttributeMetadataName = "System.Text.Json.Serialization.JsonObjectCreationHandlingAttribute";
+104:    private const string TomlSourceGenerationOptionsAttributeMetadataName = "Tomlyn.Serialization.TomlSourceGenerationOptionsAttribute";
+105:    private const string TomlConverterMetadataName = "Tomlyn.Serialization.TomlConverter";
+106:    private const string TomlSingleOrArrayAttributeMetadataName = "Tomlyn.Serialization.TomlSingleOrArrayAttribute";
+107:    private const string TomlOnSerializingMetadataName = "Tomlyn.Serialization.ITomlOnSerializing";
+108:    private const string TomlOnSerializedMetadataName = "Tomlyn.Serialization.ITomlOnSerialized";
+109:    private const string TomlOnDeserializingMetadataName = "Tomlyn.Serialization.ITomlOnDeserializing";
+110:    private const string TomlOnDeserializedMetadataName = "Tomlyn.Serialization.ITomlOnDeserialized";
+111:    private const string SetsRequiredMembersAttributeMetadataName = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
+113:    private static readonly SymbolDisplayFormat FullyQualifiedNullableFormat =
+115:            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+117:    private sealed class ContextModel
+121:            string namespaceName,
+122:            string typeName,
+123:            ImmutableArray<RootTypeModel> rootTypes,
+124:            ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings,
+126:            bool isValid,
+127:            bool usesJsonSerializable)
+140:        public string NamespaceName { get; }
+141:        public string TypeName { get; }
+142:        public ImmutableArray<RootTypeModel> RootTypes { get; }
+143:        public ImmutableArray<DerivedTypeMappingModel> DerivedTypeMappings { get; }
+145:        public bool IsValid { get; }
+146:        public bool UsesJsonSerializable { get; }
+149:    private sealed class RootTypeModel
+161:    private sealed class DerivedTypeMappingModel
+177:    private sealed class SourceGenOptions
+183:        public string? DictionaryKeyPolicyExpression { get; set; }
+189:        public int? MappingOrder { get; set; }
+190:        public int? DottedKeyHandling { get; set; }
+193:        public int? InlineTablePolicy { get; set; }
+194:        public int? TableArrayStyle { get; set; }
+195:        public ImmutableArray<ITypeSymbol> ConverterTypes { get; set; } = ImmutableArray<ITypeSymbol>.Empty;
+199:    private const bool DefaultPropertyNameCaseInsensitive = false;
+202:    private const int DefaultMappingOrder = 0;
+204:    private static bool GetEffectivePropertyNameCaseInsensitive(SourceGenOptions options) => options.PropertyNameCaseInsensitive ?? DefaultPropertyNameCaseInsensitive;
+206:    private static int GetEffectiveMappingOrder(SourceGenOptions options) => options.MappingOrder ?? DefaultMappingOrder;
+208:    private static bool ShouldThrowOnDuplicate(SourceGenOptions options) => (options.DuplicateKeyHandling ?? DefaultDuplicateKeyHandling) == 0;
+219:    public void Initialize(IncrementalGeneratorInitializationContext context)
+232:            var byMetadataName = new Dictionary<string, ContextModel>(StringComparer.Ordinal);
+267:        var roots = ImmutableArray.CreateBuilder<RootTypeModel>();
+268:        var derivedTypeMappings = ImmutableArray.CreateBuilder<DerivedTypeMappingModel>();
+287:                roots.Add(new RootTypeModel(typeSymbol, GetTypeInfoPropertyNameOverride(attribute)));
+309:            if (IsTomlSourceGenerationOptionsAttribute(attribute))
+311:                ApplyTomlSourceGenerationOptionsAttribute(attribute, options);
+329:            roots.ToImmutable(),
+330:            derivedTypeMappings.ToImmutable(),
+336:    private static void EmitContext(SourceProductionContext context, Compilation compilation, ContextModel model)
+354:        ValidateConverters(context, model);
+365:            .ToImmutableArray();
+368:        builder.AppendLine("// <auto-generated/>");
+371:        builder.AppendLine("using System.Collections.Generic;");
+383:        builder.Append("partial class ").Append(model.TypeName).AppendLine();
+386:        builder.Append("    private ").Append(model.TypeName).AppendLine("(TomlSerializerOptions options, bool _generated) : base(options) { }");
+400:        builder.AppendLine("    public override TomlTypeInfo? GetTypeInfo(Type type, TomlSerializerOptions options)");
+407:                .Append(GetTypeInfoPropertyName(type))
+426:    private static void EmitCreateDefaultOptions(StringBuilder builder, ContextModel model)
+441:            builder.AppendLine("        options = options with { Converters = converters };");
+449:        if (!string.IsNullOrEmpty(model.Options.DictionaryKeyPolicyExpression))
+451:            builder.Append("        options = options with { DictionaryKeyPolicy = ").Append(model.Options.DictionaryKeyPolicyExpression).AppendLine(" };");
+479:        if (model.Options.MappingOrder is not null && TryGetTomlMappingOrderPolicyExpression(model.Options.MappingOrder.Value, out var mappingOrderExpression))
+481:            builder.Append("        options = options with { MappingOrder = ").Append(mappingOrderExpression).AppendLine(" };");
+484:        if (model.Options.DottedKeyHandling is not null && TryGetTomlDottedKeyHandlingExpression(model.Options.DottedKeyHandling.Value, out var dottedKeyHandlingExpression))
+486:            builder.Append("        options = options with { DottedKeyHandling = ").Append(dottedKeyHandlingExpression).AppendLine(" };");
+514:        if (model.Options.InlineTablePolicy is not null && TryGetTomlInlineTablePolicyExpression(model.Options.InlineTablePolicy.Value, out var inlineTableExpression))
+516:            builder.Append("        options = options with { InlineTablePolicy = ").Append(inlineTableExpression).AppendLine(" };");
+519:        if (model.Options.TableArrayStyle is not null && TryGetTomlTableArrayStyleExpression(model.Options.TableArrayStyle.Value, out var tableArrayExpression))
+521:            builder.Append("        options = options with { TableArrayStyle = ").Append(tableArrayExpression).AppendLine(" };");
+529:    private static void EmitTypeInfoProperty(
+533:        ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings,
+536:        var propertyName = GetTypeInfoPropertyName(type);
+561:                builder.Append("        return CreateStringEnumTypeInfo<").Append(typeName).AppendLine(">(Options);");
+568:        else if (TryGetNullableUnderlyingType(type, out var nullableUnderlyingType))
+570:            builder.Append("        return CreateSourceGeneratedNullableTypeInfo<")
+576:            builder.Append("        return CreateSourceGeneratedArrayTypeInfo<")
+584:                builder.Append("        return CreateSourceGeneratedListTypeInfo<")
+590:                builder.Append("        return CreateSourceGeneratedListBackedEnumerableTypeInfo<")
+598:                builder.Append("        return CreateSourceGeneratedHashSetTypeInfo<")
+604:                builder.Append("        return CreateSourceGeneratedHashSetBackedEnumerableTypeInfo<")
+610:            else if (kind == SequenceKind.ImmutableArray)
+612:                builder.Append("        return CreateSourceGeneratedImmutableArrayTypeInfo<")
+616:            else if (kind == SequenceKind.ImmutableList)
+618:                builder.Append("        return CreateSourceGeneratedImmutableListTypeInfo<")
+622:            else if (kind == SequenceKind.ImmutableHashSet)
+624:                builder.Append("        return CreateSourceGeneratedImmutableHashSetTypeInfo<")
+633:        else if (TryGetDictionaryValueType(type, out var dictionaryValueType))
+635:            builder.Append("        return CreateSourceGeneratedDictionaryTypeInfo<")
+649:            builder.AppendLine("        var __derivedTypeInfoByDiscriminator = new global::System.Collections.Generic.Dictionary<string, global::Tomlyn.TomlTypeInfo>(global::System.StringComparer.Ordinal)");
+654:                builder.Append("            [\"").Append(EscapeStringLiteral(derived.Discriminator)).Append("\"] = ").Append(GetTypeInfoPropertyName(derived.Type)).AppendLine(",");
+663:                ? GetTypeInfoPropertyName(polymorphic.DefaultDerivedType)
+689:    private static void EmitPocoTypeInfo(StringBuilder builder, ContextModel model, ITypeSymbol type, PocoShape poco)
+691:        var propertyName = GetTypeInfoPropertyName(type);
+700:        builder.Append("    private sealed class __TomlTypeInfo_").Append(propertyName).Append(" : TomlTypeInfo<").Append(typeName).AppendLine(">");
+712:        builder.Append("        public override void Write(TomlWriter writer, ").Append(typeName).AppendLine(" value)");
+731:            builder.AppendLine("            global::System.Collections.Generic.HashSet<string>? __usedKeys = null;");
+734:            builder.Append("                __usedKeys = new global::System.Collections.Generic.HashSet<string>(").Append(usedKeysComparer).AppendLine(");");
+762:        static void EmitWriteSequence(StringBuilder builder, PocoShape poco, int[] indices, string? usedKeysVariable, SourceGenOptions options)
+768:                var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+774:        var mappingOrder = GetEffectiveMappingOrder(model.Options);
+785:            var extensionValueTypeInfo = GetTypeInfoPropertyName(extensionDataWrite.ValueType);
+787:            var dictionaryKeyPolicyExpression = model.Options.DictionaryKeyPolicyExpression;
+823:            var bufferedConstructor = constructor ?? new PocoConstructor(null, ImmutableArray<PocoConstructorParameter>.Empty, null, setsRequiredMembers: false);
+967:    private static void EmitNonPublicGetterAccessors(StringBuilder builder, PocoShape poco)
+977:            var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+994:    private static string GetMemberReadExpression(PocoMember member, string instanceExpression)
+1001:    private static void EmitPocoReadWithConstructor(
+1007:        string readReturnType,
+1008:        bool callsOnDeserializing,
+1009:        bool callsOnDeserialized,
+1010:        bool useObjectInitializerConstruction)
+1013:        var readNonNullableTypeName = typeName;
+1041:            var parameterTypeName = parameter.ParameterType.ToDisplayString(FullyQualifiedNullableFormat);
+1044:            builder.Append("            bool __argSeen").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
+1056:            var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+1059:            builder.Append("            bool __memberSeen").Append(i.ToString(CultureInfo.InvariantCulture)).AppendLine(" = false;");
+1065:            var extensionValueTypeName = extensionData.ValueType.ToDisplayString(FullyQualifiedNullableFormat);
+1066:            builder.Append("            global::System.Collections.Generic.Dictionary<string, ").Append(extensionValueTypeName).AppendLine(">? __extensionData = null;");
+1150:            if (parameter.LinkedMemberIndex >= 0 && parameter.LinkedMemberIndex < poco.Members.Length && poco.Members[parameter.LinkedMemberIndex].HasSingleOrArray)
+1153:                EmitSingleOrArrayReadAssignment(builder, parameter.ParameterType, "__arg" + i.ToString(CultureInfo.InvariantCulture), "                        ", "Member '" + EscapeStringLiteral(linkedMember.MemberName) + "' on '" + EscapeStringLiteral(typeName) + "' uses [TomlSingleOrArray]");
+1157:                builder.Append("                        __arg").Append(i.ToString(CultureInfo.InvariantCulture)).Append(" = _context.").Append(GetTypeInfoPropertyName(parameter.ParameterType)).AppendLine(".Read(reader)!;");
+1244:            if (!member.CanSet && !member.HasSingleOrArray)
+1252:            if (member.HasSingleOrArray)
+1254:                EmitSingleOrArrayReadAssignment(builder, member.Type, "__memberValue" + i.ToString(CultureInfo.InvariantCulture), "                        ", "Member '" + EscapeStringLiteral(member.MemberName) + "' on '" + EscapeStringLiteral(typeName) + "' uses [TomlSingleOrArray]");
+1258:                builder.Append("                        __memberValue").Append(i.ToString(CultureInfo.InvariantCulture)).Append(" = _context.").Append(GetTypeInfoPropertyName(member.Type)).AppendLine(".Read(reader)!;");
+1268:            builder.Append("                    __extensionData[name] = _context.").Append(GetTypeInfoPropertyName(extensionData.ValueType)).AppendLine(".Read(reader)!;");
+1280:            var actionsByHash = new Dictionary<ulong, List<(bool IsParameter, int Index, string KeyName)>>();
+1363:                    if (parameter.LinkedMemberIndex >= 0 && parameter.LinkedMemberIndex < poco.Members.Length && poco.Members[parameter.LinkedMemberIndex].HasSingleOrArray)
+1366:                        EmitSingleOrArrayReadAssignment(builder, parameter.ParameterType, "__arg" + action.Index.ToString(CultureInfo.InvariantCulture), "                                    ", "Member '" + EscapeStringLiteral(linkedMember.MemberName) + "' on '" + EscapeStringLiteral(typeName) + "' uses [TomlSingleOrArray]");
+1370:                        builder.Append("                                    __arg").Append(action.Index.ToString(CultureInfo.InvariantCulture)).Append(" = _context.").Append(GetTypeInfoPropertyName(parameter.ParameterType)).AppendLine(".Read(reader)!;");
+1458:                    if (!member.CanSet && !member.HasSingleOrArray)
+1465:                        if (member.HasSingleOrArray)
+1467:                            EmitSingleOrArrayReadAssignment(builder, member.Type, "__memberValue" + action.Index.ToString(CultureInfo.InvariantCulture), "                                    ", "Member '" + EscapeStringLiteral(member.MemberName) + "' on '" + EscapeStringLiteral(typeName) + "' uses [TomlSingleOrArray]");
+1471:                            builder.Append("                                    __memberValue").Append(action.Index.ToString(CultureInfo.InvariantCulture)).Append(" = _context.").Append(GetTypeInfoPropertyName(member.Type)).AppendLine(".Read(reader)!;");
+1494:            builder.Append("                        __extensionData[name] = _context.").Append(GetTypeInfoPropertyName(extensionData.ValueType)).AppendLine(".Read(reader)!;");
+1601:            var templateInitializerAssignments = ImmutableArray.CreateBuilder<string>();
+1602:            var finalInitializerAssignments = ImmutableArray.CreateBuilder<string>();
+1610:                    if (member.HasSingleOrArray)
+1612:                        var addCollectionExpression = GetSingleOrArrayAddCollectionExpression(member.Type, "__existing", "__memberValue" + i.ToString(CultureInfo.InvariantCulture) + "!");
+1619:                            .Append("' on '{value.GetType().FullName}' uses [TomlSingleOrArray] but the existing collection is null or cannot be populated.\");")
+1622:                        if (addCollectionExpression is null)
+1625:                                .Append("' on '{value.GetType().FullName}' uses [TomlSingleOrArray] but '")
+1626:                                .Append(EscapeStringLiteral(member.Type.ToDisplayString(FullyQualifiedNullableFormat)))
+1631:                            builder.Append("                _ = ").Append(addCollectionExpression).AppendLine(";");
+1668:                builder.Append("            ").Append(readNonNullableTypeName).AppendLine(" __template;");
+1669:                EmitPocoConstructionAssignment(builder, "__template", typeName, ctor.Parameters, templateInitializerAssignments.ToImmutable(), wrapConstructionErrors);
+1702:            builder.Append("            ").Append(readNonNullableTypeName).AppendLine(" value;");
+1703:            EmitPocoConstructionAssignment(builder, "value", typeName, ctor.Parameters, finalInitializerAssignments.ToImmutable(), wrapConstructionErrors);
+1729:            builder.Append("            ").Append(readNonNullableTypeName).AppendLine(" value;");
+1730:            EmitPocoConstructionAssignment(builder, "value", typeName, ctor.Parameters, ImmutableArray<string>.Empty, wrapConstructionErrors);
+1778:    private static void EmitPocoReadIntoExisting(
+1780:        string typeName,
+1782:        bool callsOnDeserializing,
+1783:        bool callsOnDeserialized,
+1918:    private static void EmitPocoConstructionAssignment(
+1920:        string targetName,
+1921:        string typeName,
+1922:        ImmutableArray<PocoConstructorParameter> parameters,
+1923:        ImmutableArray<string> initializerAssignments,
+1924:        bool wrapConstructionErrors)
+1926:        void EmitAssignmentBody(string indent)
+1986:    private static string GetSingleOrArrayPopulateConditionExpression(PocoMember member, SourceGenOptions options)
+1997:    private static bool TryGetSingleOrArrayElementType(ITypeSymbol type, out ITypeSymbol elementType, out bool isArray, out SequenceKind kind)
+2018:    private static bool CanPopulateSingleOrArraySequence(SequenceKind kind)
+2023:    private static string? GetSingleOrArrayCreateExpression(ITypeSymbol collectionType)
+2025:        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind))
+2030:        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+2031:        var readElementExpression = "_context." + GetTypeInfoPropertyName(elementType) + ".Read(reader)!";
+2042:            SequenceKind.ImmutableArray => "CreateSingleElementImmutableArray<" + elementTypeName + ">(" + readElementExpression + ")",
+2043:            SequenceKind.ImmutableList => "CreateSingleElementImmutableList<" + elementTypeName + ">(" + readElementExpression + ")",
+2044:            SequenceKind.ImmutableHashSet => "CreateSingleElementImmutableHashSet<" + elementTypeName + ">(" + readElementExpression + ")",
+2049:    private static string? GetSingleOrArrayCanPopulateExpression(ITypeSymbol collectionType, string existingExpression)
+2051:        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+2056:        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+2057:        return "CanPopulateSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ")";
+2060:    private static string? GetSingleOrArrayAddSingleExpression(ITypeSymbol collectionType, string existingExpression)
+2062:        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+2067:        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+2068:        var readElementExpression = "_context." + GetTypeInfoPropertyName(elementType) + ".Read(reader)!";
+2069:        return "AddSingleElementToSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ", " + readElementExpression + ")";
+2072:    private static string? GetSingleOrArrayAddCollectionExpression(ITypeSymbol collectionType, string existingExpression, string incomingExpression)
+2074:        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+2079:        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+2080:        return "AddCollectionToSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ", (global::System.Collections.Generic.IEnumerable<" + elementTypeName + ">)" + incomingExpression + ")";
+2083:    private static void EmitSingleOrArrayReadAssignment(StringBuilder builder, ITypeSymbol collectionType, string targetExpression, string indent, string errorPrefix)
+2085:        var collectionTypeName = collectionType.ToDisplayString(FullyQualifiedNullableFormat);
+2086:        var createExpression = GetSingleOrArrayCreateExpression(collectionType);
+2090:        builder.Append(indent).Append("    ").Append(targetExpression).Append(" = _context.").Append(GetTypeInfoPropertyName(collectionType)).AppendLine(".Read(reader)!;");
+2107:    private static void EmitRepeatedTableExtensionIntoTarget(StringBuilder builder, ITypeSymbol type, string existingExpression, string targetExpression, string indent)
+2109:        var typeName = type.ToDisplayString(FullyQualifiedNullableFormat);
+2112:        builder.Append(indent).Append("    var __tableExtension = _context.").Append(GetTypeInfoPropertyName(type)).Append(".ReadInto(reader, ").Append(existingExpression).AppendLine(");");
+2118:    private static void EmitRepeatedTableExtensionIntoReadOnlyMember(StringBuilder builder, PocoMember member, string indent)
+2121:        var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+2124:        builder.Append(indent).Append("    var __tableExtension = _context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".ReadInto(reader, ").Append(memberAccess).AppendLine(");");
+2136:    private static bool CanEmitTableHeaderExtension(ITypeSymbol type) => !type.IsValueType;
+2138:    private static void EmitSingleOrArrayMemberRead(StringBuilder builder, PocoMember member, string indent, SourceGenOptions options)
+2140:        var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+2142:        var populateCondition = GetSingleOrArrayPopulateConditionExpression(member, options);
+2143:        var errorPrefix = $"Member '{EscapeStringLiteral(member.MemberName)}' on '{{value.GetType().FullName}}' uses [TomlSingleOrArray]";
+2144:        var createExpression = GetSingleOrArrayCreateExpression(member.Type);
+2145:        var canPopulateExpression = GetSingleOrArrayCanPopulateExpression(member.Type, memberAccess + "!");
+2146:        var addSingleExpression = GetSingleOrArrayAddSingleExpression(member.Type, memberAccess + "!");
+2156:            builder.Append(indent).Append("            var __populated = _context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".ReadInto(reader, ").Append(memberAccess).AppendLine(");");
+2183:            builder.Append(indent).Append("            ").Append(memberAccess).Append(" = _context.").Append(GetTypeInfoPropertyName(member.Type)).AppendLine(".Read(reader)!;");
+2200:            builder.Append(indent).Append("        ").Append(memberAccess).Append(" = _context.").Append(GetTypeInfoPropertyName(member.Type)).AppendLine(".Read(reader)!;");
+2259:    private static void EmitMemberRead(StringBuilder builder, PocoMember member, int index, string indent, SourceGenOptions options)
+2261:        if (member.HasSingleOrArray)
+2263:            EmitSingleOrArrayMemberRead(builder, member, indent, options);
+2267:        var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+2268:        var typeInfoPropertyName = GetTypeInfoPropertyName(member.Type);
+2384:    private static void EmitRecoverableMemberRead(StringBuilder builder, PocoMember member, int index, string indent, SourceGenOptions options)
+2398:    private static void EmitMemberDispatch(StringBuilder builder, PocoShape poco, bool ignoreCase, SourceGenOptions options)
+2493:                var extensionValueTypeInfo = GetTypeInfoPropertyName(extensionData.ValueType);
+2509:        var membersByHash = new Dictionary<ulong, List<(int Index, PocoMember Member)>>();
+2642:            var extensionValueTypeInfo = GetTypeInfoPropertyName(extensionDataRead.ValueType);
+2661:    private static void EmitWriteMember(StringBuilder builder, PocoMember member, int index, string memberTypeName, bool canBeNull, string? usedKeysVariable, SourceGenOptions options)
+2668:        var defaultIsNull = member.Type.IsReferenceType || TryGetNullableUnderlyingType(member.Type, out _);
+2687:                builder.Append(writeIndent).Append("_context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".Write(writer, ").Append(localName).AppendLine(");");
+2697:            builder.Append(openIndent).Append("_context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".Write(writer, ").Append(localName).AppendLine(");");
+2709:                builder.Append(openIndent).Append("if (!global::System.Collections.Generic.EqualityComparer<")
+2724:            builder.Append(writeIndent).Append("_context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".Write(writer, ").Append(writeArgument).AppendLine(");");
+2735:        builder.Append(openIndent).Append("_context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".Write(writer, ").Append(writeArgument).AppendLine(");");
+2738:    private static bool CanBeNull(ITypeSymbol type)
+2745:        return TryGetNullableUnderlyingType(type, out _);
+2748:    private static string GetDefaultLiteral(ITypeSymbol type)
+2750:        return type.IsReferenceType && type.NullableAnnotation != NullableAnnotation.Annotated
+2755:    private static bool TryGetNullableUnderlyingType(ITypeSymbol type, out ITypeSymbol underlyingType)
+2761:            named.ConstructedFrom.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != "global::System.Nullable<T>")
+2770:    private static ImmutableArray<ITypeSymbol> ExpandTypeGraph(
+2773:        ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings)
+2795:            if (TryGetNullableUnderlyingType(current, out var nullableUnderlyingType))
+2825:            if (TryGetDictionaryValueType(current, out var dictionaryValueType))
+2839:                    if (TryGetDictionaryKeyValueTypes(member.Type, out var dictKey, out var dictValue) &&
+2843:                            UnsupportedDictionaryKeyType,
+2926:        return list.ToImmutableArray();
+2929:    private static bool ValidateRootAttributes(SourceProductionContext context, ContextModel model)
+2952:    private static bool HasPolymorphismAttributes(INamedTypeSymbol type)
+2969:    private static bool HasPolymorphismConfiguration(INamedTypeSymbol type, ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings)
+2987:    private static bool IsSupportedMemberType(ITypeSymbol type, ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings)
+2989:        if (TryGetNullableUnderlyingType(type, out var nullableUnderlyingType))
+3010:        if (TryGetDictionaryKeyValueTypes(type, out var dictKeyType, out var dictValueType))
+3041:    private sealed class PocoMember
+3043:        public PocoMember(string memberName, string serializedName, ITypeSymbol type, ITypeSymbol declaringType, int order, WriteIgnoreKind writeIgnore, bool isIgnoredOnRead, ObjectCreationHandlingKind objectCreationHandling, bool hasExplicitObjectCreationHandling, bool hasSingleOrArray, bool isRequired, bool isCompilerRequired, bool canSet, bool isInitOnly, bool isField, string? getterAccessorName)
+3054:            HasSingleOrArray = hasSingleOrArray;
+3063:        public string MemberName { get; }
+3064:        public string SerializedName { get; }
+3069:        public bool IsIgnoredOnRead { get; }
+3071:        public bool HasExplicitObjectCreationHandling { get; }
+3072:        public bool HasSingleOrArray { get; }
+3073:        public bool IsRequired { get; }
+3074:        public bool IsCompilerRequired { get; }
+3075:        public bool CanSet { get; }
+3076:        public bool IsInitOnly { get; }
+3077:        public bool IsField { get; }
+3081:    private sealed class PocoExtensionData
+3083:        public PocoExtensionData(string memberName, ITypeSymbol memberType, ITypeSymbol valueType, string createExpression, bool canSet, bool isInitOnly, bool isCompilerRequired)
+3094:        public string MemberName { get; }
+3097:        public string CreateExpression { get; }
+3098:        public bool CanSet { get; }
+3099:        public bool IsInitOnly { get; }
+3100:        public bool IsCompilerRequired { get; }
+3103:    private sealed class PocoConstructor
+3105:        public PocoConstructor(IMethodSymbol? constructor, ImmutableArray<PocoConstructorParameter> parameters, string? errorMessage, bool setsRequiredMembers)
+3114:        public ImmutableArray<PocoConstructorParameter> Parameters { get; }
+3116:        public bool SetsRequiredMembers { get; }
+3117:        public bool IsValid => ErrorMessage is null && Constructor is not null;
+3123:            string keyName,
+3124:            string parameterName,
+3126:            bool hasDefaultValue,
+3138:        public string KeyName { get; }
+3139:        public string ParameterName { get; }
+3141:        public bool HasDefaultValue { get; }
+3146:    private sealed class PocoShape
+3148:        public PocoShape(ImmutableArray<PocoMember> members, PocoExtensionData? extensionData, PocoConstructor? constructor, bool requiresGeneratedObjectInitializer)
+3156:        public ImmutableArray<PocoMember> Members { get; }
+3159:        public bool RequiresGeneratedObjectInitializer { get; }
+3162:    private static bool RequiresGeneratedObjectInitializer(
+3163:        ImmutableArray<PocoMember> members,
+3166:        bool parameterlessConstructorSetsRequiredMembers)
+3183:    private sealed class PolymorphicDerivedType
+3195:    private sealed class PolymorphicShape
+3197:        public PolymorphicShape(string? discriminatorPropertyName, ImmutableArray<PolymorphicDerivedType> derivedTypes, ITypeSymbol? defaultDerivedType, int? unknownDerivedTypeHandlingOverride)
+3206:        public ImmutableArray<PolymorphicDerivedType> DerivedTypes { get; }
+3253:        public IgnoreBehavior(bool ignoreAlways, bool ignoreOnRead, WriteIgnoreKind writeIgnore)
+3260:        public bool IgnoreAlways { get; }
+3261:        public bool IgnoreOnRead { get; }
+3265:    private static bool TryGetPocoShape(SourceProductionContext context, ContextModel model, ITypeSymbol type, out PocoShape shape)
+3269:        if (TryGetNullableUnderlyingType(type, out _))
+3281:            TryGetDictionaryKeyValueTypes(type, out _, out _))
+3351:        var members = ImmutableArray.CreateBuilder<PocoMember>();
+3378:            var hasSingleOrArray = HasAttribute(member, TomlSingleOrArrayAttributeMetadataName);
+3407:                        "Extension data members must be dictionary-like with string keys (for example IDictionary<string, object> or TomlTable)."));
+3418:                        "Extension data members must be instantiable (public parameterless constructor) or use an interface type such as IDictionary<string, TValue>."));
+3435:            members.Add(new PocoMember(member.Name, serializedName, member.Type, member.ContainingType, order, ignore.WriteIgnore, ignore.IgnoreOnRead, objectCreationHandling, hasExplicitObjectCreationHandling, hasSingleOrArray, required, isCompilerRequired, canSet, isInitOnly, isField: false, getterAccessorName));
+3465:                        "Extension data members must be dictionary-like with string keys (for example IDictionary<string, object> or TomlTable)."));
+3476:                        "Extension data members must be instantiable (public parameterless constructor) or use an interface type such as IDictionary<string, TValue>."));
+3497:            var hasSingleOrArray = HasAttribute(member, TomlSingleOrArrayAttributeMetadataName);
+3511:            members.Add(new PocoMember(member.Name, serializedName, member.Type, member.ContainingType, order, ignore.WriteIgnore, ignore.IgnoreOnRead, objectCreationHandling, hasExplicitObjectCreationHandling, hasSingleOrArray, required, member.IsRequired, canSet, isInitOnly: false, isField: true, getterAccessorName));
+3517:            constructorModel = new PocoConstructor(null, ImmutableArray<PocoConstructorParameter>.Empty, constructorError, setsRequiredMembers: false);
+3524:                var memberIndexByClrName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+3525:                var membersSoFar = members.ToImmutable();
+3533:                var parameters = ImmutableArray.CreateBuilder<PocoConstructorParameter>(selectedConstructor.Parameters.Length);
+3561:                constructorModel = new PocoConstructor(selectedConstructor, parameters.ToImmutable(), constructorError, setsRequiredMembers);
+3570:            constructorModel = new PocoConstructor(selectedConstructor, ImmutableArray<PocoConstructorParameter>.Empty, constructorError, setsRequiredMembers);
+3573:        var finalMembers = members.ToImmutable();
+3621:    private static bool IsAccessibleFromGeneratedContext(Accessibility accessibility)
+3626:    private static bool TryGetPolymorphicShape(
+3629:        ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings,
+3632:        bool reportDiagnostics = true)
+3658:                    if (kvp.Key == "TypeDiscriminatorPropertyName" && kvp.Value.Value is string s && !string.IsNullOrEmpty(s))
+3676:                    if (kvp.Key == "TypeDiscriminatorPropertyName" && kvp.Value.Value is string s && !string.IsNullOrEmpty(s))
+3689:        var derived = ImmutableArray.CreateBuilder<PolymorphicDerivedType>();
+3745:                        string s => s,
+3804:                    string s => s,
+3843:        shape = new PolymorphicShape(discriminatorPropertyName, derived.ToImmutable(), defaultDerivedType, resolvedUnknownHandling);
+3846:        void AddStrictDerivedType(ITypeSymbol derivedType, string discriminator)
+3882:        void TryAddLowerPrecedenceDefaultDerivedType(ITypeSymbol derivedType)
+3898:        void TryAddLowerPrecedenceDerivedType(ITypeSymbol derivedType, string discriminator)
+3915:        bool ValidateDerivedType(ITypeSymbol derivedType, string? discriminator)
+3963:    private static bool CanAddLowerPrecedenceMapping(
+3983:    private static bool IsAssignableTo(ITypeSymbol derivedType, ITypeSymbol baseType)
+4014:    private static bool IsRequired(ISymbol member)
+4026:    private static bool IsExtensionData(ISymbol member)
+4032:    private static bool TryGetExtensionDataValueType(ITypeSymbol type, out ITypeSymbol valueType)
+4041:        static bool IsStringDictionaryInterface(INamedTypeSymbol iface, out ITypeSymbol dictionaryValueType)
+4049:            if (iface.ConstructedFrom.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) != "global::System.Collections.Generic.IDictionary<TKey, TValue>")
+4063:        if (IsStringDictionaryInterface(named, out var directValueType))
+4071:            if (IsStringDictionaryInterface(iface, out var ifaceValueType))
+4081:    private static bool TryGetExtensionDataCreateExpression(ITypeSymbol memberType, ITypeSymbol valueType, out string createExpression)
+4085:        var memberTypeNoOuterNullability = memberType.WithNullableAnnotation(NullableAnnotation.NotAnnotated);
+4087:        var memberTypeName = memberTypeNoOuterNullability.ToDisplayString(FullyQualifiedNullableFormat);
+4113:            var valueTypeName = valueType.ToDisplayString(FullyQualifiedNullableFormat);
+4114:            createExpression = $"new global::System.Collections.Generic.Dictionary<string, {valueTypeName}>()";
+4121:    private static string GetConstructorParameterKeyName(string parameterName, string? namingPolicyExpression)
+4131:    private static bool TryGetDefaultValueExpression(ITypeSymbol type, object? value, out string expression)
+4137:            if (type.IsReferenceType || TryGetNullableUnderlyingType(type, out _))
+4176:        if (type.SpecialType == SpecialType.System_String && value is string s)
+4182:        if (type.SpecialType == SpecialType.System_Boolean && value is bool bval)
+4272:    private static bool TryGetArrayElementType(ITypeSymbol type, out ITypeSymbol elementType)
+4290:        ImmutableArray = 4,
+4291:        ImmutableList = 5,
+4292:        ImmutableHashSet = 6,
+4295:    private static bool TryGetSequenceElementType(ITypeSymbol type, out ITypeSymbol elementType, out SequenceKind kind)
+4306:        if (constructedFrom == "global::System.Collections.Generic.List<T>")
+4313:        if (constructedFrom == "global::System.Collections.Generic.HashSet<T>")
+4320:        if (constructedFrom == "global::System.Collections.Generic.ISet<T>")
+4327:        if (constructedFrom == "global::System.Collections.Immutable.ImmutableArray<T>")
+4330:            kind = SequenceKind.ImmutableArray;
+4334:        if (constructedFrom == "global::System.Collections.Immutable.ImmutableList<T>")
+4337:            kind = SequenceKind.ImmutableList;
+4341:        if (constructedFrom == "global::System.Collections.Immutable.ImmutableHashSet<T>")
+4344:            kind = SequenceKind.ImmutableHashSet;
+4349:            "global::System.Collections.Generic.IEnumerable<T>" or
+4350:            "global::System.Collections.Generic.ICollection<T>" or
+4351:            "global::System.Collections.Generic.IReadOnlyCollection<T>" or
+4352:            "global::System.Collections.Generic.IList<T>" or
+4353:            "global::System.Collections.Generic.IReadOnlyList<T>")
+4363:    private static bool TryGetDictionaryKeyValueTypes(ITypeSymbol type, out ITypeSymbol keyType, out ITypeSymbol valueType)
+4375:            "global::System.Collections.Generic.Dictionary<TKey, TValue>" and not
+4376:            "global::System.Collections.Generic.IDictionary<TKey, TValue>" and not
+4377:            "global::System.Collections.Generic.IReadOnlyDictionary<TKey, TValue>")
+4387:    private static bool TryGetDictionaryValueType(ITypeSymbol type, out ITypeSymbol valueType)
+4390:        if (!TryGetDictionaryKeyValueTypes(type, out var keyType, out var innerValueType))
+4404:    private static bool HasJsonStringEnumConverterAttribute(ITypeSymbol type)
+4425:    private static bool IsJsonStringEnumConverter(ITypeSymbol converterType)
+4440:    private static bool HasAttribute(ISymbol symbol, string attributeMetadataName)
+4443:    private static bool TryGetAttribute(ISymbol symbol, string attributeMetadataName, out AttributeData attribute)
+4481:    private static bool ImplementsInterface(ITypeSymbol type, string interfaceMetadataName)
+4499:    private static string GetSerializedName(ISymbol member, string memberName, string? namingPolicyExpression)
+4503:            tomlAttr.ConstructorArguments[0].Value is string tomlName)
+4510:            jsonAttr.ConstructorArguments[0].Value is string jsonName)
+4573:    private static bool TryConvertKnownName(string name, string namingPolicyExpression, out string converted)
+4677:    private static bool IsBuiltInType(ITypeSymbol type)
+4726:            "global::Tomlyn.Model.TomlTableArray";
+4729:    private static string GetTypeInfoPropertyName(ITypeSymbol type)
+4737:            return SanitizeIdentifier(GetTypeInfoPropertyName(array.ElementType) + suffix);
+4743:            var args = string.Concat(named.TypeArguments.Select(static a => GetTypeInfoPropertyName(a)));
+4750:    private static bool TryGetCustomTypeInfoPropertyName(ContextModel model, ITypeSymbol type, out string propertyName)
+4765:    private static string SanitizeIdentifier(string name)
+4790:    private static bool DerivesFromTomlSerializerContext(INamedTypeSymbol symbol)
+4803:    private static bool IsJsonSerializableAttribute(AttributeData attribute)
+4806:    private static bool IsTomlSerializableAttribute(AttributeData attribute)
+4809:    private static bool TryCreateDerivedTypeMappingModel(AttributeData attribute, out DerivedTypeMappingModel model)
+4832:                string s => s,
+4843:    private static string? GetTypeInfoPropertyNameOverride(AttributeData attribute)
+4847:            if (namedArgument.Key == "TypeInfoPropertyName" && namedArgument.Value.Value is string propertyName)
+4856:    private static bool IsJsonSourceGenerationOptionsAttribute(AttributeData attribute)
+4859:    private static bool IsTomlSourceGenerationOptionsAttribute(AttributeData attribute)
+4860:        => attribute.AttributeClass?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::" + TomlSourceGenerationOptionsAttributeMetadataName;
+4862:    private static ImmutableArray<DerivedTypeMappingModel> ValidateDerivedTypeMappings(SourceProductionContext context, ContextModel model)
+4864:        var builder = ImmutableArray.CreateBuilder<DerivedTypeMappingModel>(model.DerivedTypeMappings.Length);
+4915:        return builder.ToImmutable();
+4918:    private static void ApplyJsonSourceGenerationOptionsAttribute(AttributeData attribute, SourceGenOptions options)
+4929:                case "DictionaryKeyPolicy":
+4930:                    options.DictionaryKeyPolicyExpression ??= ToJsonNamingPolicyExpression(value);
+4936:                    if (options.PropertyNameCaseInsensitive is null && value.Value is bool pnci) options.PropertyNameCaseInsensitive = pnci;
+4942:    private static void ApplyTomlSourceGenerationOptionsAttribute(AttributeData attribute, SourceGenOptions options)
+4951:                    if (value.Value is bool wi) options.WriteIndented = wi;
+4960:                    if (value.Value is bool pnci) options.PropertyNameCaseInsensitive = pnci;
+4965:                case "DictionaryKeyPolicy":
+4966:                    options.DictionaryKeyPolicyExpression = ToJsonNamingPolicyExpression(value);
+4980:                case "MappingOrder":
+4981:                    if (value.Value is int mappingOrder) options.MappingOrder = mappingOrder;
+4983:                case "DottedKeyHandling":
+4984:                    if (value.Value is int dottedKeyHandling) options.DottedKeyHandling = dottedKeyHandling;
+4990:                    if (value.Value is string rootValueKeyName) options.RootValueKeyName = rootValueKeyName;
+4992:                case "InlineTablePolicy":
+4993:                    if (value.Value is int inlineTablePolicy) options.InlineTablePolicy = inlineTablePolicy;
+4995:                case "TableArrayStyle":
+4996:                    if (value.Value is int tableArrayStyle) options.TableArrayStyle = tableArrayStyle;
+4998:                case "Converters":
+5001:                        var converterTypes = ImmutableArray.CreateBuilder<ITypeSymbol>();
+5010:                        options.ConverterTypes = converterTypes.ToImmutable();
+5017:    private static void ValidateConverters(SourceProductionContext context, ContextModel model)
+5033:                context.ReportDiagnostic(Diagnostic.Create(InvalidConverterType, model.ContextSymbol.Locations.FirstOrDefault(), type.ToDisplayString(), "Converters must be classes."));
+5039:                context.ReportDiagnostic(Diagnostic.Create(InvalidConverterType, model.ContextSymbol.Locations.FirstOrDefault(), type.ToDisplayString(), "Converters must not be abstract."));
+5045:                context.ReportDiagnostic(Diagnostic.Create(InvalidConverterType, model.ContextSymbol.Locations.FirstOrDefault(), type.ToDisplayString(), $"Converters must derive from {TomlConverterMetadataName}."));
+5051:                context.ReportDiagnostic(Diagnostic.Create(InvalidConverterType, model.ContextSymbol.Locations.FirstOrDefault(), type.ToDisplayString(), "Converters must have a public parameterless constructor."));
+5056:    private static void ValidateSourceGenerationOptions(SourceProductionContext context, ContextModel model)
+5082:        ValidateEnumOption(context, model, "MappingOrder", model.Options.MappingOrder, TryGetTomlMappingOrderPolicyExpression, v => model.Options.MappingOrder = v);
+5083:        ValidateEnumOption(context, model, "DottedKeyHandling", model.Options.DottedKeyHandling, TryGetTomlDottedKeyHandlingExpression, v => model.Options.DottedKeyHandling = v);
+5085:        ValidateEnumOption(context, model, "InlineTablePolicy", model.Options.InlineTablePolicy, TryGetTomlInlineTablePolicyExpression, v => model.Options.InlineTablePolicy = v);
+5086:        ValidateEnumOption(context, model, "TableArrayStyle", model.Options.TableArrayStyle, TryGetTomlTableArrayStyleExpression, v => model.Options.TableArrayStyle = v);
+5099:    private delegate bool TryGetEnumExpression(int value, out string expression);
+5101:    private static void ValidateEnumOption(
+5104:        string optionName,
+5127:    private static bool DerivesFrom(INamedTypeSymbol symbol, string baseTypeMetadataName)
+5159:    private static bool TryGetTomlIgnoreConditionExpression(int value, out string expression)
+5175:    private static bool TryGetJsonObjectCreationHandlingExpression(int value, out string expression)
+5187:    private static bool TryGetTomlDuplicateKeyHandlingExpression(int value, out string expression)
+5199:    private static bool TryGetTomlMappingOrderPolicyExpression(int value, out string expression)
+5203:            0 => "global::Tomlyn.TomlMappingOrderPolicy.Declaration",
+5204:            1 => "global::Tomlyn.TomlMappingOrderPolicy.Alphabetical",
+5205:            2 => "global::Tomlyn.TomlMappingOrderPolicy.OrderThenDeclaration",
+5206:            3 => "global::Tomlyn.TomlMappingOrderPolicy.OrderThenAlphabetical",
+5213:    private static bool TryGetTomlDottedKeyHandlingExpression(int value, out string expression)
+5217:            0 => "global::Tomlyn.TomlDottedKeyHandling.Literal",
+5218:            1 => "global::Tomlyn.TomlDottedKeyHandling.Expand",
+5225:    private static bool TryGetTomlRootValueHandlingExpression(int value, out string expression)
+5237:    private static bool TryGetTomlNewLineKindExpression(int value, out string expression)
+5249:    private static bool TryGetTomlInlineTablePolicyExpression(int value, out string expression)
+5253:            0 => "global::Tomlyn.TomlInlineTablePolicy.Never",
+5254:            1 => "global::Tomlyn.TomlInlineTablePolicy.WhenSmall",
+5255:            2 => "global::Tomlyn.TomlInlineTablePolicy.Always",
+5262:    private static bool TryGetTomlTableArrayStyleExpression(int value, out string expression)
+5266:            0 => "global::Tomlyn.TomlTableArrayStyle.Headers",
+5267:            1 => "global::Tomlyn.TomlTableArrayStyle.InlineArrayOfTables",
+5274:    private static string EscapeStringLiteral(string value)
+5277:    private static ulong ComputePropertyNameHash56(string value)

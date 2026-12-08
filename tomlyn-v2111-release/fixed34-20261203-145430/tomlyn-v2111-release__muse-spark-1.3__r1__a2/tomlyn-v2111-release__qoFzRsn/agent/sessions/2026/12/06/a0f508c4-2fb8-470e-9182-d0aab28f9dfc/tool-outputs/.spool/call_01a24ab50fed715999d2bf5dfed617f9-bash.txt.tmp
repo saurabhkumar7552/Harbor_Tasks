@@ -1,0 +1,151 @@
+internal sealed class TomlSingleOrArrayCollectionHelper
+{
+    private readonly Dictionary<Type, CollectionHandler?> _handlers = new();
+
+    public static bool CanPopulateCollection<T>(object existingValue)
+    {
+        ArgumentGuard.ThrowIfNull(existingValue, nameof(existingValue));
+        return existingValue is ICollection<T>;
+    }
+
+    public static object AddSingleElementToCollection<T>(object existingValue, T element)
+    {
+        ArgumentGuard.ThrowIfNull(existingValue, nameof(existingValue));
+
+        var collection = existingValue as ICollection<T>
+            ?? throw new InvalidOperationException($"Existing collection '{existingValue.GetType().FullName}' does not support population.");
+        collection.Add(element);
+        return existingValue;
+    }
+
+    public static object AddCollectionToExisting<T>(object existingValue, IEnumerable<T> incomingCollection)
+    {
+        ArgumentGuard.ThrowIfNull(existingValue, nameof(existingValue));
+        ArgumentGuard.ThrowIfNull(incomingCollection, nameof(incomingCollection));
+
+        var collection = existingValue as ICollection<T>
+            ?? throw new InvalidOperationException($"Existing collection '{existingValue.GetType().FullName}' does not support population.");
+        foreach (var item in incomingCollection)
+        {
+            collection.Add(item);
+        }
+
+        return existingValue;
+    }
+
+    public static T[] CreateSingleElementArray<T>(T element) => new[] { element };
+
+    public static List<T> CreateSingleElementList<T>(T element) => new() { element };
+
+    public static HashSet<T> CreateSingleElementHashSet<T>(T element) => new() { element };
+
+    public static ImmutableArray<T> CreateSingleElementImmutableArray<T>(T element) => ImmutableArray.Create(element);
+
+    public static ImmutableList<T> CreateSingleElementImmutableList<T>(T element) => ImmutableList.Create(element);
+
+    public static ImmutableHashSet<T> CreateSingleElementImmutableHashSet<T>(T element) => ImmutableHashSet.Create(element);
+
+    /// <summary>
+    /// Creates a custom concrete collection with a single element.
+    /// </summary>
+    public static TCollection CreateSingleElementCustomCollection<TCollection, TElement>(TElement element)
+        where TCollection : ICollection<TElement>, new()
+    {
+        var collection = new TCollection();
+        collection.Add(element);
+        return collection;
+    }
+
+===
+    public abstract object? ReadAsObject(TomlReader reader);
+
+    /// <summary>
+    /// Reads a value from an existing TOML reader, populating an existing CLR instance when supported.
+    /// </summary>
+    /// <remarks>
+    /// The return value is the effective deserialized value for the caller to use. Implementations can return the
+    /// original populated instance or a replacement value. Returning the effective value is required for populate
+    /// scenarios involving structs and nullable value types, where a modified copy must be reassigned by the caller.
+    /// The default implementation ignores <paramref name="existingValue"/> and falls back to
+    /// <see cref="ReadAsObject(TomlReader)"/>, which preserves replace semantics for metadata that does not support
+    /// in-place population.
+    /// </remarks>
+    /// <param name="reader">The TOML reader positioned at the value to read.</param>
+    /// <param name="existingValue">The existing CLR value to populate, if any.</param>
+    /// <returns>The populated or replacement value.</returns>
+    public virtual object? ReadInto(TomlReader reader, object? existingValue)
+    {
+        ArgumentGuard.ThrowIfNull(reader, nameof(reader));
+        return ReadAsObject(reader);
+    }
+}
+
+/// <summary>
+/// Represents metadata and operations for a specific serializable type.
+/// </summary>
+/// <typeparam name="T">The represented CLR type.</typeparam>
+public abstract class TomlTypeInfo<T> : TomlTypeInfo
+{
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TomlTypeInfo{T}"/> class.
+    /// </summary>
+    /// <param name="options">The options associated with the metadata.</param>
+    protected TomlTypeInfo(TomlSerializerOptions options)
+        : base(typeof(T), options)
+    {
+    }
+
+    /// <summary>
+    /// Writes a value to an existing TOML writer.
+    /// </summary>
+    public abstract void Write(TomlWriter writer, T value);
+
+    /// <summary>
+    /// Reads a value from an existing TOML reader.
+    /// </summary>
+    public abstract T? Read(TomlReader reader);
+
+    /// <inheritdoc />
+    public sealed override void Write(TomlWriter writer, object? value)
+    {
+===
+15:using Tomlyn.Serialization.Converters;
+187:                TryCreateMemberConverter(property, property.PropertyType, options),
+238:                TryCreateMemberConverter(field, field.FieldType, options),
+296:    private static TomlConverter? TryCreateMemberConverter(MemberInfo member, Type memberType, TomlSerializerOptions options)
+298:        var tomlConverter = member.GetCustomAttribute<TomlConverterAttribute>(inherit: true);
+299:        if (tomlConverter is not null)
+301:            return CreateConverterFromAttribute(tomlConverter.ConverterType, memberType, options);
+304:        var jsonConverter = member.GetCustomAttribute<JsonConverterAttribute>(inherit: true);
+305:        if (jsonConverter is not null && jsonConverter.ConverterType is not null)
+307:            if (memberType.IsEnum && IsJsonStringEnumConverter(jsonConverter.ConverterType))
+309:                return TomlStringEnumConverter.Instance;
+312:            return CreateConverterFromAttribute(jsonConverter.ConverterType, memberType, options);
+318:    private static bool IsJsonStringEnumConverter(Type converterType)
+320:        if (converterType.FullName == "System.Text.Json.Serialization.JsonStringEnumConverter")
+326:            converterType.GetGenericTypeDefinition().FullName == "System.Text.Json.Serialization.JsonStringEnumConverter`1";
+329:    private static TomlConverter CreateConverterFromAttribute(Type converterType, Type typeToConvert, TomlSerializerOptions options)
+331:        if (!typeof(TomlConverter).IsAssignableFrom(converterType))
+333:            throw new TomlException($"Converter type '{converterType.FullName}' must derive from '{typeof(TomlConverter).FullName}'.");
+338:            throw new TomlException($"Converter type '{converterType.FullName}' must declare a public parameterless constructor.");
+341:        TomlConverter converter;
+344:            converter = (TomlConverter)Activator.CreateInstance(converterType)!;
+351:        if (converter is TomlConverterFactory factory)
+353:            var created = factory.CreateConverter(typeToConvert, options);
+359:            if (created is TomlConverterFactory)
+361:                throw new TomlException($"The converter factory '{factory.GetType().FullName}' returned another {nameof(TomlConverterFactory)}.");
+375:            throw new TomlException($"Converter '{converterType.FullName}' cannot convert '{typeToConvert.FullName}'.");
+381:    private static object? ReadWithConverter(TomlReader reader, TomlConverter converter, Type typeToConvert)
+383:        return TomlConverterHelper.Read(reader, converter, typeToConvert);
+627:        TomlConverter? Converter,
+871:                if (member.Converter is { } converter)
+908:                            TomlUntypedObjectConverter.Instance.Write(writer, entry.Value);
+1097:            if (member.Converter is { } converter)
+1099:                return ReadWithConverter(reader, converter, member.MemberType);
+1132:            if (member.Converter is { } converter)
+1134:                populatedValue = ReadWithConverter(reader, converter, member.MemberType);
+1184:                if (member.Converter is { } converter)
+1186:                    return ReadWithConverter(reader, converter, member.MemberType);
+1303:                return TomlUntypedObjectConverter.ReadValue(reader);
+1373:                        TomlConverter? converter = null;
+1376:                            converter = _members[linkedIndex].Converter;

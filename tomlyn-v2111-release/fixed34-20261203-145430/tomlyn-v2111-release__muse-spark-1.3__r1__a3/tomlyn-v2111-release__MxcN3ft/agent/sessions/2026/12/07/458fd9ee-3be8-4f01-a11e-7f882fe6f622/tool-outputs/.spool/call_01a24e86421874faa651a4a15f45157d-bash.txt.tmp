@@ -1,0 +1,116 @@
+diff --git a/src/Tomlyn/TomlSerializer.cs b/src/Tomlyn/TomlSerializer.cs
+index b84806f..1c2993c 100755
+--- a/src/Tomlyn/TomlSerializer.cs
++++ b/src/Tomlyn/TomlSerializer.cs
+@@ -155,7 +155,7 @@ public static class TomlSerializer
+         ArgumentGuard.ThrowIfNull(inputType, nameof(inputType));
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, inputType);
+-        Serialize(writer, value, typeInfo);
++        Serialize(writer, value, typeInfo, new TomlSerializationOperationState(effectiveOptions));
+     }
+ 
+     /// <summary>
+@@ -266,7 +266,7 @@ public static class TomlSerializer
+         ArgumentGuard.ThrowIfNull(toml, nameof(toml));
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, typeof(T));
+-        return (T?)Deserialize(toml, typeInfo);
++        return (T?)Deserialize(toml, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -303,7 +303,7 @@ public static class TomlSerializer
+ 
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, returnType);
+-        return Deserialize(toml, typeInfo);
++        return Deserialize(toml, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -329,7 +329,7 @@ public static class TomlSerializer
+         ArgumentGuard.ThrowIfNull(reader, nameof(reader));
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, typeof(T));
+-        return (T?)Deserialize(reader, typeInfo);
++        return (T?)Deserialize(reader, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -366,7 +366,7 @@ public static class TomlSerializer
+ 
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, returnType);
+-        return Deserialize(reader, typeInfo);
++        return Deserialize(reader, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -395,6 +395,28 @@ public static class TomlSerializer
+         return DeserializeCore(tomlReader, typeInfo);
+     }
+ 
++    private static object? Deserialize(string toml, TomlTypeInfo typeInfo, TomlSerializerOptions options)
++    {
++        ArgumentGuard.ThrowIfNull(toml, nameof(toml));
++        ArgumentGuard.ThrowIfNull(typeInfo, nameof(typeInfo));
++        ArgumentGuard.ThrowIfNull(options, nameof(options));
++
++        var operationState = new TomlSerializationOperationState(options);
++        var reader = TomlReader.Create(toml, options, operationState);
++        return DeserializeCore(reader, typeInfo);
++    }
++
++    private static object? Deserialize(TextReader reader, TomlTypeInfo typeInfo, TomlSerializerOptions options)
++    {
++        ArgumentGuard.ThrowIfNull(reader, nameof(reader));
++        ArgumentGuard.ThrowIfNull(typeInfo, nameof(typeInfo));
++        ArgumentGuard.ThrowIfNull(options, nameof(options));
++
++        var operationState = new TomlSerializationOperationState(options);
++        var tomlReader = TomlReader.Create(reader, options, operationState);
++        return DeserializeCore(tomlReader, typeInfo);
++    }
++
+     /// <summary>
+     /// Deserializes a TOML payload from a stream using UTF-8 encoding.
+     /// </summary>
+@@ -405,7 +427,8 @@ public static class TomlSerializer
+         ArgumentGuard.ThrowIfNull(stream, nameof(stream));
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, typeof(T));
+-        return (T?)Deserialize(stream, typeInfo);
++        using var textReader = new StreamReader(stream, DefaultStreamEncoding, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
++        return (T?)Deserialize(textReader, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -442,7 +465,8 @@ public static class TomlSerializer
+ 
+         var effectiveOptions = options ?? TomlSerializerOptions.Default;
+         var typeInfo = ResolveTypeInfo(effectiveOptions, returnType);
+-        return Deserialize(stream, typeInfo);
++        using var textReader = new StreamReader(stream, DefaultStreamEncoding, detectEncodingFromByteOrderMarks: false, bufferSize: 1024, leaveOpen: true);
++        return Deserialize(textReader, typeInfo, effectiveOptions);
+     }
+ 
+     /// <summary>
+@@ -731,7 +755,7 @@ public static class TomlSerializer
+             reader.Read(); // StartDocument
+             reader.Read(); // value start
+ 
+-            var options = typeInfo.Options;
++            var options = reader.Options;
+             if (options.RootValueHandling == TomlRootValueHandling.WrapInRootKey)
+             {
+                 if (reader.TokenType != TomlTokenType.StartTable)
+@@ -795,7 +819,7 @@ public static class TomlSerializer
+         ArgumentGuard.ThrowIfNull(typeInfo, nameof(typeInfo));
+         ArgumentGuard.ThrowIfNull(operationState, nameof(operationState));
+ 
+-        var options = typeInfo.Options;
++        var options = operationState.Options;
+         if (options.RootValueHandling != TomlRootValueHandling.WrapInRootKey &&
+             options.MetadataStore is null &&
+             typeInfo.Type == typeof(Tomlyn.Model.TomlTable) &&

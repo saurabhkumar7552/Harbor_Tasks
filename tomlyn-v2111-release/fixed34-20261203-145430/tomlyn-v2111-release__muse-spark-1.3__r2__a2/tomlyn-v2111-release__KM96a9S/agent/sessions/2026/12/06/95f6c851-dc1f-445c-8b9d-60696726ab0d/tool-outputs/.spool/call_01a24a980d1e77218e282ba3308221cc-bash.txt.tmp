@@ -1,0 +1,104 @@
+        private static bool TryConsumeCurrentFrame(List<ExplicitFrame> currentFrames, ref int explicitIndex, KeySegment segment, List<ExplicitFrame> targetFrames)
+        {
+            if (explicitIndex >= currentFrames.Count)
+            {
+                return false;
+            }
+
+            var current = currentFrames[explicitIndex];
+            if (current.Kind == ExplicitFrameKind.Table && current.Name is { } tableName && tableName.Hash == segment.Hash)
+            {
+                targetFrames.Add(current);
+                explicitIndex++;
+                return true;
+            }
+
+            if (current.Kind == ExplicitFrameKind.Array && current.Name is { } arrayName && arrayName.Hash == segment.Hash)
+            {
+                var elementIndex = explicitIndex + 1;
+                if (elementIndex < currentFrames.Count && currentFrames[elementIndex].Kind == ExplicitFrameKind.TableArrayElement)
+                {
+                    targetFrames.Add(current);
+                    targetFrames.Add(currentFrames[elementIndex]);
+                    explicitIndex += 2;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        private bool ProducePendingTableHeaderTransition()
+        {
+            if (!_pendingTableHeaderClosingsCompleted)
+            {
+                if (_implicitFrames.Count > 0)
+                {
+                    _implicitFrames.RemoveAt(_implicitFrames.Count - 1);
+                    SetPendingEvent(new TomlParseEvent(TomlParseEventKind.EndTable, span: CurrentSpan(), propertyName: null, stringValue: null, data: 0));
+                    return true;
+                }
+
+                if (_explicitFrames.Count > _pendingTableHeaderExplicitPrefixLength)
+                {
+                    var frame = _explicitFrames[_explicitFrames.Count - 1];
+                    _explicitFrames.RemoveAt(_explicitFrames.Count - 1);
+                    SetPendingEvent(frame.Kind == ExplicitFrameKind.Array
+                        ? new TomlParseEvent(TomlParseEventKind.EndArray, span: CurrentSpan(), propertyName: null, stringValue: null, data: 0)
+                        : new TomlParseEvent(TomlParseEventKind.EndTable, span: CurrentSpan(), propertyName: null, stringValue: null, data: 0));
+                    return true;
+                }
+
+                _pendingTableHeaderClosingsCompleted = true;
+            }
+
+            if (_pendingTableHeaderOpenIndex < _targetExplicitFrames.Count)
+            {
+                if (_pendingTableHeaderHasOpenFrame)
+                {
+                    var openFrame = _pendingTableHeaderOpenFrame;
+                    _pendingTableHeaderHasOpenFrame = false;
+                    _pendingTableHeaderOpenEmitPropertyName = true;
+                    _pendingTableHeaderOpenIndex++;
+
+                    SetPendingEvent(openFrame.Kind == ExplicitFrameKind.Array
+                        ? new TomlParseEvent(TomlParseEventKind.StartArray, span: null, propertyName: null, stringValue: null, data: 0)
+                        : new TomlParseEvent(TomlParseEventKind.StartTable, span: null, propertyName: null, stringValue: null, data: 0));
+                    _explicitFrames.Add(openFrame);
+                    return true;
+                }
+
+                var frame = _targetExplicitFrames[_pendingTableHeaderOpenIndex];
+                if (frame.Kind == ExplicitFrameKind.TableArrayElement)
+                {
+                    _pendingTableHeaderOpenIndex++;
+                    SetPendingEvent(new TomlParseEvent(TomlParseEventKind.StartTable, span: null, propertyName: null, stringValue: null, data: 0));
+                    _explicitFrames.Add(frame);
+                    return true;
+                }
+
+                if (_pendingTableHeaderOpenEmitPropertyName)
+                {
+                    if (frame.Name is not { } name)
+                    {
+                        throw CreateException(CurrentSpan(), "Invalid explicit frame without a name.");
+                    }
+
+                    _pendingTableHeaderOpenFrame = frame;
+                    _pendingTableHeaderHasOpenFrame = true;
+                    _pendingTableHeaderOpenEmitPropertyName = false;
+
+                    var leadingTrivia = ExtractPendingTrivia();
+                    SetPendingEvent(new TomlParseEvent(
+                        TomlParseEventKind.PropertyName,
+                        span: name.Span,
+                        propertyName: _decodeScalars ? name.Value : null,
+                        stringValue: null,
+                        data: TomlParseEventData.PackPropertyName(name.TokenKind, name.Hash)),
+                        leadingTrivia: leadingTrivia);
+                    return true;
+                }
+
+                throw CreateException(CurrentSpan(), "Invalid table header open state.");
+            }
+
+            _pendingOperation = PendingOperationKind.None;

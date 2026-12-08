@@ -1,0 +1,150 @@
+diff --git a/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs b/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
+index be9f37e..d7fc6b2 100755
+--- a/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
++++ b/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
+@@ -8,6 +8,7 @@ using System.Globalization;
+ using System.IO;
+ using Tomlyn.Helpers;
+ using Tomlyn.Model;
++using Tomlyn.Syntax;
+ 
+ namespace Tomlyn.Serialization.Internal;
+ 
+@@ -21,7 +22,17 @@ internal static class TomlModelTextWriter
+ 
+         var state = new State(writer, options);
+         var path = new List<string>();
+-        state.WriteTableBody(root, path, headerKind: HeaderKind.None, depth: 1);
++        state.WriteTableBody(root, path, headerKind: HeaderKind.None, depth: 1, parentMetadata: null, suppression: null);
++    }
++
++    /// <summary>
++    /// One-shot flag suppressing leading blank-line trivia for the first emission within an
++    /// array-of-tables element after the first, whose header-preceding blank lines are already
++    /// represented by the blank line separating the elements.
++    /// </summary>
++    private sealed class BlankLineSuppression
++    {
++        public bool Suppress = true;
+     }
+ 
+     private enum HeaderKind
+@@ -37,6 +48,7 @@ internal static class TomlModelTextWriter
+         private readonly TomlSerializerOptions _options;
+         private readonly int _effectiveMaxDepth;
+         private readonly string _newLine;
++        private bool _wroteContent;
+ 
+         public State(TextWriter writer, TomlSerializerOptions options)
+         {
+@@ -46,12 +58,24 @@ internal static class TomlModelTextWriter
+             _newLine = options.NewLine == TomlNewLineKind.CrLf ? "\r\n" : "\n";
+         }
+ 
+-        public void WriteTableBody(TomlTable table, List<string> path, HeaderKind headerKind, int depth)
++        public void WriteTableBody(TomlTable table, List<string> path, HeaderKind headerKind, int depth, TomlPropertiesMetadata? parentMetadata, BlankLineSuppression? suppression)
+         {
+             ValidateDepth(depth);
++            TomlPropertyMetadata? headerMetadata = null;
+             if (headerKind != HeaderKind.None)
+             {
+-                WriteHeader(path, headerKind, table.PropertiesMetadata);
++                var headerKey = path[path.Count - 1];
++                // Comments and blank lines captured before a table header are attached to the
++                // containing table's metadata. For later array-of-tables elements the header
++                // comments stay with the element's first key instead, so the parent entry is
++                // only used for regular tables and for the first element.
++                if (parentMetadata is not null && (headerKind == HeaderKind.Table || suppression is null || !suppression.Suppress))
++                {
++                    parentMetadata.TryGetProperty(headerKey, out headerMetadata);
++                }
++
++                headerMetadata ??= GetPropertyMetadata(table.PropertiesMetadata, headerKey);
++                WriteHeader(path, headerKind, headerMetadata, suppression);
+             }
+ 
+             // 1) scalar/array/inline-table key-values
+@@ -59,7 +83,14 @@ internal static class TomlModelTextWriter
+             {
+                 if (pair.Value is TomlTableArray tableArray)
+                 {
+-                    if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
++                    if (tableArray.Count == 0)
++                    {
++                        // TOML has no header syntax for an empty array of tables.
++                        WriteKeyValuePair(table, pair.Key, new TomlArray(), depth, suppression);
++                        continue;
++                    }
++
++                    if (GetEffectiveTableArrayStyle(GetPropertyMetadata(table.PropertiesMetadata, pair.Key)) == TomlTableArrayStyle.InlineArrayOfTables &&
+                         IsInlineableTableArray(tableArray, depth + 1))
+                     {
+                         WriteTableArrayInline(pair.Key, tableArray, table.PropertiesMetadata, depth);
+@@ -69,21 +100,21 @@ internal static class TomlModelTextWriter
+                     continue;
+                 }
+ 
+-                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
++                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, GetPropertyMetadata(table.PropertiesMetadata, pair.Key), depth + 1))
+                 {
+                     continue;
+                 }
+ 
+-                WriteKeyValuePair(table, pair.Key, pair.Value, depth);
++                WriteKeyValuePair(table, pair.Key, pair.Value, depth, suppression);
+             }
+ 
+             // 2) named tables
+             foreach (var pair in table)
+             {
+-                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
++                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, GetPropertyMetadata(table.PropertiesMetadata, pair.Key), depth + 1))
+                 {
+                     path.Add(pair.Key);
+-                    WriteTableBody(subTable, path, HeaderKind.Table, depth + 1);
++                    WriteTableBody(subTable, path, HeaderKind.Table, depth + 1, table.PropertiesMetadata, suppression);
+                     path.RemoveAt(path.Count - 1);
+                 }
+             }
+@@ -96,54 +127,68 @@ internal static class TomlModelTextWriter
+                     continue;
+                 }
+ 
+-                if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
++                if (GetEffectiveTableArrayStyle(GetPropertyMetadata(table.PropertiesMetadata, pair.Key)) == TomlTableArrayStyle.InlineArrayOfTables &&
+                     IsInlineableTableArray(tableArray, depth + 1))
+                 {
+                     continue;
+                 }
+ 
+                 path.Add(pair.Key);
+-                WriteTableArray(tableArray, path, depth + 1);
++                WriteTableArray(tableArray, path, depth + 1, table.PropertiesMetadata);
+                 path.RemoveAt(path.Count - 1);
+             }
+         }
+ 
+-        private void WriteTableArray(TomlTableArray tableArray, List<string> path, int depth)
++        private void WriteTableArray(TomlTableArray tableArray, List<string> path, int depth, TomlPropertiesMetadata? parentMetadata)
+         {
+             ValidateDepth(depth);
+             for (var index = 0; index < tableArray.Count; index++)
+             {
++                BlankLineSuppression? suppression = null;
+                 if (index > 0)
+                 {
++                    // Elements are always separated by exactly one blank line. Comments that
++                    // preceded the header of this element are written right after its header
++                    // line; blank lines that preceded the header are not written again.
+                     WriteNewLine();
++                    suppression = new BlankLineSuppression();
+                 }
+ 
+-                WriteTableBody(tableArray[index], path, HeaderKind.TableArrayElement, depth + 1);
++                WriteTableBody(tableArray[index], path, HeaderKind.TableArrayElement, depth + 1, parentMetadata, suppression);
+             }
+         }
+ 
+-        private void WriteKeyValuePair(TomlTable table, string key, object value, int depth)
++        private void WriteKeyValuePair(TomlTable table, string key, object value, int depth, BlankLineSuppression? suppression)
+         {

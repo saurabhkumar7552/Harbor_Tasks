@@ -1,0 +1,51 @@
+            yield return current;
+        }
+    }
+
+    private static ISymbol? GetBaseSymbol(ISymbol symbol)
+    {
+        return symbol switch
+        {
+            IPropertySymbol property => property.OverriddenProperty,
+            IMethodSymbol method => method.OverriddenMethod,
+            IEventSymbol @event => @event.OverriddenEvent,
+            INamedTypeSymbol named => named.BaseType,
+            _ => null,
+        };
+    }
+
+    private static bool ImplementsInterface(ITypeSymbol type, string interfaceMetadataName)
+    {
+        if (type is not INamedTypeSymbol named)
+        {
+            return false;
+        }
+
+        foreach (var iface in named.AllInterfaces)
+        {
+            if (iface.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::" + interfaceMetadataName)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string GetSerializedName(ISymbol member, string memberName, string? namingPolicyExpression)
+    {
+        if (TryGetAttribute(member, "Tomlyn.Serialization.TomlPropertyNameAttribute", out var tomlAttr) &&
+            tomlAttr.ConstructorArguments.Length == 1 &&
+            tomlAttr.ConstructorArguments[0].Value is string tomlName)
+        {
+            return tomlName;
+        }
+
+        if (TryGetAttribute(member, "System.Text.Json.Serialization.JsonPropertyNameAttribute", out var jsonAttr) &&
+            jsonAttr.ConstructorArguments.Length == 1 &&
+            jsonAttr.ConstructorArguments[0].Value is string jsonName)
+        {
+            return jsonName;
+        }
+
+        if (namingPolicyExpression is not null && TryConvertKnownName(memberName, namingPolicyExpression, out var converted))

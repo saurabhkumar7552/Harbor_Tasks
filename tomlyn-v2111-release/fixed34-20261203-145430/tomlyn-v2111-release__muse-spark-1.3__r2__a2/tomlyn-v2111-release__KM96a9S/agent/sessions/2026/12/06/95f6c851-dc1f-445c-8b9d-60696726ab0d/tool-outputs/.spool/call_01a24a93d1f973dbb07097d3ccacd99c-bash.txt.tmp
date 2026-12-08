@@ -1,0 +1,81 @@
+        }
+
+        PocoConstructor? constructorModel = null;
+        if (constructorError is not null && selectedConstructor is null)
+        {
+            constructorModel = new PocoConstructor(null, ImmutableArray<PocoConstructorParameter>.Empty, constructorError, setsRequiredMembers: false);
+        }
+        else if (selectedConstructor is not null)
+        {
+            var setsRequiredMembers = HasAttribute(selectedConstructor, SetsRequiredMembersAttributeMetadataName);
+            if (selectedConstructor.Parameters.Length > 0)
+            {
+                var memberIndexByClrName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                var membersSoFar = members.ToImmutable();
+                for (var i = 0; i < membersSoFar.Length; i++)
+                {
+                    memberIndexByClrName[membersSoFar[i].MemberName] = i;
+                }
+
+                var parameterComparer = GetEffectivePropertyNameCaseInsensitive(model.Options) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                var parameterKeys = new HashSet<string>(parameterComparer);
+                var parameters = ImmutableArray.CreateBuilder<PocoConstructorParameter>(selectedConstructor.Parameters.Length);
+
+                for (var i = 0; i < selectedConstructor.Parameters.Length; i++)
+                {
+                    var parameter = selectedConstructor.Parameters[i];
+                    var parameterName = string.IsNullOrEmpty(parameter.Name) ? $"arg{i}" : parameter.Name;
+
+                    var linkedMemberIndex = memberIndexByClrName.TryGetValue(parameterName, out var linkedIndex) ? linkedIndex : -1;
+                    var keyName = linkedMemberIndex >= 0
+                        ? membersSoFar[linkedMemberIndex].SerializedName
+                        : GetConstructorParameterKeyName(parameterName, namingPolicy);
+
+                    if (!parameterKeys.Add(keyName))
+                    {
+                        constructorError ??= $"Constructor parameter name collision for key '{keyName}' on type '{type.ToDisplayString()}'.";
+                    }
+
+                    var hasDefaultValue = parameter.HasExplicitDefaultValue;
+                    string? defaultValueExpression = null;
+                    if (hasDefaultValue && !TryGetDefaultValueExpression(parameter.Type, parameter.ExplicitDefaultValue, out defaultValueExpression))
+                    {
+                        constructorError ??= $"Constructor parameter '{parameterName}' on type '{type.ToDisplayString()}' has an unsupported default value.";
+                        hasDefaultValue = false;
+                    }
+
+                    parameters.Add(new PocoConstructorParameter(keyName, parameterName, parameter.Type, hasDefaultValue, defaultValueExpression, linkedMemberIndex));
+                }
+
+                constructorModel = new PocoConstructor(selectedConstructor, parameters.ToImmutable(), constructorError, setsRequiredMembers);
+                shape = new PocoShape(
+                    membersSoFar,
+                    extensionData,
+                    constructorModel,
+                    RequiresGeneratedObjectInitializer(membersSoFar, extensionData, constructorModel, parameterlessConstructorSetsRequiredMembers));
+                return true;
+            }
+
+            constructorModel = new PocoConstructor(selectedConstructor, ImmutableArray<PocoConstructorParameter>.Empty, constructorError, setsRequiredMembers);
+        }
+
+        var finalMembers = members.ToImmutable();
+        shape = new PocoShape(
+            finalMembers,
+            extensionData,
+            constructorModel,
+            RequiresGeneratedObjectInitializer(finalMembers, extensionData, constructorModel, parameterlessConstructorSetsRequiredMembers));
+        return true;
+    }
+
+    private static IEnumerable<IPropertySymbol> EnumerateSerializableInstanceProperties(INamedTypeSymbol type)
+    {
+        var hiddenPropertyNames = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var current = type; current is not null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers().OfType<IPropertySymbol>())
+            {
+                if (member.IsStatic)
+                {
+                    continue;

@@ -1,0 +1,122 @@
+226:    public bool BlankLineBeforeTableHeaders { get; init; }
+231:    public TomlArrayLayout ArrayLayout { get; init; } = TomlArrayLayout.Inline;
+405:public enum TomlArrayLayout
+===
+405:public enum TomlArrayLayout
+406-{
+407-    /// <summary>
+408-    /// Writes arrays on a single line (for example <c>a = [1, 2]</c>).
+409-    /// </summary>
+410-    Inline = 0,
+411-
+412-    /// <summary>
+413-    /// Writes one array element per line with a trailing comma.
+414-    /// </summary>
+415-    Multiline = 1,
+416-}
+417-
+===
+internal sealed class TomlSourceGeneratedCustomCollectionTypeInfo<TCollection, TElement> : TomlTypeInfo<TCollection>
+    where TCollection : ICollection<TElement>, new()
+{
+    private readonly TomlSerializerContext _context;
+    private TomlTypeInfo? _elementTypeInfo;
+    private TomlTypeInfo<TElement>? _typedElementTypeInfo;
+
+    public TomlSourceGeneratedCustomCollectionTypeInfo(TomlSerializerContext context)
+        : base(context.Options)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    public override void Write(TomlWriter writer, TCollection value)
+    {
+        ArgumentGuard.ThrowIfNull(writer, nameof(writer));
+        ArgumentGuard.ThrowIfNull(value, nameof(value));
+
+        var asTableArray = false;
+        if (value.Count != 0 && writer.IsWritingTableProperty)
+        {
+            EnsureElementTypeInfo();
+            asTableArray = writer.ShouldWriteAsTableArray(_elementTypeInfo);
+                $"No generated metadata is available for type '{typeof(TElement).FullName}' in the provided context.");
+        }
+
+        _elementTypeInfo = resolved;
+        _typedElementTypeInfo = resolved as TomlTypeInfo<TElement>;
+    }
+
+    private void WriteElement(TomlWriter writer, TElement element)
+    {
+        EnsureElementTypeInfo();
+
+        if (element is null)
+        {
+            throw new TomlException("TOML does not support null values.");
+        }
+
+        if (_typedElementTypeInfo is not null)
+        {
+            _typedElementTypeInfo.Write(writer, element);
+            return;
+        }
+
+        _elementTypeInfo!.Write(writer, element);
+    }
+
+    private TElement ReadElement(TomlReader reader)
+    {
+        EnsureElementTypeInfo();
+
+        if (_typedElementTypeInfo is not null)
+        {
+            return _typedElementTypeInfo.Read(reader)!;
+        }
+
+        return (TElement)_elementTypeInfo!.ReadAsObject(reader)!;
+    }
+}
+
+/// <summary>
+/// Source-generated metadata for a custom concrete dictionary type (any concrete class with a public
+/// parameterless constructor implementing <see cref="System.Collections.Generic.IDictionary{TKey, TValue}"/>
+/// with string keys). The instance is created through its own constructor, so custom comparers are preserved.
+/// </summary>
+/// <remarks>
+/// This type avoids reflection-based metadata resolution, making it compatible with trimming and NativeAOT.
+/// </remarks>
+internal sealed class TomlSourceGeneratedCustomDictionaryTypeInfo<TDictionary, TValue> : TomlTypeInfo<TDictionary>
+    where TDictionary : IDictionary<string, TValue>, new()
+{
+    private readonly TomlSerializerContext _context;
+    private TomlTypeInfo? _valueTypeInfo;
+    private TomlTypeInfo<TValue>? _typedValueTypeInfo;
+
+    public TomlSourceGeneratedCustomDictionaryTypeInfo(TomlSerializerContext context)
+        : base(context.Options)
+    {
+        _context = context ?? throw new ArgumentNullException(nameof(context));
+    }
+
+    /// <inheritdoc />
+    public override bool WritesTable => true;
+
+    public override void Write(TomlWriter writer, TDictionary value)
+    {
+        ArgumentGuard.ThrowIfNull(writer, nameof(writer));
+        ArgumentGuard.ThrowIfNull(value, nameof(value));
+
+        writer.WriteStartTable();
+        foreach (var pair in value)
+        {
+            var key = pair.Key;
+            if (key is null)
+            {
+                throw new TomlException("Dictionary keys cannot be null.");
+            }
+
+            if (Options.DictionaryKeyPolicy is { } keyPolicy)
+            {
+                key = keyPolicy.ConvertName(key);
+            }
+

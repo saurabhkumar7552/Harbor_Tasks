@@ -1,0 +1,75 @@
+    private static ObjectCreationHandlingKind GetObjectCreationHandling(ISymbol symbol)
+    {
+        if (TryGetAttribute(symbol, JsonObjectCreationHandlingAttributeMetadataName, out var attr))
+        {
+            if (attr.ConstructorArguments.Length == 1 && attr.ConstructorArguments[0].Value is int constructorValue)
+            {
+                return constructorValue switch
+                {
+                    0 => ObjectCreationHandlingKind.Replace,
+                    1 => ObjectCreationHandlingKind.Populate,
+                    _ => ObjectCreationHandlingKind.Default,
+                };
+            }
+
+            foreach (var namedArgument in attr.NamedArguments)
+            {
+                if (namedArgument.Key == "Handling" && namedArgument.Value.Value is int namedValue)
+                {
+                    return namedValue switch
+                    {
+                        0 => ObjectCreationHandlingKind.Replace,
+                        1 => ObjectCreationHandlingKind.Populate,
+                        _ => ObjectCreationHandlingKind.Default,
+                    };
+                }
+            }
+        }
+
+        return ObjectCreationHandlingKind.Default;
+    }
+
+    private static int GetOrder(ISymbol member)
+    {
+        if (TryGetAttribute(member, "Tomlyn.Serialization.TomlPropertyOrderAttribute", out var tomlAttr) &&
+            tomlAttr.ConstructorArguments.Length == 1 &&
+            tomlAttr.ConstructorArguments[0].Value is int tomlOrder)
+        {
+            return tomlOrder;
+        }
+
+        if (TryGetAttribute(member, "System.Text.Json.Serialization.JsonPropertyOrderAttribute", out var jsonAttr) &&
+            jsonAttr.ConstructorArguments.Length == 1 &&
+            jsonAttr.ConstructorArguments[0].Value is int jsonOrder)
+        {
+            return jsonOrder;
+        }
+
+        return 0;
+    }
+
+    private static bool TryConvertKnownName(string name, string namingPolicyExpression, out string converted)
+    {
+        JsonNamingPolicy? policy = namingPolicyExpression switch
+        {
+            "global::System.Text.Json.JsonNamingPolicy.CamelCase" => JsonNamingPolicy.CamelCase,
+            "global::System.Text.Json.JsonNamingPolicy.SnakeCaseLower" => JsonNamingPolicy.SnakeCaseLower,
+            "global::System.Text.Json.JsonNamingPolicy.SnakeCaseUpper" => JsonNamingPolicy.SnakeCaseUpper,
+            "global::System.Text.Json.JsonNamingPolicy.KebabCaseLower" => JsonNamingPolicy.KebabCaseLower,
+            "global::System.Text.Json.JsonNamingPolicy.KebabCaseUpper" => JsonNamingPolicy.KebabCaseUpper,
+            _ => null,
+        };
+
+        if (policy is null)
+        {
+            converted = string.Empty;
+            return false;
+        }
+
+        converted = policy.ConvertName(name);
+        return true;
+    }
+
+    private static IgnoreBehavior GetIgnoreBehavior(ISymbol symbol)
+    {
+        if (TryGetAttribute(symbol, "Tomlyn.Serialization.TomlIgnoreAttribute", out var tomlAttr))

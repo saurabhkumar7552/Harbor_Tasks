@@ -1,0 +1,81 @@
+941:internal sealed class TomlUntypedObjectConverter : TomlConverter
+942-{
+943-    public static TomlUntypedObjectConverter Instance { get; } = new();
+944-
+945-    public override bool CanConvert(Type typeToConvert) => typeToConvert == typeof(object);
+946-
+947-    public override object? Read(TomlReader reader, Type typeToConvert)
+948-    {
+949-        return reader.TokenType switch
+950-        {
+951-            TomlTokenType.StartTable => ReadTable(reader),
+952-            TomlTokenType.StartArray => ReadArrayValue(reader),
+953-            TomlTokenType.String => reader.GetString().AlsoAdvance(reader),
+954-            TomlTokenType.Boolean => reader.GetBoolean().AlsoAdvance(reader),
+955-            TomlTokenType.Integer => reader.GetInt64().AlsoAdvance(reader),
+956-            TomlTokenType.Float => reader.GetDouble().AlsoAdvance(reader),
+957-            TomlTokenType.DateTime => reader.GetTomlDateTime().AlsoAdvance(reader),
+958-            _ => throw reader.CreateException($"Unexpected token {reader.TokenType} when reading object."),
+959-        };
+960-    }
+961-
+962-    public override void Write(TomlWriter writer, object? value)
+963-    {
+964-        if (value is null)
+965-        {
+966-            throw new TomlException("TOML does not support null values.");
+967-        }
+968-
+969-        var options = writer.Options;
+970-        var runtimeType = value.GetType();
+971-
+972-        // Custom converters always win (mirrors serializer pipeline).
+973-        var fromConverters = Tomlyn.Serialization.Internal.TomlTypeInfoResolverPipeline.TryResolveFromConverters(options, runtimeType);
+974-        if (fromConverters is not null)
+975-        {
+976-            fromConverters.Write(writer, value);
+977-            return;
+978-        }
+979-
+980-        var fromResolver = options.TypeInfoResolver?.GetTypeInfo(runtimeType, options);
+981-        if (fromResolver is not null)
+982-        {
+983-            fromResolver.Write(writer, value);
+984-            return;
+985-        }
+986-
+987-        switch (value)
+988-        {
+989-            case string s:
+990-                writer.WriteStringValue(s);
+991-                return;
+992-            case char c:
+993-                TomlCharConverter.Instance.Write(writer, c);
+994-                return;
+995-            case bool b:
+996-                writer.WriteBooleanValue(b);
+997-                return;
+998-            case sbyte i8:
+999-                TomlSByteConverter.Instance.Write(writer, i8);
+1000-                return;
+1001-            case byte u8:
+1002-                TomlByteConverter.Instance.Write(writer, u8);
+1003-                return;
+1004-            case short i16:
+1005-                TomlInt16Converter.Instance.Write(writer, i16);
+1006-                return;
+1007-            case ushort u16:
+1008-                TomlUInt16Converter.Instance.Write(writer, u16);
+1009-                return;
+1010-            case uint u32:
+1011-                TomlUInt32Converter.Instance.Write(writer, u32);
+1012-                return;
+1013-            case long l:
+1014-                writer.WriteIntegerValue(l);
+1015-                return;
+1016-            case int i:
+1017-                writer.WriteIntegerValue(i);
+1018-                return;
+1019-            case ulong u64:
+1020-                TomlUInt64Converter.Instance.Write(writer, u64);
+1021-                return;

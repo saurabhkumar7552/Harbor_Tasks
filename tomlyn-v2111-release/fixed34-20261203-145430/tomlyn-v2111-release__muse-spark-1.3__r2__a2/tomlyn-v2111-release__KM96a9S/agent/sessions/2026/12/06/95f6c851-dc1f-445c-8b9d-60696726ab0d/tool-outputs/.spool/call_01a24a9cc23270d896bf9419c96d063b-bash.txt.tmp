@@ -1,0 +1,250 @@
+diff --git a/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs b/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
+index be9f37e..cc5cb5c 100755
+--- a/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
++++ b/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs
+@@ -8,6 +8,7 @@ using System.Globalization;
+ using System.IO;
+ using Tomlyn.Helpers;
+ using Tomlyn.Model;
++using Tomlyn.Syntax;
+ 
+ namespace Tomlyn.Serialization.Internal;
+ 
+@@ -37,6 +38,8 @@ internal static class TomlModelTextWriter
+         private readonly TomlSerializerOptions _options;
+         private readonly int _effectiveMaxDepth;
+         private readonly string _newLine;
++        private bool _wroteAnyContent;
++        private bool _skipLeadingBlankLinesOnce;
+ 
+         public State(TextWriter writer, TomlSerializerOptions options)
+         {
+@@ -46,12 +49,12 @@ internal static class TomlModelTextWriter
+             _newLine = options.NewLine == TomlNewLineKind.CrLf ? "\r\n" : "\n";
+         }
+ 
+-        public void WriteTableBody(TomlTable table, List<string> path, HeaderKind headerKind, int depth)
++        public void WriteTableBody(TomlTable table, List<string> path, HeaderKind headerKind, int depth, TomlPropertiesMetadata? headerMetadata = null, string? headerKey = null)
+         {
+             ValidateDepth(depth);
+             if (headerKind != HeaderKind.None)
+             {
+-                WriteHeader(path, headerKind, table.PropertiesMetadata);
++                WriteHeaderWithBlankLine(path, headerKind, headerMetadata ?? table.PropertiesMetadata, headerKey ?? path[path.Count - 1]);
+             }
+ 
+             // 1) scalar/array/inline-table key-values
+@@ -59,7 +62,7 @@ internal static class TomlModelTextWriter
+             {
+                 if (pair.Value is TomlTableArray tableArray)
+                 {
+-                    if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
++                    if (GetEffectiveTableArrayStyle(table.PropertiesMetadata, pair.Key) == TomlTableArrayStyle.InlineArrayOfTables &&
+                         IsInlineableTableArray(tableArray, depth + 1))
+                     {
+                         WriteTableArrayInline(pair.Key, tableArray, table.PropertiesMetadata, depth);
+@@ -69,7 +72,7 @@ internal static class TomlModelTextWriter
+                     continue;
+                 }
+ 
+-                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
++                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1, GetEffectiveInlineTablePolicy(table.PropertiesMetadata, pair.Key)))
+                 {
+                     continue;
+                 }
+@@ -80,10 +83,10 @@ internal static class TomlModelTextWriter
+             // 2) named tables
+             foreach (var pair in table)
+             {
+-                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
++                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1, GetEffectiveInlineTablePolicy(table.PropertiesMetadata, pair.Key)))
+                 {
+                     path.Add(pair.Key);
+-                    WriteTableBody(subTable, path, HeaderKind.Table, depth + 1);
++                    WriteTableBody(subTable, path, HeaderKind.Table, depth + 1, table.PropertiesMetadata, pair.Key);
+                     path.RemoveAt(path.Count - 1);
+                 }
+             }
+@@ -96,54 +99,120 @@ internal static class TomlModelTextWriter
+                     continue;
+                 }
+ 
+-                if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
++                if (GetEffectiveTableArrayStyle(table.PropertiesMetadata, pair.Key) == TomlTableArrayStyle.InlineArrayOfTables &&
+                     IsInlineableTableArray(tableArray, depth + 1))
+                 {
+                     continue;
+                 }
+ 
+                 path.Add(pair.Key);
+-                WriteTableArray(tableArray, path, depth + 1);
++                WriteTableArray(tableArray, path, depth + 1, table.PropertiesMetadata, pair.Key);
+                 path.RemoveAt(path.Count - 1);
+             }
+         }
+ 
+-        private void WriteTableArray(TomlTableArray tableArray, List<string> path, int depth)
++        private void WriteHeaderWithBlankLine(List<string> path, HeaderKind kind, TomlPropertiesMetadata? metadata, string name)
+         {
+-            ValidateDepth(depth);
+-            for (var index = 0; index < tableArray.Count; index++)
++            var isContinuationElement = kind == HeaderKind.TableArrayElement && _skipLeadingBlankLinesOnce;
++            if (!isContinuationElement && _wroteAnyContent && _options.BlankLineBeforeTableHeaders && !HasCapturedBlankLeadingTrivia(metadata, name))
++            {
++                WriteNewLine();
++            }
++
++            WriteHeader(path, kind, metadata, name, consumeBlankSkip: kind == HeaderKind.Table && _skipLeadingBlankLinesOnce);
++            _wroteAnyContent = true;
++        }
++
++        private static bool HasCapturedBlankLeadingTrivia(TomlPropertiesMetadata? metadata, string key)
++        {
++            if (metadata is null || !metadata.TryGetProperty(key, out var propertyMetadata) || propertyMetadata?.LeadingTrivia is not { } trivia)
++            {
++                return false;
++            }
++
++            for (var i = 0; i < trivia.Count; i++)
+             {
+-                if (index > 0)
++                if (trivia[i].Kind == TokenKind.NewLine && (i == 0 || trivia[i - 1].Kind != TokenKind.Comment))
+                 {
+-                    WriteNewLine();
++                    return true;
+                 }
+-
+-                WriteTableBody(tableArray[index], path, HeaderKind.TableArrayElement, depth + 1);
+             }
++
++            return false;
+         }
+ 
+-        private void WriteKeyValuePair(TomlTable table, string key, object value, int depth)
++        private static bool IsBlankLineEntry(List<TomlSyntaxTriviaMetadata> trivia, int index)
+         {
+-            WriteLeadingTrivia(table.PropertiesMetadata, key);
++            return trivia[index].Kind == TokenKind.NewLine && (index == 0 || trivia[index - 1].Kind != TokenKind.Comment);
++        }
+ 
+-            WriteKey(key);
+-            _writer.Write(" = ");
++        private void WriteTableArray(TomlTableArray tableArray, List<string> path, int depth, TomlPropertiesMetadata? parentMetadata = null, string? key = null)
++        {
++            ValidateDepth(depth);
++            try
++            {
++                for (var index = 0; index < tableArray.Count; index++)
++                {
++                    if (index > 0)
++                    {
++                        WriteNewLine();
++                        _skipLeadingBlankLinesOnce = true;
++                    }
++
++                    // Leading trivia captured before a later element header attaches to that
++                    // element's first keys, so only the first element reuses the parent trivia.
++                    WriteTableBody(tableArray[index], path, HeaderKind.TableArrayElement, depth + 1, index == 0 ? parentMetadata : null, key);
++                }
++            }
++            finally
++            {
++                _skipLeadingBlankLinesOnce = false;
++            }
++        }
+ 
+-            var displayKind = TomlPropertyDisplayKind.Default;
++        private void WriteKeyValuePair(TomlTable table, string key, object value, int depth)
++        {
++            TomlPropertyMetadata? propertyMetadata = null;
+             if (table.PropertiesMetadata is { } metadata &&
+-                metadata.TryGetProperty(key, out var propertyMetadata) &&
+-                propertyMetadata is not null)
++                metadata.TryGetProperty(key, out var lookedUp) &&
++                lookedUp is not null)
+             {
+-                displayKind = propertyMetadata.DisplayKind;
++                propertyMetadata = lookedUp;
+             }
+ 
+-            WriteValue(value, displayKind, depth);
++            WriteLeadingTrivia(propertyMetadata, consumeBlankSkip: true);
++
++            WriteKey(key);
++            _writer.Write(" = ");
++
++            WriteValue(value, propertyMetadata?.DisplayKind ?? TomlPropertyDisplayKind.Default, depth, propertyMetadata, isTopLevelValue: true);
+             WriteTrailingTrivia(table.PropertiesMetadata, key);
+             WriteNewLine();
+             WriteTrailingTriviaAfterEndOfLine(table.PropertiesMetadata, key);
++            _wroteAnyContent = true;
+         }
+ 
+-        private bool ShouldInlineTable(TomlTable table, int depth)
++        private TomlInlineTablePolicy GetEffectiveInlineTablePolicy(TomlPropertiesMetadata? metadata, string key)
++        {
++            if (metadata is not null && metadata.TryGetProperty(key, out var propertyMetadata) && propertyMetadata?.InlineTablePolicy is { } policy)
++            {
++                return policy;
++            }
++
++            return _options.InlineTablePolicy;
++        }
++
++        private TomlTableArrayStyle GetEffectiveTableArrayStyle(TomlPropertiesMetadata? metadata, string key)
++        {
++            if (metadata is not null && metadata.TryGetProperty(key, out var propertyMetadata) && propertyMetadata?.TableArrayStyle is { } style)
++            {
++                return style;
++            }
++
++            return _options.TableArrayStyle;
++        }
++
++        private bool ShouldInlineTable(TomlTable table, int depth, TomlInlineTablePolicy policy)
+         {
+             ValidateDepth(depth);
+             if (table.Kind == ObjectKind.InlineTable)
+@@ -151,7 +220,7 @@ internal static class TomlModelTextWriter
+                 return true;
+             }
+ 
+-            return _options.InlineTablePolicy switch
++            return policy switch
+             {
+                 TomlInlineTablePolicy.Always => IsInlineableTable(table, maxMemberCount: int.MaxValue, depth),
+                 TomlInlineTablePolicy.WhenSmall => IsInlineableTable(table, maxMemberCount: 4, depth),
+@@ -199,31 +268,62 @@ internal static class TomlModelTextWriter
+ 
+         private void WriteTableArrayInline(string key, TomlTableArray tableArray, TomlPropertiesMetadata? metadata, int depth)
+         {
+-            WriteLeadingTrivia(metadata, key);
++            TomlPropertyMetadata? propertyMetadata = null;
++            if (metadata is not null && metadata.TryGetProperty(key, out var lookedUp) && lookedUp is not null)
++            {
++                propertyMetadata = lookedUp;
++            }
++
++            WriteLeadingTrivia(propertyMetadata, consumeBlankSkip: true);
+             WriteKey(key);
+             _writer.Write(" = ");
+ 
+-            _writer.Write("[");
+-            for (var i = 0; i < tableArray.Count; i++)
++            if (_options.ArrayLayout == TomlArrayLayout.Multiline && tableArray.Count > 0)
+             {
+-                if (i > 0)
++                var indent = _options.WriteIndented ? new string(' ', _options.IndentSize) : string.Empty;
++                _writer.Write("[");
++                WriteNewLine();
++                for (var i = 0; i < tableArray.Count; i++)
+                 {
+-                    _writer.Write(", ");
++                    _writer.Write(indent);
++                    WriteInlineTable(tableArray[i], depth + 2);
++                    _writer.Write(",");
++                    WriteNewLine();
+                 }
+ 
+-                WriteInlineTable(tableArray[i], depth + 2);
++                _writer.Write("]");

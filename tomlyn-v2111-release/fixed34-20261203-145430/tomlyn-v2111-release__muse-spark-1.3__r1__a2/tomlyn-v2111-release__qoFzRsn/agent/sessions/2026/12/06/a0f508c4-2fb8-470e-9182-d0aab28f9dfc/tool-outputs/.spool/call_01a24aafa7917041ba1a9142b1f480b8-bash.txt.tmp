@@ -1,0 +1,86 @@
+        }
+
+        return (TElement)_elementTypeInfo!.ReadAsObject(reader)!;
+    }
+}
+
+[RequiresUnreferencedCode("Reflection-based TOML serialization is not compatible with trimming/NativeAOT. Use a source-generated TomlSerializerContext or pass a TomlTypeInfo instance.")]
+[RequiresDynamicCode("Reflection-based TOML serialization is not compatible with trimming/NativeAOT. Use a source-generated TomlSerializerContext or pass a TomlTypeInfo instance.")]
+internal sealed class TomlListBackedEnumerableTypeInfo<TEnumerable, TElement> : TomlTypeInfo<TEnumerable>
+    where TEnumerable : IEnumerable<TElement>
+{
+    private TomlTypeInfo? _elementTypeInfo;
+    private TomlTypeInfo<TElement>? _typedElementTypeInfo;
+
+    public TomlListBackedEnumerableTypeInfo(TomlSerializerOptions options)
+        : base(options)
+    {
+    }
+
+    public override void Write(TomlWriter writer, TEnumerable value)
+    {
+        ArgumentGuard.ThrowIfNull(writer, nameof(writer));
+        ArgumentGuard.ThrowIfNull(value, nameof(value));
+
+        EnsureElementTypeInfo();
+        if (value is ICollection<TElement> collection)
+        {
+            WriteCollection(writer, collection);
+            return;
+        }
+
+        if (_elementTypeInfo is not null && _elementTypeInfo.WritesTable && writer.IsWritingTableProperty)
+        {
+            var buffered = new List<TElement>();
+            foreach (var element in value)
+            {
+                buffered.Add(element);
+            }
+
+            WriteCollection(writer, buffered);
+            return;
+        }
+
+        writer.WriteStartArray();
+        foreach (var element in value)
+        {
+            WriteElement(writer, element);
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private void WriteCollection(TomlWriter writer, ICollection<TElement> collection)
+    {
+        var asTableArray = collection.Count != 0 && writer.ShouldWriteAsTableArray(_elementTypeInfo);
+        if (asTableArray)
+        {
+            writer.WriteStartTableArray();
+        }
+        else
+        {
+            writer.WriteStartArray();
+        }
+
+        foreach (var element in collection)
+        {
+            WriteElement(writer, element);
+        }
+
+        if (asTableArray)
+        {
+            writer.WriteEndTableArray();
+        }
+        else
+        {
+            writer.WriteEndArray();
+        }
+    }
+
+    public override TEnumerable? Read(TomlReader reader)
+    {
+        ArgumentGuard.ThrowIfNull(reader, nameof(reader));
+        if (reader.TokenType != TomlTokenType.StartArray)
+        {
+            throw reader.CreateException($"Expected {TomlTokenType.StartArray} token but was {reader.TokenType}.");
+        }

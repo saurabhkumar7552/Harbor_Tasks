@@ -1,0 +1,91 @@
+        var members = ImmutableArray.CreateBuilder<PocoMember>();
+        PocoExtensionData? extensionData = null;
+        foreach (var member in EnumerateSerializableInstanceProperties(named))
+        {
+            if (member.IsIndexer)
+            {
+                continue;
+            }
+
+            if (member.GetMethod is null)
+            {
+                continue;
+            }
+
+            var hasInclude = HasAttribute(member, "Tomlyn.Serialization.TomlIncludeAttribute") ||
+                HasAttribute(member, "System.Text.Json.Serialization.JsonIncludeAttribute");
+            if (member.GetMethod.DeclaredAccessibility != Accessibility.Public && !hasInclude)
+            {
+                continue;
+            }
+
+            var getterAccessible = IsAccessibleFromGeneratedContext(member.GetMethod.DeclaredAccessibility);
+            var getterAccessorName = getterAccessible ? null : "__Get" + members.Count.ToString(CultureInfo.InvariantCulture);
+            var canSet = member.SetMethod is not null &&
+                IsAccessibleFromGeneratedContext(member.SetMethod.DeclaredAccessibility);
+            var isInitOnly = member.SetMethod?.IsInitOnly == true;
+            var isCompilerRequired = member.IsRequired;
+            var hasSingleOrArray = HasAttribute(member, TomlSingleOrArrayAttributeMetadataName);
+            var memberObjectCreationHandling = GetObjectCreationHandling(member);
+            var hasExplicitObjectCreationHandling = memberObjectCreationHandling != ObjectCreationHandlingKind.Default;
+            var objectCreationHandling = memberObjectCreationHandling;
+            if (objectCreationHandling == ObjectCreationHandlingKind.Default)
+            {
+                objectCreationHandling = typeObjectCreationHandling;
+            }
+
+            if (IsExtensionData(member))
+            {
+                if (extensionData is not null)
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        InvalidExtensionDataMember,
+                        model.ContextSymbol.Locations.FirstOrDefault(),
+                        type.ToDisplayString(),
+                        member.Name,
+                        "Multiple extension data members were found. Only a single member can be annotated with [TomlExtensionData]/[JsonExtensionData]."));
+                    continue;
+                }
+
+                if (!TryGetExtensionDataValueType(member.Type, out var extensionValueType))
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        InvalidExtensionDataMember,
+                        model.ContextSymbol.Locations.FirstOrDefault(),
+                        type.ToDisplayString(),
+                        member.Name,
+                        "Extension data members must be dictionary-like with string keys (for example IDictionary<string, object> or TomlTable)."));
+                    continue;
+                }
+
+                if (!TryGetExtensionDataCreateExpression(member.Type, extensionValueType, out var createExpression))
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        InvalidExtensionDataMember,
+                        model.ContextSymbol.Locations.FirstOrDefault(),
+                        type.ToDisplayString(),
+                        member.Name,
+                        "Extension data members must be instantiable (public parameterless constructor) or use an interface type such as IDictionary<string, TValue>."));
+                    continue;
+                }
+
+                extensionData = new PocoExtensionData(member.Name, member.Type, extensionValueType, createExpression, canSet, isInitOnly, isCompilerRequired);
+                continue;
+            }
+
+            var ignore = GetIgnoreBehavior(member);
+            if (ignore.IgnoreAlways)
+            {
+                continue;
+            }
+
+            var serializedName = GetSerializedName(member, member.Name, namingPolicy);
+            var order = GetOrder(member);
+            var required = IsRequired(member) && !ignore.IgnoreOnRead;
+            members.Add(new PocoMember(member.Name, serializedName, member.Type, member.ContainingType, order, ignore.WriteIgnore, ignore.IgnoreOnRead, objectCreationHandling, hasExplicitObjectCreationHandling, hasSingleOrArray, required, isCompilerRequired, canSet, isInitOnly, isField: false, getterAccessorName));
+        }
+
+        foreach (var member in EnumerateSerializableInstanceFields(named))
+        {
+            if (member.IsImplicitlyDeclared || member.IsConst || member.IsStatic || member.IsReadOnly)
+            {

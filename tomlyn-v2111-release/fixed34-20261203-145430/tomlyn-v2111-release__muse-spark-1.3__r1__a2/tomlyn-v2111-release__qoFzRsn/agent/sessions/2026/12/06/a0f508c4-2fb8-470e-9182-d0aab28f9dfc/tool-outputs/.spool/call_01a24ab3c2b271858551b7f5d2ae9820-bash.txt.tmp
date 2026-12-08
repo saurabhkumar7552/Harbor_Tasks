@@ -1,0 +1,122 @@
+341:        var typeInfo = TomlReflectionTypeInfoResolver.TryCreateTypeInfo(type, options);
+===
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Text.Json.Serialization;
+using Tomlyn.Helpers;
+using Tomlyn.Model;
+using Tomlyn.Serialization;
+using Tomlyn.Serialization.Converters;
+
+namespace Tomlyn.Serialization.Internal;
+
+internal static class TomlTypeInfoResolverPipeline
+{
+    internal const string ReflectionBasedSerializationMessage =
+        "Reflection-based TOML serialization is not compatible with trimming/NativeAOT. " +
+        "Use a source-generated TomlSerializerContext or pass a TomlTypeInfo instance.";
+    private const string ReflectionSwitchName = TomlSerializerFeatureSwitches.ReflectionSwitchName;
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    public static TomlTypeInfo Resolve(TomlSerializerOptions options, Type type)
+    {
+        ArgumentGuard.ThrowIfNull(options, nameof(options));
+        return Resolve(new TomlSerializationOperationState(options), type);
+    }
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    public static TomlTypeInfo Resolve(TomlSerializationOperationState state, Type type)
+    {
+        ArgumentGuard.ThrowIfNull(state, nameof(state));
+        ArgumentGuard.ThrowIfNull(type, nameof(type));
+
+        if (state.TryGetCachedTypeInfo(type, out var cached))
+        {
+            return cached;
+        }
+
+        var resolved = ResolveUncached(state, type);
+        state.CacheTypeInfo(type, resolved);
+        return resolved;
+    }
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    private static TomlTypeInfo ResolveUncached(TomlSerializationOperationState state, Type type)
+    {
+        var options = state.Options;
+        var fromTypeConverterAttribute = TryResolveFromConverterAttributes(options, type);
+        if (fromTypeConverterAttribute is not null)
+        {
+            return fromTypeConverterAttribute;
+        }
+
+        var fromConverters = TryResolveFromConverters(options, type);
+        if (fromConverters is not null)
+        {
+            return fromConverters;
+        }
+
+        var fromResolver = options.TypeInfoResolver?.GetTypeInfo(type, options);
+        if (fromResolver is not null)
+        {
+            return TomlPolymorphicTypeInfo.TryWrap(fromResolver);
+        }
+
+        var builtIn = TomlBuiltInTypeInfoResolver.GetTypeInfo(type, options);
+        if (builtIn is not null)
+        {
+            return TomlPolymorphicTypeInfo.TryWrap(builtIn);
+        }
+
+        var nullable = TryResolveNullable(type, state);
+        if (nullable is not null)
+        {
+            return nullable;
+        }
+
+        if (IsNonStringKeyDictionary(type))
+        {
+            throw new TomlException(
+                $"Dictionaries must have string keys to be representable as TOML tables. Type '{type.FullName}' is not supported without a custom converter.");
+        }
+
+        if (TomlSerializer.IsReflectionEnabledByDefault)
+        {
+            var typeInfo = ResolveFromReflection(options, type);
+            return TomlPolymorphicTypeInfo.TryWrap(typeInfo);
+        }
+
+        var polymorphicDispatch = TomlPolymorphicTypeInfo.TryCreate(type, options, baseTypeInfo: null);
+        if (polymorphicDispatch is not null)
+        {
+            return polymorphicDispatch;
+        }
+
+        throw new TomlException(
+            $"Reflection serialization is disabled and no TOML metadata was found for type '{type.FullName}'. " +
+            $"Provide {nameof(TomlSerializerOptions)}.{nameof(TomlSerializerOptions.TypeInfoResolver)} (source generation) or a custom resolver, " +
+            $"or enable the '{ReflectionSwitchName}' AppContext switch.");
+    }
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    private static TomlTypeInfo? TryResolveNullable(Type type, TomlSerializationOperationState state)
+    {
+        var underlyingType = Nullable.GetUnderlyingType(type);
+        if (underlyingType is null)
+        {
+            return null;
+        }
+
+        var inner = Resolve(state, underlyingType);
+        return new TomlUntypedNullableTypeInfo(type, state.Options, inner);

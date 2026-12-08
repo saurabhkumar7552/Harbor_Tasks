@@ -1,0 +1,1457 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using Tomlyn.Helpers;
+using Tomlyn.Model;
+
+namespace Tomlyn.Serialization.Internal;
+
+internal static class TomlModelTextWriter
+{
+    public static void WriteDocument(TextWriter writer, TomlTable root, TomlSerializerOptions options)
+    {
+        ArgumentGuard.ThrowIfNull(writer, nameof(writer));
+        ArgumentGuard.ThrowIfNull(root, nameof(root));
+        ArgumentGuard.ThrowIfNull(options, nameof(options));
+
+        var state = new State(writer, options);
+        var path = new List<string>();
+        state.WriteTableBody(root, path, headerKind: HeaderKind.None, depth: 1);
+    }
+
+    private enum HeaderKind
+    {
+        None = 0,
+        Table = 1,
+        TableArrayElement = 2,
+    }
+
+    private sealed class State
+    {
+        private readonly TextWriter _writer;
+        private readonly TomlSerializerOptions _options;
+        private readonly int _effectiveMaxDepth;
+        private readonly string _newLine;
+
+        public State(TextWriter writer, TomlSerializerOptions options)
+        {
+            _writer = writer;
+            _options = options;
+            _effectiveMaxDepth = TomlDepthHelper.GetEffectiveMaxDepth(options.MaxDepth);
+            _newLine = options.NewLine == TomlNewLineKind.CrLf ? "\r\n" : "\n";
+        }
+
+        public void WriteTableBody(TomlTable table, List<string> path, HeaderKind headerKind, int depth)
+        {
+            ValidateDepth(depth);
+            if (headerKind != HeaderKind.None)
+            {
+                WriteHeader(path, headerKind, table.PropertiesMetadata);
+            }
+
+            // 1) scalar/array/inline-table key-values
+            foreach (var pair in table)
+            {
+                if (pair.Value is TomlTableArray tableArray)
+                {
+                    if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
+                        IsInlineableTableArray(tableArray, depth + 1))
+                    {
+                        WriteTableArrayInline(pair.Key, tableArray, table.PropertiesMetadata, depth);
+                        continue;
+                    }
+
+                    continue;
+                }
+
+                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
+                {
+                    continue;
+                }
+
+                WriteKeyValuePair(table, pair.Key, pair.Value, depth);
+            }
+
+            // 2) named tables
+            foreach (var pair in table)
+            {
+                if (pair.Value is TomlTable subTable && !ShouldInlineTable(subTable, depth + 1))
+                {
+                    path.Add(pair.Key);
+                    WriteTableBody(subTable, path, HeaderKind.Table, depth + 1);
+                    path.RemoveAt(path.Count - 1);
+                }
+            }
+
+            // 3) table arrays
+            foreach (var pair in table)
+            {
+                if (pair.Value is not TomlTableArray tableArray)
+                {
+                    continue;
+                }
+
+                if (_options.TableArrayStyle == TomlTableArrayStyle.InlineArrayOfTables &&
+                    IsInlineableTableArray(tableArray, depth + 1))
+                {
+                    continue;
+                }
+
+                path.Add(pair.Key);
+                WriteTableArray(tableArray, path, depth + 1);
+                path.RemoveAt(path.Count - 1);
+            }
+        }
+
+        private void WriteTableArray(TomlTableArray tableArray, List<string> path, int depth)
+        {
+            ValidateDepth(depth);
+            for (var index = 0; index < tableArray.Count; index++)
+            {
+                if (index > 0)
+                {
+                    WriteNewLine();
+                }
+
+                WriteTableBody(tableArray[index], path, HeaderKind.TableArrayElement, depth + 1);
+            }
+        }
+
+        private void WriteKeyValuePair(TomlTable table, string key, object value, int depth)
+        {
+            WriteLeadingTrivia(table.PropertiesMetadata, key);
+
+            WriteKey(key);
+            _writer.Write(" = ");
+
+            var displayKind = TomlPropertyDisplayKind.Default;
+            if (table.PropertiesMetadata is { } metadata &&
+                metadata.TryGetProperty(key, out var propertyMetadata) &&
+                propertyMetadata is not null)
+            {
+                displayKind = propertyMetadata.DisplayKind;
+            }
+
+            WriteValue(value, displayKind, depth);
+            WriteTrailingTrivia(table.PropertiesMetadata, key);
+            WriteNewLine();
+            WriteTrailingTriviaAfterEndOfLine(table.PropertiesMetadata, key);
+        }
+
+        private bool ShouldInlineTable(TomlTable table, int depth)
+        {
+            ValidateDepth(depth);
+            if (table.Kind == ObjectKind.InlineTable)
+            {
+                return true;
+            }
+
+            return _options.InlineTablePolicy switch
+            {
+                TomlInlineTablePolicy.Always => IsInlineableTable(table, maxMemberCount: int.MaxValue, depth),
+                TomlInlineTablePolicy.WhenSmall => IsInlineableTable(table, maxMemberCount: 4, depth),
+                _ => false,
+            };
+        }
+
+        private bool IsInlineableTable(TomlTable table, int maxMemberCount, int depth)
+        {
+            ValidateDepth(depth);
+            if (table.Count > maxMemberCount)
+            {
+                return false;
+            }
+
+            foreach (var pair in table)
+            {
+                if (pair.Value is TomlTableArray)
+                {
+                    return false;
+                }
+
+                if (pair.Value is TomlTable child && !IsInlineableTable(child, maxMemberCount: int.MaxValue, depth + 1))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool IsInlineableTableArray(TomlTableArray tableArray, int depth)
+        {
+            ValidateDepth(depth);
+            for (var i = 0; i < tableArray.Count; i++)
+            {
+                if (!IsInlineableTable(tableArray[i], maxMemberCount: int.MaxValue, depth + 1))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void WriteTableArrayInline(string key, TomlTableArray tableArray, TomlPropertiesMetadata? metadata, int depth)
+        {
+            WriteLeadingTrivia(metadata, key);
+            WriteKey(key);
+            _writer.Write(" = ");
+
+            _writer.Write("[");
+            for (var i = 0; i < tableArray.Count; i++)
+            {
+                if (i > 0)
+                {
+                    _writer.Write(", ");
+                }
+
+                WriteInlineTable(tableArray[i], depth + 2);
+            }
+
+            _writer.Write("]");
+            WriteTrailingTrivia(metadata, key);
+            WriteNewLine();
+            WriteTrailingTriviaAfterEndOfLine(metadata, key);
+        }
+
+        private void WriteHeader(List<string> path, HeaderKind kind, TomlPropertiesMetadata? metadata)
+        {
+            var name = path[path.Count - 1];
+            WriteLeadingTrivia(metadata, name);
+
+            if (kind == HeaderKind.TableArrayElement)
+            {
+                _writer.Write("[[");
+            }
+            else
+            {
+                _writer.Write("[");
+            }
+
+            for (var i = 0; i < path.Count; i++)
+            {
+                if (i > 0)
+                {
+                    _writer.Write(".");
+                }
+
+                WriteKey(path[i]);
+            }
+
+            if (kind == HeaderKind.TableArrayElement)
+            {
+                _writer.Write("]]");
+            }
+            else
+            {
+                _writer.Write("]");
+            }
+
+            WriteTrailingTrivia(metadata, name);
+            WriteNewLine();
+            WriteTrailingTriviaAfterEndOfLine(metadata, name);
+        }
+
+        private void WriteInlineTable(TomlTable table, int depth)
+        {
+            ValidateDepth(depth);
+            _writer.Write("{");
+
+            var first = true;
+            foreach (var pair in table)
+            {
+                if (!first)
+                {
+                    _writer.Write(", ");
+                }
+
+                first = false;
+                WriteKey(pair.Key);
+                _writer.Write(" = ");
+
+                if (pair.Value is TomlTable nestedTable)
+                {
+                    if (!IsInlineableTable(nestedTable, maxMemberCount: int.MaxValue, depth + 1))
+                    {
+                        throw new TomlException("Inline tables cannot contain non-inline tables or table arrays.");
+                    }
+
+                    WriteInlineTable(nestedTable, depth + 1);
+                    continue;
+                }
+
+                WriteValue(pair.Value, TomlPropertyDisplayKind.Default, depth);
+            }
+
+            _writer.Write("}");
+        }
+
+        private void WriteValue(object value, TomlPropertyDisplayKind displayKind, int depth)
+        {
+            if (value is null)
+            {
+                throw new TomlException("TOML does not support null values.");
+            }
+
+            switch (value)
+            {
+                case string s:
+                    WriteString(s, displayKind);
+                    return;
+                case bool b:
+                    _writer.Write(b ? "true" : "false");
+                    return;
+                case sbyte i8:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(i8);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(i8, displayKind));
+                    }
+                    return;
+                case byte u8:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(u8);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(u8, displayKind));
+                    }
+                    return;
+                case short i16:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(i16);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(i16, displayKind));
+                    }
+                    return;
+                case ushort u16:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(u16);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(u16, displayKind));
+                    }
+                    return;
+                case int i32:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(i32);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(i32, displayKind));
+                    }
+                    return;
+                case uint u32:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(u32);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(u32, displayKind));
+                    }
+                    return;
+                case long i64:
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(i64);
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(i64, displayKind));
+                    }
+                    return;
+                case ulong u64:
+                    if (u64 > long.MaxValue)
+                    {
+                        throw new TomlException($"TOML integers are limited to signed 64-bit. Value {u64} cannot be written.");
+                    }
+
+                    if (displayKind == TomlPropertyDisplayKind.Default)
+                    {
+                        WriteInteger(unchecked((long)u64));
+                    }
+                    else
+                    {
+                        _writer.Write(TomlFormatHelper.ToString(u64, displayKind));
+                    }
+                    return;
+                case float f32:
+                    WriteFloat(f32);
+                    return;
+                case double f64:
+                    WriteFloat(f64);
+                    return;
+                case decimal dec:
+                    _writer.Write(ToTomlFloatString(dec));
+                    return;
+                case TomlDateTime dt:
+                    _writer.Write(TomlFormatHelper.ToString(dt));
+                    return;
+                case DateTime dateTime:
+                    _writer.Write(TomlFormatHelper.ToString(dateTime, displayKind));
+                    return;
+                case DateTimeOffset dateTimeOffset:
+                    _writer.Write(TomlFormatHelper.ToString(dateTimeOffset, displayKind));
+                    return;
+#if NET6_0_OR_GREATER
+                case DateOnly dateOnly:
+                    _writer.Write(TomlFormatHelper.ToString(dateOnly, displayKind));
+                    return;
+                case TimeOnly timeOnly:
+                    _writer.Write(TomlFormatHelper.ToString(timeOnly, displayKind));
+                    return;
+#endif
+                case TomlArray array:
+                    WriteArray(array, depth + 1);
+                    return;
+                case TomlTable inlineTable when ShouldInlineTable(inlineTable, depth + 1):
+                    WriteInlineTable(inlineTable, depth + 1);
+                    return;
+                case TomlTable:
+                    throw new TomlException("Non-inline tables must be emitted as table headers.");
+                case TomlTableArray:
+                    throw new TomlException("Table arrays must be emitted as table headers or inline array of tables.");
+                default:
+                    if (value is Enum enumValue)
+                    {
+                        WriteString(enumValue.ToString(), displayKind);
+                        return;
+                    }
+
+                    throw new TomlException($"Unsupported TOML value `{value.GetType().FullName}`.");
+            }
+        }
+
+        private void WriteInteger(long value)
+        {
+#if NET8_0_OR_GREATER
+            Span<char> buffer = stackalloc char[32];
+            if (value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture))
+            {
+                _writer.Write(buffer.Slice(0, written));
+                return;
+            }
+#endif
+
+            _writer.Write(value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private void WriteFloat(float value)
+        {
+            if (float.IsNaN(value))
+            {
+                _writer.Write("nan");
+                return;
+            }
+
+            if (float.IsPositiveInfinity(value))
+            {
+                _writer.Write("+inf");
+                return;
+            }
+
+            if (float.IsNegativeInfinity(value))
+            {
+                _writer.Write("-inf");
+                return;
+            }
+
+#if NET8_0_OR_GREATER
+            Span<char> buffer = stackalloc char[64];
+            if (value.TryFormat(buffer, out var written, "g9", CultureInfo.InvariantCulture))
+            {
+                WriteFloatWithDecimalPoint(buffer.Slice(0, written));
+                return;
+            }
+#endif
+
+            _writer.Write(TomlFormatHelper.ToString(value));
+        }
+
+        private void WriteFloat(double value)
+        {
+            if (double.IsNaN(value))
+            {
+                _writer.Write("nan");
+                return;
+            }
+
+            if (double.IsPositiveInfinity(value))
+            {
+                _writer.Write("+inf");
+                return;
+            }
+
+            if (double.IsNegativeInfinity(value))
+            {
+                _writer.Write("-inf");
+                return;
+            }
+
+#if NET8_0_OR_GREATER
+            Span<char> buffer = stackalloc char[64];
+            if (value.TryFormat(buffer, out var written, "R", CultureInfo.InvariantCulture))
+            {
+                WriteFloatWithDecimalPoint(buffer.Slice(0, written));
+                return;
+            }
+#endif
+
+            _writer.Write(TomlFormatHelper.ToString(value));
+        }
+
+#if NET8_0_OR_GREATER
+        private void WriteFloatWithDecimalPoint(ReadOnlySpan<char> text)
+        {
+            if (text.Length == 1 && text[0] == '0')
+            {
+                _writer.Write("0.0");
+                return;
+            }
+
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (c == '.' || c == 'e' || c == 'E')
+                {
+                    _writer.Write(text);
+                    return;
+                }
+            }
+
+            _writer.Write(text);
+            _writer.Write(".0");
+        }
+#endif
+
+        private void WriteArray(TomlArray array, int depth)
+        {
+            ValidateDepth(depth);
+            _writer.Write("[");
+            for (var i = 0; i < array.Count; i++)
+            {
+                if (i > 0)
+                {
+                    _writer.Write(", ");
+                }
+
+                var value = array[i]!;
+                if (value is TomlTable nestedTable)
+                {
+                    if (!IsInlineableTable(nestedTable, maxMemberCount: int.MaxValue, depth + 1))
+                    {
+                        throw new TomlException("Arrays cannot contain non-inline tables or table arrays.");
+                    }
+
+                    WriteInlineTable(nestedTable, depth + 1);
+                    continue;
+                }
+
+                WriteValue(value, TomlPropertyDisplayKind.Default, depth);
+            }
+            _writer.Write("]");
+        }
+
+        private void ValidateDepth(int depth)
+        {
+            if (depth > _effectiveMaxDepth)
+            {
+                TomlDepthHelper.ThrowDepthExceeded(_effectiveMaxDepth);
+            }
+        }
+
+        private void WriteKey(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                _writer.Write('\"');
+                WriteEscapedBasicStringContent(name, allowNewLinesAndTabs: false);
+                _writer.Write('\"');
+                return;
+            }
+
+            // A-Za-z0-9_-
+            for (var i = 0; i < name.Length; i++)
+            {
+                var c = name[i];
+                if (!(c >= 'a' && c <= 'z' ||
+                      c >= 'A' && c <= 'Z' ||
+                      c >= '0' && c <= '9' ||
+                      c == '_' ||
+                      c == '-') ||
+                    c == '.')
+                {
+                    _writer.Write('\"');
+                    WriteEscapedBasicStringContent(name, allowNewLinesAndTabs: false);
+                    _writer.Write('\"');
+                    return;
+                }
+            }
+
+            _writer.Write(name);
+        }
+
+        private void WriteString(string value, TomlPropertyDisplayKind displayKind)
+        {
+            switch (displayKind)
+            {
+                case TomlPropertyDisplayKind.StringMulti:
+                {
+                    _writer.Write("\"\"\"");
+                    WriteEscapedBasicStringContent(value, allowNewLinesAndTabs: true);
+                    _writer.Write("\"\"\"");
+                    return;
+                }
+                case TomlPropertyDisplayKind.StringLiteral:
+                    if (IsSafeStringLiteral(value))
+                    {
+                        _writer.Write('\'');
+                        _writer.Write(value);
+                        _writer.Write('\'');
+                        return;
+                    }
+                    break;
+                case TomlPropertyDisplayKind.StringLiteralMulti:
+                    if (IsSafeStringLiteralMulti(value))
+                    {
+                        _writer.Write("'''");
+                        _writer.Write(value);
+                        _writer.Write("'''");
+                        return;
+                    }
+                    break;
+            }
+
+            _writer.Write('\"');
+            WriteEscapedBasicStringContent(value, allowNewLinesAndTabs: false);
+            _writer.Write('\"');
+        }
+
+        private void WriteEscapedBasicStringContent(string value, bool allowNewLinesAndTabs)
+        {
+            if (!RequiresEscaping(value, allowNewLinesAndTabs))
+            {
+                _writer.Write(value);
+                return;
+            }
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                var c = value[i];
+
+                if (allowNewLinesAndTabs)
+                {
+                    if (c == '\r' && i + 1 < value.Length && value[i + 1] == '\n')
+                    {
+                        _writer.Write("\r\n");
+                        i++;
+                        continue;
+                    }
+
+                    if (c == '\n')
+                    {
+                        _writer.Write('\n');
+                        continue;
+                    }
+
+                    if (c == '\t')
+                    {
+                        _writer.Write('\t');
+                        continue;
+                    }
+                }
+
+                if (c < ' ' || c == '"' || c == '\\' || char.IsControl(c))
+                {
+                    switch (c)
+                    {
+                        case '\b':
+                            _writer.Write("\\b");
+                            continue;
+                        case '\t':
+                            _writer.Write("\\t");
+                            continue;
+                        case '\n':
+                            _writer.Write("\\n");
+                            continue;
+                        case '\f':
+                            _writer.Write("\\f");
+                            continue;
+                        case '\r':
+                            _writer.Write("\\r");
+                            continue;
+                        case '"':
+                            _writer.Write("\\\"");
+                            continue;
+                        case '\\':
+                            _writer.Write("\\\\");
+                            continue;
+                        default:
+                            _writer.Write("\\u");
+                            WriteHex4((ushort)c);
+                            continue;
+                    }
+                }
+
+                _writer.Write(c);
+            }
+        }
+
+        private static bool RequiresEscaping(string value, bool allowNewLinesAndTabs)
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                var c = value[i];
+
+                if (allowNewLinesAndTabs)
+                {
+                    if (c == '\r' && i + 1 < value.Length && value[i + 1] == '\n')
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == '\n' || c == '\t')
+                    {
+                        continue;
+                    }
+                }
+
+                if (c < ' ' || c == '"' || c == '\\' || char.IsControl(c))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void WriteHex4(ushort value)
+        {
+            WriteHexDigit((value >> 12) & 0xF);
+            WriteHexDigit((value >> 8) & 0xF);
+            WriteHexDigit((value >> 4) & 0xF);
+            WriteHexDigit(value & 0xF);
+        }
+
+        private void WriteHexDigit(int value)
+        {
+            _writer.Write((char)(value < 10 ? '0' + value : 'A' + (value - 10)));
+        }
+
+        private static bool IsSafeStringLiteral(string text)
+        {
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (char.IsControl(c) || c == '\'')
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsSafeStringLiteralMulti(string text)
+        {
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                // Newlines are permitted.
+                if ((c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') || c == '\n')
+                {
+                    continue;
+                }
+
+                if (char.IsControl(c))
+                {
+                    return false;
+                }
+
+                // Sequence of 3 or more ' are not permitted.
+                if (c == '\'')
+                {
+                    if (i + 2 < text.Length && text[i + 1] == '\'' && text[i + 2] == '\'')
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static string ToTomlFloatString(decimal value)
+        {
+            // TOML has no decimal type; represent `decimal` as a float.
+            var text = value.ToString("G", CultureInfo.InvariantCulture);
+            if (text.IndexOf('.') >= 0 || text.IndexOf('e') >= 0 || text.IndexOf('E') >= 0)
+            {
+                return text;
+            }
+
+            return text + ".0";
+        }
+
+        private void WriteNewLine()
+        {
+            _writer.Write(_newLine);
+        }
+
+        private void WriteLeadingTrivia(TomlPropertiesMetadata? metadata, string key)
+        {
+            if (metadata is null || !metadata.TryGetProperty(key, out var propertyMetadata) || propertyMetadata?.LeadingTrivia is null)
+            {
+                return;
+            }
+
+            foreach (var trivia in propertyMetadata.LeadingTrivia)
+            {
+                if (trivia.Text is not null)
+                {
+                    _writer.Write(trivia.Text);
+                }
+            }
+        }
+
+        private void WriteTrailingTrivia(TomlPropertiesMetadata? metadata, string key)
+        {
+            if (metadata is null || !metadata.TryGetProperty(key, out var propertyMetadata) || propertyMetadata?.TrailingTrivia is null)
+            {
+                return;
+            }
+
+            foreach (var trivia in propertyMetadata.TrailingTrivia)
+            {
+                if (trivia.Text is not null)
+                {
+                    _writer.Write(trivia.Text);
+                }
+            }
+        }
+
+        private void WriteTrailingTriviaAfterEndOfLine(TomlPropertiesMetadata? metadata, string key)
+        {
+            if (metadata is null || !metadata.TryGetProperty(key, out var propertyMetadata) || propertyMetadata?.TrailingTriviaAfterEndOfLine is null)
+            {
+                return;
+            }
+
+            foreach (var trivia in propertyMetadata.TrailingTriviaAfterEndOfLine)
+            {
+                if (trivia.Text is not null)
+                {
+                    _writer.Write(trivia.Text);
+                }
+            }
+        }
+    }
+}
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Globalization;
+using Tomlyn.Model;
+using Tomlyn.Text;
+
+namespace Tomlyn.Helpers;
+
+/// <summary>
+/// Helper methods to format values into TOML-compliant strings.
+/// </summary>
+public class TomlFormatHelper
+{
+    /// <summary>
+    /// Converts a boolean to its TOML representation.
+    /// </summary>
+    /// <param name="b">The boolean value.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(bool b) => b ? "true" : "false";
+
+    /// <summary>
+    /// Converts a string to its TOML representation using the provided display kind.
+    /// </summary>
+    /// <param name="s">The string value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(string s, TomlPropertyDisplayKind displayKind)
+    {
+        switch (displayKind)
+        {
+            case TomlPropertyDisplayKind.StringMulti:
+                return $"\"\"\"{s.EscapeForToml(true)}\"\"\"";
+            case TomlPropertyDisplayKind.StringLiteral:
+                if (IsSafeStringLiteral(s))
+                {
+                    return $"'{s}'";
+                }
+                else
+                {
+                    goto default;
+                }
+            case TomlPropertyDisplayKind.StringLiteralMulti:
+                if (IsSafeStringLiteralMulti(s))
+                {
+                    return $"'''{s}'''";
+                }
+                else
+                {
+                    goto default;
+                }
+            default:
+                return $"\"{s.EscapeForToml()}\"";
+        }
+    }
+
+    /// <summary>
+    /// Converts a 32-bit integer to its TOML representation.
+    /// </summary>
+    /// <param name="i32">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(int i32, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{i32:x8}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(i32, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(i32, 2)}",
+            _ => (i32.ToString(CultureInfo.InvariantCulture))
+        };
+    }
+
+    /// <summary>
+    /// Converts a 64-bit integer to its TOML representation.
+    /// </summary>
+    /// <param name="i64">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(long i64, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{i64:x16}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(i64, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(i64, 2)}",
+            _ => i64.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// Converts an unsigned 32-bit integer to its TOML representation.
+    /// </summary>
+    /// <param name="u32">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(uint u32, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{u32:x8}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(u32, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(u32, 2)}",
+            _ => u32.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// Converts an unsigned 64-bit integer to its TOML representation.
+    /// </summary>
+    /// <param name="u64">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(ulong u64, TomlPropertyDisplayKind displayKind)
+    {
+        return ToString(unchecked((long) u64), displayKind);
+    }
+
+    /// <summary>
+    /// Converts an 8-bit signed integer to its TOML representation.
+    /// </summary>
+    /// <param name="i8">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(sbyte i8, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{i8:x2}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(i8, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(i8, 2)}",
+            _ => i8.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// Converts an 8-bit unsigned integer to its TOML representation.
+    /// </summary>
+    /// <param name="u8">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(byte u8, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{u8:x2}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(u8, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(u8, 2)}",
+            _ => u8.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+    /// <summary>
+    /// Converts a 16-bit signed integer to its TOML representation.
+    /// </summary>
+    /// <param name="i16">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(short i16, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{i16:x4}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(i16, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(i16, 2)}",
+            _ => i16.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// Converts a 16-bit unsigned integer to its TOML representation.
+    /// </summary>
+    /// <param name="u16">The integer value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(ushort u16, TomlPropertyDisplayKind displayKind)
+    {
+        return displayKind switch
+        {
+            TomlPropertyDisplayKind.IntegerHexadecimal => $"0x{u16:x4}",
+            TomlPropertyDisplayKind.IntegerOctal => $"0o{Convert.ToString(u16, 8)}",
+            TomlPropertyDisplayKind.IntegerBinary => $"0b{Convert.ToString(u16, 2)}",
+            _ => u16.ToString(CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// Converts a single-precision floating point value to its TOML representation.
+    /// </summary>
+    /// <param name="value">The float value.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(float value)
+    {
+        if (float.IsNaN(value))
+        {
+            return "nan";
+        }
+        if (float.IsPositiveInfinity(value))
+        {
+            return "+inf";
+        }
+        if (float.IsNegativeInfinity(value))
+        {
+            return "-inf";
+        }
+        return AppendDecimalPoint(value.ToString("g9", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>
+    /// Converts a double-precision floating point value to its TOML representation.
+    /// </summary>
+    /// <param name="value">The double value.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(double value)
+    {
+        if (double.IsNaN(value))
+        {
+            return "nan";
+        }
+        if (double.IsPositiveInfinity(value))
+        {
+            return "+inf";
+        }
+        if (double.IsNegativeInfinity(value))
+        {
+            return "-inf";
+        }
+        // Use a round-trippable format to avoid precision loss when serializing and reading back.
+        return AppendDecimalPoint(value.ToString("R", CultureInfo.InvariantCulture));
+    }
+
+
+    /// <summary>
+    /// Converts a <see cref="TomlDateTime"/> to its TOML representation.
+    /// </summary>
+    /// <param name="tomlDateTime">The value to format.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(TomlDateTime tomlDateTime) => tomlDateTime.ToString();
+
+
+    /// <summary>
+    /// Converts a <see cref="DateTime"/> to its TOML representation.
+    /// </summary>
+    /// <param name="dateTime">The date/time value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(DateTime dateTime, TomlPropertyDisplayKind displayKind)
+    {
+        return new TomlDateTime(dateTime, 0,
+            GetDateTimeDisplayKind(displayKind == TomlPropertyDisplayKind.Default
+                ? TomlPropertyDisplayKind.LocalDateTime
+                : displayKind)).ToString();
+    }
+
+    /// <summary>
+    /// Converts a <see cref="DateTimeOffset"/> to its TOML representation.
+    /// </summary>
+    /// <param name="dateTimeOffset">The date/time value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(DateTimeOffset dateTimeOffset, TomlPropertyDisplayKind displayKind)
+    {
+        return new TomlDateTime(dateTimeOffset, 0,
+            GetDateTimeDisplayKind(displayKind == TomlPropertyDisplayKind.Default
+                ? TomlPropertyDisplayKind.OffsetDateTimeByZ
+                : displayKind)).ToString();
+    }
+
+#if NET6_0_OR_GREATER
+    /// <summary>
+    /// Converts a <see cref="DateOnly"/> to its TOML representation.
+    /// </summary>
+    /// <param name="dateOnly">The date value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(DateOnly dateOnly, TomlPropertyDisplayKind displayKind)
+    {
+        return new TomlDateTime(dateOnly.ToDateTime(TimeOnly.MinValue), 0,
+            GetDateTimeDisplayKind(displayKind == TomlPropertyDisplayKind.Default
+                ? TomlPropertyDisplayKind.LocalDate
+                : displayKind)).ToString();
+    }
+
+    /// <summary>
+    /// Converts a <see cref="TimeOnly"/> to its TOML representation.
+    /// </summary>
+    /// <param name="timeOnly">The time value.</param>
+    /// <param name="displayKind">The display kind.</param>
+    /// <returns>The TOML string.</returns>
+    public static string ToString(TimeOnly timeOnly, TomlPropertyDisplayKind displayKind)
+    {
+        return new TomlDateTime(DateOnly.MinValue.ToDateTime(timeOnly), 0,
+            GetDateTimeDisplayKind(displayKind == TomlPropertyDisplayKind.Default
+                ? TomlPropertyDisplayKind.LocalTime
+                : displayKind)).ToString();
+    }
+#endif
+
+    private static string AppendDecimalPoint(string text)
+    {
+        if (text == "0") return "0.0";
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            // Do not append a decimal point if floating point type value
+            // - is in exponential form, or
+            // - already has a decimal point
+            if (c == 'e' || c == 'E' || c == '.')
+            {
+                return text;
+            }
+        }
+        return text + ".0";
+    }
+
+    private static bool IsSafeStringLiteral(string text)
+    {
+        foreach (var c in text)
+        {
+            if (char.IsControl(c) || c == '\'') return false;
+        }
+        return true;
+    }
+
+    private static bool IsSafeStringLiteralMulti(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            // new line are permitted
+            if ((c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') || c == '\n')
+            {
+                continue;
+            }
+            if (char.IsControl(c)) return false;
+
+            // Sequence of 3 or more ' are not permitted
+            if (c == '\'')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\'' &&
+                    i + 2 < text.Length && text[i + 2] == '\'')
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static TomlDateTimeKind GetDateTimeDisplayKind(TomlPropertyDisplayKind kind)
+    {
+        switch (kind)
+        {
+            default:
+            case TomlPropertyDisplayKind.OffsetDateTimeByZ:
+                return TomlDateTimeKind.OffsetDateTimeByZ;
+            case TomlPropertyDisplayKind.OffsetDateTimeByNumber:
+                return TomlDateTimeKind.OffsetDateTimeByNumber;
+            case TomlPropertyDisplayKind.LocalDateTime:
+                return TomlDateTimeKind.LocalDateTime;
+            case TomlPropertyDisplayKind.LocalDate:
+                return TomlDateTimeKind.LocalDate;
+            case TomlPropertyDisplayKind.LocalTime:
+                return TomlDateTimeKind.LocalTime;
+        }
+    }
+
+}
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using Tomlyn.Syntax;
+
+namespace Tomlyn.Model;
+
+/// <summary>
+/// Stores metadata for TOML properties, including trivia and display hints.
+/// </summary>
+[DebuggerDisplay("{_properties}")]
+public class TomlPropertiesMetadata
+{
+    private readonly Dictionary<string, TomlPropertyMetadata> _properties;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TomlPropertiesMetadata"/> class.
+    /// </summary>
+    public TomlPropertiesMetadata()
+    {
+        _properties = new Dictionary<string, TomlPropertyMetadata>();
+    }
+
+    /// <summary>
+    /// Clears all property metadata.
+    /// </summary>
+    public void Clear()
+    {
+        _properties.Clear();
+    }
+
+    /// <summary>
+    /// Checks whether metadata exists for the specified property key.
+    /// </summary>
+    /// <param name="propertyKey">The property key.</param>
+    /// <returns><c>true</c> if metadata exists; otherwise <c>false</c>.</returns>
+    public bool ContainsProperty(string propertyKey) => _properties.ContainsKey(propertyKey);
+
+    /// <summary>
+    /// Tries to get metadata for the specified property key.
+    /// </summary>
+    /// <param name="propertyKey">The property key.</param>
+    /// <param name="propertyMetadata">The metadata when found.</param>
+    /// <returns><c>true</c> if metadata exists; otherwise <c>false</c>.</returns>
+    public bool TryGetProperty(string propertyKey, [NotNullWhen(true)] out TomlPropertyMetadata? propertyMetadata)
+    {
+        return _properties.TryGetValue(propertyKey, out propertyMetadata);
+    }
+
+    /// <summary>
+    /// Sets metadata for the specified property key.
+    /// </summary>
+    /// <param name="propertyKey">The property key.</param>
+    /// <param name="propertyMetadata">The metadata to set.</param>
+    public void SetProperty(string propertyKey, TomlPropertyMetadata propertyMetadata)
+    {
+        _properties[propertyKey] = propertyMetadata;
+    }
+}
+
+/// <summary>
+/// Metadata describing a single TOML property.
+/// </summary>
+public class TomlPropertyMetadata
+{
+    /// <summary>
+    /// Gets the leading trivia attached to this node. Might be null if no leading trivias.
+    /// </summary>
+    public List<TomlSyntaxTriviaMetadata>? LeadingTrivia { get; set; }
+
+    /// <summary>
+    /// Gets or sets the preferred display kind for this property.
+    /// </summary>
+    public TomlPropertyDisplayKind DisplayKind { get; set; }
+
+    /// <summary>
+    /// Gets the trailing trivia attached to this node. Might be null if no trailing trivias.
+    /// </summary>
+    public List<TomlSyntaxTriviaMetadata>? TrailingTrivia { get; set; }
+
+    /// <summary>
+    /// Gets the trailing trivia attached to this node. Might be null if no trailing trivias.
+    /// </summary>
+    public List<TomlSyntaxTriviaMetadata>? TrailingTriviaAfterEndOfLine { get; set; }
+
+    /// <summary>
+    /// Gets or sets the source span for the property.
+    /// </summary>
+    public SourceSpan Span {get; set;}
+}
+
+/// <summary>
+/// Serializable metadata for a trivia element.
+/// </summary>
+public record struct TomlSyntaxTriviaMetadata(TokenKind Kind, string? Text)
+{
+    /// <summary>
+    /// Converts a <see cref="SyntaxTrivia"/> into metadata.
+    /// </summary>
+    /// <param name="trivia">The trivia to convert.</param>
+    /// <returns>The metadata value.</returns>
+    public static implicit operator TomlSyntaxTriviaMetadata(SyntaxTrivia trivia)
+    {
+        return new TomlSyntaxTriviaMetadata(trivia.Kind, trivia.Text);
+    }
+}
+
+/// <summary>
+/// Display hints for TOML property formatting.
+/// </summary>
+public enum TomlPropertyDisplayKind
+{
+    /// <summary>Default display.</summary>
+    Default = 0,
+
+    /// <summary>Offset date-time with Z suffix.</summary>
+    OffsetDateTimeByZ,
+    /// <summary>Offset date-time with numeric offset.</summary>
+    OffsetDateTimeByNumber,
+    /// <summary>Local date-time.</summary>
+    LocalDateTime,
+    /// <summary>Local date.</summary>
+    LocalDate,
+    /// <summary>Local time.</summary>
+    LocalTime,
+
+    /// <summary>Hexadecimal integer.</summary>
+    IntegerHexadecimal,
+
+    /// <summary>Octal integer.</summary>
+    IntegerOctal,
+
+    /// <summary>Binary integer.</summary>
+    IntegerBinary,
+
+    /// <summary>Multi-line string.</summary>
+    StringMulti,
+
+    /// <summary>Literal string.</summary>
+    StringLiteral,
+
+    /// <summary>Multi-line literal string.</summary>
+    StringLiteralMulti,
+
+    /// <summary>Inline table.</summary>
+    InlineTable,
+    /// <summary>Force non-inline table formatting.</summary>
+    NoInline
+}Tomlyn:
+Compatibility
+Helpers
+ILLink.Substitutions.xml
+ITomlTypeInfoResolver.cs
+Model
+Parsing
+Properties
+Serialization
+Syntax
+Text
+TomlDateTime.cs
+TomlDateTimeKind.cs
+TomlDerivedType.cs
+TomlException.cs
+TomlSerializer.cs
+TomlSerializerOptions.cs
+TomlTypeInfo.cs
+Tomlyn.csproj
+Tomlyn.props
+Tomlyn.targets
+apidocs
+bin
+obj
+
+Tomlyn/Model:
+ObjectKind.cs
+TomlArray.cs
+TomlObject.cs
+TomlPropertiesMetadata.cs
+TomlTable.cs
+TomlTableArray.cs
+
+Tomlyn/Serialization:
+Converters
+ITomlMetadataStore.cs
+Internal
+TomlAttribute.cs
+TomlAttributes.cs
+TomlConverter.cs
+TomlConverterFactory.cs
+TomlDerivedTypeMappingAttribute.cs
+TomlMetadataStore.cs
+TomlPolymorphicTypeInfo.cs
+TomlReader.cs
+TomlSerializableAttribute.cs
+TomlSerializationCallbacks.cs
+TomlSerializerContext.cs
+TomlSerializerFeatureSwitches.cs
+TomlSourceGenerationOptionsAttribute.cs
+TomlTokenType.cs
+TomlWriter.cs
+
+Tomlyn/Serialization/Internal:
+PooledArrayBuilder.cs
+TomlBuiltInTypeInfoResolver.cs
+TomlCollectionTypeInfos.cs
+TomlConverterHelper.cs
+TomlConverterTypeInfos.cs
+TomlModelTextWriter.cs
+TomlNullableTypeInfos.cs
+TomlPolymorphicTypeInfo.cs
+TomlReflectionTypeInfoResolver.cs
+TomlSerializationOperationState.cs
+TomlSingleOrArrayCollectionHelper.cs
+TomlSourceGeneratedCollectionTypeInfos.cs
+TomlTableHeaderExtensionHelper.cs
+TomlTypeInfoResolverPipeline.cs

@@ -1,0 +1,26 @@
+Done. Writer + trivia work is implemented, verified, and green.
+
+## Files changed (mine)
+
+- **[`TomlModelTextWriter.cs`](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlModelTextWriter.cs)** — the bulk of the work:
+  - `BlankLineBeforeTableHeaders`: one blank line before each `[t]`/`[[a]]` header that follows other content (tracked via `_hasEmittedContent` set in `WriteNewLine`); never at document start; suppressed when the header's own leading trivia already ends with a blank line (`EndsWithBlankLine`: trailing `NewLine` entry not preceded by a `Comment`).
+  - Every emitted line ends with the configured `NewLine`; all trivia text is newline-normalized (`\r\n`/`\r`/bare `\n` → configured newline), never emitting raw `\r` or bare `\n` under CrLf.
+  - `ArrayLayout.Multiline`: `[`, one indented element per line with trailing comma, `]` for key-value arrays and inline arrays of tables; empty arrays stay `[]`; nested arrays and arrays inside inline tables stay inline; indent is `IndentSize` spaces (none when `WriteIndented` is false).
+  - Header lookup now uses the **parent** table's metadata (previously the child's own, so header comments were captured but never written). `WriteTableArray` index 0 uses parent trivia; index >0 writes exactly one separator blank, the header, then only the element's `Comment`/`Whitespaces` entries (blank entries skipped).
+  - Per-property `TableArrayStyle` / `InlineTablePolicy` / `StringStyle` + `PreferLiteralWhenNoEscapes`/`AllowHexEscapes` honored with `?? options` fallback. Strings: per-property style wins; otherwise a string `DisplayKind` wins (round-trip); otherwise `StringStylePreferences`. `AllowHexEscapes=true` emits `\xHH` for controls without short escapes, `false` emits `\uHHHH`.
+- **[`TomlParser.cs`](/workspace/repo/src/Tomlyn/Parsing/TomlParser.cs)** — statement-level `SkipNewLines` records blank lines as `NewLine` trivia (arrays/inline tables excluded); header trivia is stashed at `ParseTableHeader` entry (lazy emission previously grabbed post-header comments), consumed by the first header event, and returned to pending trivia when a fully-reused header (e.g. duplicate `[t]`) emits nothing; table-array element `StartTable` events carry the decoded array name + stashed trivia.
+- **[`TomlReader.cs`](/workspace/repo/src/Tomlyn/Serialization/TomlReader.cs)** (+ `TomlReaderToken`) — surfaces `CurrentTableArrayElementName` (internal,incl. buffered replay).
+- **[`TomlPrimitiveConverters.cs`](/workspace/repo/src/Tomlyn/Serialization/Converters/TomlPrimitiveConverters.cs), [`TomlReflectionTypeInfoResolver.cs`](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs)** — element-header trivia stored on the element's own metadata keyed by array name; `TableArrayStyle` captured (`Headers` for span-less `StartArray`, `InlineArrayOfTables` for inline).
+- **[`TomlWriter.cs`](/workspace/repo/src/Tomlyn/Serialization/TomlWriter.cs)** — `TryAttachMetadata` merges store + serializer metadata per property (trivia/span/display-kind from store, formatting overrides from serializer when set); identical behavior when only one side exists.
+- **[`TomlPropertiesMetadata.cs`](/workspace/repo/src/Tomlyn/Model/TomlPropertiesMetadata.cs)** — added internal `Keys` (needed for the merge).
+
+No test files touched. Scope note: B3/element-keying forced minimal touches outside the E file list (`TomlReader.cs`, the two converter read paths, `Keys`); the DOM/metadata is built there, not in `TomlParser.cs`. `SyntaxParser` flows nowhere in this path — no change.
+
+## Key design decisions
+- Element/first/named header trivia is keyed uniformly under the property's own key name: first/named headers in the **parent** metadata, later `[[a]]` elements in the **element's own** metadata (parent has only one slot per key). Writer and parser agree on this.
+- Comment-after-header vs comment-before-next-header is disambiguated by stash-at-header-entry timing, verified by event dumps.
+
+## Verification
+- `dotnet build Tomlyn/Tomlyn.csproj` (all TFMs): **0 warnings, 0 errors**.
+- `dotnet test … -f net10.0`: **333 passed, 4 failed** — all 4 are the known pre-existing env failures (`ext/toml-test` submodule absent: `SpecInvalid`, `SpecValid`, two `Toml11Extensions` roundtrips).
+- Throwaway probes under `/tmp/probe` all pass: key/table/table-array comment+blank round-trips, the `[[Products]]` acceptance case verbatim, CRLF in/out with no bare newlines, `BlankLineBeforeTableHeaders` (incl. no-double), Multiline arrays (empty/nested/inline-table/CrLf/no-indent/multiline inline-table-arrays), options-level string styles + hex on/off, per-property overrides via the public store API, `Headers`/`InlineArrayOfTables` capture, POCO + record-ctor round-trips, dotted/quoted/duplicate-header edges.

@@ -1,0 +1,36 @@
+Done. Everything verified: all TFMs build with 0 warnings/0 errors, 355 tests pass (the only 4 failures are the pre-existing `ext/toml-test` submodule env failures, identical on the untouched base tree).
+
+## Files changed
+- `[TomlTypeInfo.cs](/workspace/repo/src/Tomlyn/TomlTypeInfo.cs)` — added `public virtual bool WritesTable => false` + XML docs.
+- `[TomlWriter.cs](/workspace/repo/src/Tomlyn/Serialization/TomlWriter.cs)` — internals: `PendingPropertyName`, `IsWritingTableProperty`, `GetEffectiveTableArrayStyle()`, `ShouldWriteAsTableArray(elementTypeInfo)`, `WritePropertyName(name, handling)` overload; pending-handling plumbing through `WriteValue`/`WriteTableValue`.
+- `[TomlCollectionTypeInfos.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlCollectionTypeInfos.cs)` — `WritesTable => true` on `TomlDictionaryTypeInfo`; table-array branching in all 8 collection Writes (empty ⇒ `[]`, Headers ⇒ `WriteStartTableArray`, else inline); own-type `Read` for dictionaries/list-backed/hashset-backed via new `TomlReflectionCollectionFactory`.
+- `[TomlSourceGeneratedCollectionTypeInfos.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlSourceGeneratedCollectionTypeInfos.cs)` — same branching; `WritesTable => true` on source-gen dictionary; new trim-safe `TomlSourceGeneratedCustomCollectionTypeInfo<TCollection,TElement>` (`ICollection<T>, new()`) and `TomlSourceGeneratedCustomDictionaryTypeInfo<TDictionary,TValue>` (`IDictionary<string,TValue>, new()`).
+- `[TomlBuiltInTypeInfoResolver.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlBuiltInTypeInfoResolver.cs)` — custom concrete `ICollection<T>`/`IDictionary<string,T>` routing (dicts first, excludes `IReadOnlyDictionary`-only/non-string-key shapes); `WritesTable` on built-ins (`TomlTable` ⇒ true).
+- `[TomlReflectionTypeInfoResolver.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs)` — `MemberModel` gains formatting/dotted fields; type-level `MappingOrder`, per-member `TableArrayStyle`/`InlineTable`/`StringStyle` (+prefs, string-only)/declaring-type `DottedKeyHandling`; serializer formatting attached to built-table metadata; per-member `WritePropertyName(name, handling)`; `WritesTable => true` on the POCO type info.
+- `[TomlSingleOrArrayCollectionHelper.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlSingleOrArrayCollectionHelper.cs)` — `CustomCollectionHandler<TCollection,TElement>` for any concrete `ICollection<T>` with public parameterless ctor (single value ⇒ one-element collection of that type); new static `CreateSingleElementCustomCollection`.
+- `[TomlConverterTypeInfos.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlConverterTypeInfos.cs)`, `[TomlNullableTypeInfos.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlNullableTypeInfos.cs)`, `[TomlTypeInfoResolverPipeline.cs](/workspace/repo/src/Tomlyn/Serialization/Internal/TomlTypeInfoResolverPipeline.cs)` (+both `TomlPolymorphicTypeInfo` files) — `WritesTable` (`TomlTable` ⇒ true, nullable/polymorphic forward/true); pipeline gains `TryResolveConverter` + `TryCreateConverterBackedTypeInfo<T>`.
+- `[TomlSerializerContext.cs](/workspace/repo/src/Tomlyn/Serialization/TomlSerializerContext.cs)` — 5 new `protected static` helpers (see below).
+- `[NewApiRuntimeTypeInfoTests.cs](/workspace/repo/src/Tomlyn.Tests/NewApiRuntimeTypeInfoTests.cs)` — new, 22 tests covering all of the above.
+
+## Exact new `TomlSerializerContext` helper signatures
+```csharp
+protected static TomlTypeInfo<TCollection> CreateSourceGeneratedCustomCollectionTypeInfo<TCollection, TElement>(TomlSerializerContext context)
+    where TCollection : ICollection<TElement>, new()
+protected static TomlTypeInfo<TDictionary> CreateSourceGeneratedCustomDictionaryTypeInfo<TDictionary, TValue>(TomlSerializerContext context)
+    where TDictionary : IDictionary<string, TValue>, new()
+protected static TomlTypeInfo<T> CreateConverterTypeInfo<T>(TomlSerializerContext context)
+protected static void AttachPropertyFormattingMetadata(TomlWriter writer, string propertyName, TomlTableArrayStyle? tableArrayStyle = null, TomlInlineTablePolicy? inlineTablePolicy = null, TomlStringStyle? stringStyle = null, TomlBooleanPreference? preferLiteralWhenNoEscapes = null, TomlBooleanPreference? allowHexEscapes = null)
+protected static TCollection CreateSingleElementCustomCollection<TCollection, TElement>(TElement element)
+    where TCollection : ICollection<TElement>, new()
+```
+
+## Test counts
+New file: 22/22 pass. Full suite (`-f net10.0`): 355 passed, 4 failed — all 4 pre-existing environment failures (missing `ext/toml-test` submodule), confirmed identical on the base tree via `git stash`.
+
+## Decisions where the spec was silent
+- `InlineArrayOfTables` with non-inlineable content writes a plain inline array (no Headers fallback); the writer already rejects genuinely non-inlineable content, and every table-property POCO/dict in practice is inlineable.
+- Generated POCO type infos don't yet report `WritesTable` (their code is emitted by the later generator worker — the runtime branch reads the property, and my hand-written holder test proves source-gen table arrays work once it returns true); all runtime/shared infos do.
+- `DeclaringType` attribute lookups use `inherit: true`, matching sibling code; dotted expansion applies to member writes only, dictionary/extension keys keep global handling.
+- Empty collections never trigger element resolution (preserves old lazy behavior exactly, including empty collections of unresolvable element types).
+- `WritesTable => true` also on polymorphic/nullable wrappers (they write tables); converter-backed infos are true only for `TomlTable`.
+- Two files outside the stay-in list gained 3-line `WritesTable` overrides each (`Serialization/TomlPolymorphicTypeInfo.cs`, `Internal/TomlPolymorphicTypeInfo.cs`) — required so polymorphic element collections become table arrays.

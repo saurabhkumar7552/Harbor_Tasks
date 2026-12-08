@@ -1,0 +1,111 @@
+260:    /// Deserializes a TOML payload from text.
+264:    public static T? Deserialize<T>(string toml, TomlSerializerOptions? options = null)
+269:        return (T?)Deserialize(toml, typeInfo);
+273:    /// Deserializes a TOML payload from text using generated metadata from a serializer context.
+275:    public static T? Deserialize<T>(string toml, TomlSerializerContext context)
+281:        return (T?)Deserialize(toml, typeInfo);
+285:    /// Deserializes a TOML payload from text using explicit metadata.
+287:    public static T? Deserialize<T>(string toml, TomlTypeInfo<T> typeInfo)
+291:        return (T?)Deserialize(toml, (TomlTypeInfo)typeInfo);
+295:    /// Deserializes a TOML payload from text into an explicit destination type.
+299:    public static object? Deserialize(string toml, Type returnType, TomlSerializerOptions? options = null)
+306:        return Deserialize(toml, typeInfo);
+310:    /// Deserializes a TOML payload from text into an explicit destination type using generated metadata from a serializer context.
+312:    public static object? Deserialize(string toml, Type returnType, TomlSerializerContext context)
+319:        return Deserialize(toml, typeInfo);
+323:    /// Deserializes a TOML payload from a text reader.
+327:    public static T? Deserialize<T>(TextReader reader, TomlSerializerOptions? options = null)
+332:        return (T?)Deserialize(reader, typeInfo);
+336:    /// Deserializes a TOML payload from a text reader using generated metadata from a serializer context.
+338:    public static T? Deserialize<T>(TextReader reader, TomlSerializerContext context)
+                }
+
+                throw reader.CreateException($"The root value key '{options.RootValueKeyName}' was not found.");
+            }
+
+            value = typeInfo.ReadAsObject(reader);
+        }
+        catch (TomlException ex) when (reader.OperationState.HasDiagnostics)
+        {
+            reader.OperationState.AddDiagnostics(ex);
+            ThrowIfDiagnostics(reader.OperationState);
+            throw;
+        }
+
+        ThrowIfDiagnostics(reader.OperationState);
+        return value;
+    }
+
+    private static void ThrowIfDiagnostics(TomlSerializationOperationState operationState)
+    {
+        if (operationState.Diagnostics is { Count: > 0 } diagnostics)
+        {
+            throw new TomlException(diagnostics);
+        }
+    }
+
+    /// <summary>
+    /// Serializes a value to a writer using explicit metadata.
+    /// </summary>
+    public static void Serialize(TextWriter writer, object? value, TomlTypeInfo typeInfo)
+        => Serialize(writer, value, typeInfo, new TomlSerializationOperationState(typeInfo.Options));
+
+    private static void Serialize(TextWriter writer, object? value, TomlTypeInfo typeInfo, TomlSerializationOperationState operationState)
+    {
+        ArgumentGuard.ThrowIfNull(writer, nameof(writer));
+        ArgumentGuard.ThrowIfNull(typeInfo, nameof(typeInfo));
+        ArgumentGuard.ThrowIfNull(operationState, nameof(operationState));
+
+        var options = typeInfo.Options;
+        if (options.RootValueHandling != TomlRootValueHandling.WrapInRootKey &&
+            options.MetadataStore is null &&
+            typeInfo.Type == typeof(Tomlyn.Model.TomlTable) &&
+            value is Tomlyn.Model.TomlTable rootTable)
+        {
+            Tomlyn.Serialization.Internal.TomlModelTextWriter.WriteDocument(writer, rootTable, options);
+            return;
+        }
+
+        var tomlWriter = new TomlWriter(writer, options, operationState);
+        tomlWriter.WriteStartDocument();
+
+        if (options.RootValueHandling == TomlRootValueHandling.WrapInRootKey)
+        {
+            tomlWriter.WriteStartTable();
+            tomlWriter.WritePropertyNameLiteral(options.RootValueKeyName);
+            typeInfo.Write(tomlWriter, value);
+            tomlWriter.WriteEndTable();
+        }
+        else
+        {
+            typeInfo.Write(tomlWriter, value);
+        }
+
+        tomlWriter.WriteEndDocument();
+    }
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    private static TomlTypeInfo ResolveTypeInfo(TomlSerializerOptions options, Type type)
+    {
+        return ResolveTypeInfo(new TomlSerializationOperationState(options), type);
+    }
+
+    [RequiresUnreferencedCode(ReflectionBasedSerializationMessage)]
+    [RequiresDynamicCode(ReflectionBasedSerializationMessage)]
+    private static TomlTypeInfo ResolveTypeInfo(TomlSerializationOperationState operationState, Type type)
+    {
+        return operationState.ResolveTypeInfo(type);
+    }
+
+    private static TomlTypeInfo ResolveTypeInfo(TomlSerializerContext context, Type type)
+    {
+        var typeInfo = context.GetTypeInfo(type, context.Options);
+        if (typeInfo is null)
+        {
+            throw new TomlException($"No generated metadata is available for type '{type.FullName}' in the provided context.");
+        }
+
+        return typeInfo;
+    }
+}

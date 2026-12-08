@@ -1,0 +1,145 @@
+diff --git a/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs b/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs
+index e35de0d..12b4046 100755
+--- a/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs
++++ b/src/Tomlyn/Serialization/Internal/TomlReflectionTypeInfoResolver.cs
+@@ -183,7 +183,12 @@ internal static class TomlReflectionTypeInfoResolver
+                 HasSingleOrArrayAttribute(property),
+                 IsRequired(property),
+                 IsExtensionData(property),
+-                TryCreateMemberConverter(property, property.PropertyType, options)));
++                TryCreateMemberConverter(property, property.PropertyType, options),
++                GetTableArrayStyle(property),
++                GetInlineTablePolicy(property),
++                GetStringStyle(property, property.PropertyType, out var preferLiteral, out var allowHex),
++                preferLiteral,
++                allowHex));
+         }
+ 
+         var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+@@ -227,10 +232,15 @@ internal static class TomlReflectionTypeInfoResolver
+                 HasSingleOrArrayAttribute(field),
+                 IsRequired(field),
+                 IsExtensionData(field),
+-                TryCreateMemberConverter(field, field.FieldType, options)));
++                TryCreateMemberConverter(field, field.FieldType, options),
++                GetTableArrayStyle(field),
++                GetInlineTablePolicy(field),
++                GetStringStyle(field, field.FieldType, out var fieldPreferLiteral, out var fieldAllowHex),
++                fieldPreferLiteral,
++                fieldAllowHex));
+         }
+ 
+-        return OrderMembers(members, options);
++        return OrderMembers(members, GetEffectiveMappingOrder(type, options));
+     }
+ 
+     private static bool HasIncludeAttribute(MemberInfo member)
+@@ -520,7 +530,7 @@ internal static class TomlReflectionTypeInfoResolver
+         return 0;
+     }
+ 
+-    private static List<MemberModel> OrderMembers(List<MemberModel> members, TomlSerializerOptions options)
++    private static List<MemberModel> OrderMembers(List<MemberModel> members, TomlMappingOrderPolicy mappingOrder)
+     {
+         // Best-effort declaration order using MetadataToken.
+         static int DeclarationOrder(MemberModel m)
+@@ -537,7 +547,7 @@ internal static class TomlReflectionTypeInfoResolver
+ 
+         var comparer = StringComparer.Ordinal;
+ 
+-        return options.MappingOrder switch
++        return mappingOrder switch
+         {
+             TomlMappingOrderPolicy.Declaration => members.OrderBy(DeclarationOrder).ToList(),
+             TomlMappingOrderPolicy.Alphabetical => members.OrderBy(m => m.SerializedName, comparer).ToList(),
+@@ -562,7 +572,71 @@ internal static class TomlReflectionTypeInfoResolver
+         bool HasSingleOrArray,
+         bool IsRequired,
+         bool IsExtensionData,
+-        TomlConverter? Converter);
++        TomlConverter? Converter,
++        TomlTableArrayStyle? TableArrayStyle,
++        TomlInlineTablePolicy? InlineTablePolicy,
++        TomlStringStyle? StringStyle,
++        TomlBooleanPreference PreferLiteralWhenNoEscapes,
++        TomlBooleanPreference AllowHexEscapes);
++
++    private static TomlStringStyle? GetStringStyle(MemberInfo member, Type memberType, out TomlBooleanPreference preferLiteral, out TomlBooleanPreference allowHex)
++    {
++        preferLiteral = TomlBooleanPreference.Unspecified;
++        allowHex = TomlBooleanPreference.Unspecified;
++        var attribute = member.GetCustomAttribute<TomlStringStyleAttribute>(inherit: true);
++        if (attribute is null)
++        {
++            return null;
++        }
++
++        if (memberType != typeof(string))
++        {
++            throw new TomlException($"[{nameof(TomlStringStyleAttribute)}] is valid only on string members but was applied to '{member.Name}' of type '{memberType.FullName}'.");
++        }
++
++        preferLiteral = attribute.PreferLiteralWhenNoEscapes;
++        allowHex = attribute.AllowHexEscapes;
++        return attribute.Style;
++    }
++
++    private static TomlTableArrayStyle? GetTableArrayStyle(MemberInfo member)
++    {
++        return member.GetCustomAttribute<TomlTableArrayStyleAttribute>(inherit: true)?.Style;
++    }
++
++    private static TomlInlineTablePolicy? GetInlineTablePolicy(MemberInfo member)
++    {
++        return member.GetCustomAttribute<TomlInlineTableAttribute>(inherit: true)?.Policy;
++    }
++
++    private static TomlMappingOrderPolicy GetEffectiveMappingOrder(Type type, TomlSerializerOptions options)
++    {
++        return type.GetCustomAttribute<TomlMappingOrderAttribute>(inherit: true)?.Policy ?? options.MappingOrder;
++    }
++
++    private static TomlDottedKeyHandling GetEffectiveDottedKeyHandling(Type type, TomlSerializerOptions options)
++    {
++        return type.GetCustomAttribute<TomlDottedKeyHandlingAttribute>(inherit: true)?.Handling ?? options.DottedKeyHandling;
++    }
++
++    private static TomlPropertyMetadata? CreateFormattingMetadata(MemberModel member)
++    {
++        if (member.TableArrayStyle is null && member.InlineTablePolicy is null && member.StringStyle is null &&
++            member.PreferLiteralWhenNoEscapes == TomlBooleanPreference.Unspecified &&
++            member.AllowHexEscapes == TomlBooleanPreference.Unspecified)
++        {
++            return null;
++        }
++
++        return new TomlPropertyMetadata
++        {
++            TableArrayStyle = member.TableArrayStyle,
++            InlineTablePolicy = member.InlineTablePolicy,
++            StringStyle = member.StringStyle,
+ readme.md                                          |   1 +
+ site/docs/dom.md                                   |   6 +-
+ site/docs/serialization.md                         | 132 ++++-
+ site/docs/source-generation.md                     |  23 +
+ .../TomlSerializerContextGenerator.cs              | 653 ++++++++++++++++++---
+ src/Tomlyn/Helpers/TomlFormatHelper.cs             |  16 +-
+ src/Tomlyn/Model/TomlPropertiesMetadata.cs         |  25 +
+ src/Tomlyn/Parsing/Lexer.cs                        |   5 +
+ src/Tomlyn/Parsing/TomlParser.cs                   |  45 +-
+ .../Internal/TomlBuiltInTypeInfoResolver.cs        | 100 +++-
+ .../Internal/TomlCollectionTypeInfos.cs            | 180 +++++-
+ .../Internal/TomlConverterTypeInfos.cs             |   3 +
+ .../Serialization/Internal/TomlModelTextWriter.cs  | 398 +++++++++++--
+ .../Internal/TomlNullableTypeInfos.cs              |   4 +
+ .../Internal/TomlPolymorphicTypeInfo.cs            |   2 +
+ .../Internal/TomlReflectionTypeInfoResolver.cs     |  98 +++-
+ .../Internal/TomlSingleOrArrayCollectionHelper.cs  | 101 +++-
+ .../TomlSourceGeneratedCollectionTypeInfos.cs      | 376 +++++++++++-
+ src/Tomlyn/Serialization/TomlSerializerContext.cs  | 106 ++++
+ .../TomlSourceGenerationOptionsAttribute.cs        |   6 +
+ src/Tomlyn/Serialization/TomlWriter.cs             |  83 ++-
+ src/Tomlyn/Text/CharHelper.cs                      |   3 +-
+ src/Tomlyn/TomlSerializerOptions.cs                |  23 +-
+ src/Tomlyn/TomlTypeInfo.cs                         |   5 +
+ 24 files changed, 2172 insertions(+), 222 deletions(-)

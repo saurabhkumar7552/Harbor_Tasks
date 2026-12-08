@@ -1,0 +1,161 @@
+        elementType = null!;
+        isArray = false;
+        kind = default;
+        return false;
+    }
+
+    private static bool CanPopulateSingleOrArraySequence(SequenceKind kind)
+    {
+        return kind is SequenceKind.List or SequenceKind.ListBackedEnumerable or SequenceKind.HashSet or SequenceKind.HashSetBackedEnumerable;
+    }
+
+    private static string? GetSingleOrArrayCreateExpression(ITypeSymbol collectionType)
+    {
+        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind))
+        {
+            return null;
+        }
+
+        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+        var readElementExpression = "_context." + GetTypeInfoPropertyName(elementType) + ".Read(reader)!";
+
+        if (isArray)
+        {
+            return "CreateSingleElementArray<" + elementTypeName + ">(" + readElementExpression + ")";
+        }
+
+        return kind switch
+        {
+            SequenceKind.List or SequenceKind.ListBackedEnumerable => "CreateSingleElementList<" + elementTypeName + ">(" + readElementExpression + ")",
+            SequenceKind.HashSet or SequenceKind.HashSetBackedEnumerable => "CreateSingleElementHashSet<" + elementTypeName + ">(" + readElementExpression + ")",
+            SequenceKind.ImmutableArray => "CreateSingleElementImmutableArray<" + elementTypeName + ">(" + readElementExpression + ")",
+            SequenceKind.ImmutableList => "CreateSingleElementImmutableList<" + elementTypeName + ">(" + readElementExpression + ")",
+            SequenceKind.ImmutableHashSet => "CreateSingleElementImmutableHashSet<" + elementTypeName + ">(" + readElementExpression + ")",
+            _ => null,
+        };
+    }
+
+    private static string? GetSingleOrArrayCanPopulateExpression(ITypeSymbol collectionType, string existingExpression)
+    {
+        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+        {
+            return null;
+        }
+
+        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+        return "CanPopulateSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ")";
+    }
+
+    private static string? GetSingleOrArrayAddSingleExpression(ITypeSymbol collectionType, string existingExpression)
+    {
+        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+        {
+            return null;
+        }
+
+        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+        var readElementExpression = "_context." + GetTypeInfoPropertyName(elementType) + ".Read(reader)!";
+        return "AddSingleElementToSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ", " + readElementExpression + ")";
+    }
+
+    private static string? GetSingleOrArrayAddCollectionExpression(ITypeSymbol collectionType, string existingExpression, string incomingExpression)
+    {
+        if (!TryGetSingleOrArrayElementType(collectionType, out var elementType, out var isArray, out var kind) || isArray || !CanPopulateSingleOrArraySequence(kind))
+        {
+            return null;
+        }
+
+        var elementTypeName = elementType.ToDisplayString(FullyQualifiedNullableFormat);
+        return "AddCollectionToSingleOrArrayCollection<" + elementTypeName + ">(" + existingExpression + ", (global::System.Collections.Generic.IEnumerable<" + elementTypeName + ">)" + incomingExpression + ")";
+    }
+
+    private static void EmitSingleOrArrayReadAssignment(StringBuilder builder, ITypeSymbol collectionType, string targetExpression, string indent, string errorPrefix)
+    {
+        var collectionTypeName = collectionType.ToDisplayString(FullyQualifiedNullableFormat);
+        var createExpression = GetSingleOrArrayCreateExpression(collectionType);
+
+        builder.Append(indent).AppendLine("if (reader.TokenType == TomlTokenType.StartArray)");
+        builder.Append(indent).AppendLine("{");
+        builder.Append(indent).Append("    ").Append(targetExpression).Append(" = _context.").Append(GetTypeInfoPropertyName(collectionType)).AppendLine(".Read(reader)!;");
+        builder.Append(indent).AppendLine("}");
+        builder.Append(indent).AppendLine("else");
+        builder.Append(indent).AppendLine("{");
+        if (createExpression is null)
+        {
+            builder.Append(indent).Append("    throw new TomlException(\"").Append(errorPrefix)
+                .Append(" but '").Append(EscapeStringLiteral(collectionTypeName))
+                .AppendLine("' is not a supported collection type.\");");
+        }
+        else
+        {
+            builder.Append(indent).Append("    ").Append(targetExpression).Append(" = (").Append(collectionTypeName).Append(")").Append(createExpression).AppendLine("!;");
+        }
+        builder.Append(indent).AppendLine("}");
+    }
+
+    private static void EmitRepeatedTableExtensionIntoTarget(StringBuilder builder, ITypeSymbol type, string existingExpression, string targetExpression, string indent)
+    {
+        var typeName = type.ToDisplayString(FullyQualifiedNullableFormat);
+        builder.Append(indent).Append("if (reader.TokenType == TomlTokenType.StartTable && reader.CurrentSpan is null && ").Append(existingExpression).AppendLine(" is not null)");
+        builder.Append(indent).AppendLine("{");
+        builder.Append(indent).Append("    var __tableExtension = _context.").Append(GetTypeInfoPropertyName(type)).Append(".ReadInto(reader, ").Append(existingExpression).AppendLine(");");
+        builder.Append(indent).Append("    ").Append(targetExpression).Append(" = (").Append(typeName).AppendLine(")__tableExtension!;");
+        builder.Append(indent).AppendLine("    continue;");
+        builder.Append(indent).AppendLine("}");
+    }
+
+    private static void EmitRepeatedTableExtensionIntoReadOnlyMember(StringBuilder builder, PocoMember member, string indent)
+    {
+        var memberAccess = "value." + member.MemberName;
+        var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+        builder.Append(indent).Append("if (reader.TokenType == TomlTokenType.StartTable && reader.CurrentSpan is null && ").Append(memberAccess).AppendLine(" is not null)");
+        builder.Append(indent).AppendLine("{");
+        builder.Append(indent).Append("    var __tableExtension = _context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".ReadInto(reader, ").Append(memberAccess).AppendLine(");");
+        builder.Append(indent).Append("    if (!object.ReferenceEquals(").Append(memberAccess).Append(", __tableExtension))").AppendLine();
+        builder.Append(indent).AppendLine("    {");
+        builder.Append(indent).Append("        throw new TomlException($\"Member '").Append(EscapeStringLiteral(member.MemberName))
+            .Append("' on '{value.GetType().FullName}' cannot be extended by an additional TOML table definition because '")
+            .Append(EscapeStringLiteral(memberTypeName))
+            .AppendLine("' does not support in-place population.\");");
+        builder.Append(indent).AppendLine("    }");
+        builder.Append(indent).AppendLine("    continue;");
+        builder.Append(indent).AppendLine("}");
+    }
+
+    private static bool CanEmitTableHeaderExtension(ITypeSymbol type) => !type.IsValueType;
+
+    private static void EmitSingleOrArrayMemberRead(StringBuilder builder, PocoMember member, string indent, SourceGenOptions options)
+    {
+        var memberTypeName = member.Type.ToDisplayString(FullyQualifiedNullableFormat);
+        var memberAccess = "value." + member.MemberName;
+        var populateCondition = GetSingleOrArrayPopulateConditionExpression(member, options);
+        var errorPrefix = $"Member '{EscapeStringLiteral(member.MemberName)}' on '{{value.GetType().FullName}}' uses [TomlSingleOrArray]";
+        var createExpression = GetSingleOrArrayCreateExpression(member.Type);
+        var canPopulateExpression = GetSingleOrArrayCanPopulateExpression(member.Type, memberAccess + "!");
+        var addSingleExpression = GetSingleOrArrayAddSingleExpression(member.Type, memberAccess + "!");
+
+        builder.Append(indent).AppendLine("if (reader.TokenType == TomlTokenType.StartArray)");
+        builder.Append(indent).AppendLine("{");
+        builder.Append(indent).Append("    if (").Append(populateCondition).Append(" && ").Append(memberAccess).AppendLine(" is not null)");
+        builder.Append(indent).AppendLine("    {");
+        if (canPopulateExpression is not null)
+        {
+            builder.Append(indent).Append("        if (").Append(canPopulateExpression).AppendLine(")");
+            builder.Append(indent).AppendLine("        {");
+            builder.Append(indent).Append("            var __populated = _context.").Append(GetTypeInfoPropertyName(member.Type)).Append(".ReadInto(reader, ").Append(memberAccess).AppendLine(");");
+            if (member.CanSet)
+            {
+                builder.Append(indent).Append("            ").Append(memberAccess).Append(" = (").Append(memberTypeName).AppendLine(")__populated!;");
+            }
+            else
+            {
+                builder.Append(indent).Append("            if (!object.ReferenceEquals(").Append(memberAccess).Append(", __populated))").AppendLine();
+                builder.Append(indent).AppendLine("            {");
+                builder.Append(indent).Append("                throw new TomlException($\"").Append(errorPrefix)
+                    .Append(" but '").Append(EscapeStringLiteral(memberTypeName))
+                    .AppendLine("' doesn't support populating the existing collection.\");");
+                builder.Append(indent).AppendLine("            }");
+            }
+            builder.Append(indent).AppendLine("        }");
+            builder.Append(indent).AppendLine("        else");
+            builder.Append(indent).AppendLine("        {");

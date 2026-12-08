@@ -1,0 +1,86 @@
+    private static bool HasPolymorphismAttributes(INamedTypeSymbol type)
+    {
+        foreach (var attr in type.GetAttributes())
+        {
+            var attrName = attr.AttributeClass?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            if (attrName == "global::Tomlyn.Serialization.TomlPolymorphicAttribute" ||
+                attrName == "global::System.Text.Json.Serialization.JsonPolymorphicAttribute" ||
+                attrName == "global::Tomlyn.Serialization.TomlDerivedTypeAttribute" ||
+                     attrName == "global::System.Text.Json.Serialization.JsonDerivedTypeAttribute")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasPolymorphismConfiguration(INamedTypeSymbol type, ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings)
+    {
+        if (HasPolymorphismAttributes(type))
+        {
+            return true;
+        }
+
+        foreach (var mapping in derivedTypeMappings)
+        {
+            if (SymbolEqualityComparer.Default.Equals(mapping.BaseType, type))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSupportedMemberType(ITypeSymbol type, ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings)
+    {
+        if (TryGetNullableUnderlyingType(type, out var nullableUnderlyingType))
+        {
+            return IsSupportedMemberType(nullableUnderlyingType, derivedTypeMappings);
+        }
+
+        // v1 generator milestone: built-in scalars/containers and POCOs.
+        if (IsBuiltInType(type))
+        {
+            return true;
+        }
+
+        if (TryGetArrayElementType(type, out var arrayElementType))
+        {
+            return IsSupportedMemberType(arrayElementType, derivedTypeMappings);
+        }
+
+        if (TryGetSequenceElementType(type, out var enumerableElementType, out _))
+        {
+            return IsSupportedMemberType(enumerableElementType, derivedTypeMappings);
+        }
+
+        if (TryGetDictionaryKeyValueTypes(type, out var dictKeyType, out var dictValueType))
+        {
+            if (dictKeyType.SpecialType != SpecialType.System_String)
+            {
+                return false;
+            }
+
+            return IsSupportedMemberType(dictValueType, derivedTypeMappings);
+        }
+
+        if (type is INamedTypeSymbol named)
+        {
+            if (named.TypeKind == TypeKind.Struct)
+            {
+                return true;
+            }
+
+            if (named.TypeKind == TypeKind.Class)
+            {
+                return !named.IsAbstract || HasPolymorphismConfiguration(named, derivedTypeMappings);
+            }
+
+            if (named.TypeKind == TypeKind.Interface)
+            {
+                return HasPolymorphismConfiguration(named, derivedTypeMappings);
+            }
+        }
+

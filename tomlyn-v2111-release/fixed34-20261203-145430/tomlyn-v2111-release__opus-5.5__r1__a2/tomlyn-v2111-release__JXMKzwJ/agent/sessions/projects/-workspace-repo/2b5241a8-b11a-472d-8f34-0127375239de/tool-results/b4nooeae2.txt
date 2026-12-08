@@ -1,0 +1,700 @@
+using System;
+using System.Collections.Immutable;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Tomlyn.SourceGeneration;
+
+[Generator]
+public sealed class TomlSerializerContextGenerator : IIncrementalGenerator
+{
+    private static readonly DiagnosticDescriptor ContextMustBePartial = new(
+        id: "TOMLYN001",
+        title: "Toml serializer context must be partial",
+        messageFormat: "Type '{0}' derives from Tomlyn.Serialization.TomlSerializerContext and must be declared partial to support source generation",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor InvalidConverterType = new(
+        id: "TOMLYN002",
+        title: "Invalid converter type",
+        messageFormat: "Converter type '{0}' is invalid: {1}",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor UnsupportedMemberType = new(
+        id: "TOMLYN003",
+        title: "Unsupported member type",
+        messageFormat: "Type '{0}' contains member '{1}' of unsupported type '{2}'. Add [TomlSerializable(typeof({2}))] to the context or change the member type.",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor UnsupportedDictionaryKeyType = new(
+        id: "TOMLYN004",
+        title: "Unsupported dictionary key type",
+        messageFormat: "Type '{0}' contains member '{1}' of dictionary-like type '{2}' with non-string keys. TOML table keys must be strings.",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor InvalidSourceGenerationOption = new(
+        id: "TOMLYN005",
+        title: "Invalid source generation option",
+        messageFormat: "Invalid source generation option on context '{0}': {1}",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor InvalidExtensionDataMember = new(
+        id: "TOMLYN006",
+        title: "Invalid extension data member",
+        messageFormat: "Type '{0}' extension data member '{1}' is invalid: {2}",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor InvalidPolymorphismConfiguration = new(
+        id: "TOMLYN007",
+        title: "Invalid polymorphism configuration",
+        messageFormat: "Type '{0}' polymorphism configuration is invalid: {1}",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor JsonSerializableNotSupported = new(
+        id: "TOMLYN008",
+        title: "JsonSerializable is not supported on TOML contexts",
+        messageFormat: "Type '{0}' derives from Tomlyn.Serialization.TomlSerializerContext and uses [JsonSerializable]. Replace [JsonSerializable(...)] with [TomlSerializable(...)] on the context.",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor InvalidDerivedTypeMapping = new(
+        id: "TOMLYN009",
+        title: "Invalid derived type mapping",
+        messageFormat: "Context '{0}' derived type mapping is invalid: {1}",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor MissingPolymorphicConfigurationOnDerivedTypeMappingBase = new(
+        id: "TOMLYN010",
+        title: "Derived type mapping base type has no polymorphic configuration",
+        messageFormat: "Context '{0}' registers a derived type mapping for base type '{1}' without [TomlPolymorphic], [TomlDerivedType], [JsonPolymorphic], or [JsonDerivedType]. Serializer options defaults will be used.",
+        category: "Tomlyn.SourceGeneration",
+        defaultSeverity: DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    private const string TomlSerializerContextMetadataName = "Tomlyn.Serialization.TomlSerializerContext";
+    private const string TomlSerializableAttributeMetadataName = "Tomlyn.Serialization.TomlSerializableAttribute";
+    private const string TomlDerivedTypeMappingAttributeMetadataName = "Tomlyn.Serialization.TomlDerivedTypeMappingAttribute";
+    private const string JsonSerializableAttributeMetadataName = "System.Text.Json.Serialization.JsonSerializableAttribute";
+    private const string JsonSourceGenerationOptionsAttributeMetadataName = "System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute";
+    private const string JsonObjectCreationHandlingAttributeMetadataName = "System.Text.Json.Serialization.JsonObjectCreationHandlingAttribute";
+    private const string TomlSourceGenerationOptionsAttributeMetadataName = "Tomlyn.Serialization.TomlSourceGenerationOptionsAttribute";
+    private const string TomlConverterMetadataName = "Tomlyn.Serialization.TomlConverter";
+    private const string TomlSingleOrArrayAttributeMetadataName = "Tomlyn.Serialization.TomlSingleOrArrayAttribute";
+    private const string TomlOnSerializingMetadataName = "Tomlyn.Serialization.ITomlOnSerializing";
+    private const string TomlOnSerializedMetadataName = "Tomlyn.Serialization.ITomlOnSerialized";
+    private const string TomlOnDeserializingMetadataName = "Tomlyn.Serialization.ITomlOnDeserializing";
+    private const string TomlOnDeserializedMetadataName = "Tomlyn.Serialization.ITomlOnDeserialized";
+    private const string SetsRequiredMembersAttributeMetadataName = "System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute";
+
+    private static readonly SymbolDisplayFormat FullyQualifiedNullableFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions | SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+
+    private sealed class ContextModel
+    {
+        public ContextModel(
+            INamedTypeSymbol contextSymbol,
+            string namespaceName,
+            string typeName,
+            ImmutableArray<RootTypeModel> rootTypes,
+            ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings,
+            SourceGenOptions options,
+            bool isValid,
+            bool usesJsonSerializable)
+        {
+            ContextSymbol = contextSymbol;
+            NamespaceName = namespaceName;
+            TypeName = typeName;
+            RootTypes = rootTypes;
+            DerivedTypeMappings = derivedTypeMappings;
+            Options = options;
+            IsValid = isValid;
+            UsesJsonSerializable = usesJsonSerializable;
+        }
+
+        public INamedTypeSymbol ContextSymbol { get; }
+        public string NamespaceName { get; }
+        public string TypeName { get; }
+        public ImmutableArray<RootTypeModel> RootTypes { get; }
+        public ImmutableArray<DerivedTypeMappingModel> DerivedTypeMappings { get; }
+        public SourceGenOptions Options { get; }
+        public bool IsValid { get; }
+        public bool UsesJsonSerializable { get; }
+    }
+
+    private sealed class RootTypeModel
+    {
+        public RootTypeModel(ITypeSymbol type, string? typeInfoPropertyName)
+        {
+            Type = type;
+            TypeInfoPropertyName = typeInfoPropertyName;
+        }
+
+        public ITypeSymbol Type { get; }
+        public string? TypeInfoPropertyName { get; }
+    }
+
+    private sealed class DerivedTypeMappingModel
+    {
+        public DerivedTypeMappingModel(ITypeSymbol baseType, ITypeSymbol derivedType, string? discriminator, Location? location)
+        {
+            BaseType = baseType;
+            DerivedType = derivedType;
+            Discriminator = discriminator;
+            Location = location;
+        }
+
+        public ITypeSymbol BaseType { get; }
+        public ITypeSymbol DerivedType { get; }
+        public string? Discriminator { get; }
+        public Location? Location { get; }
+    }
+
+    private sealed class SourceGenOptions
+    {
+        public bool? WriteIndented { get; set; }
+        public int? IndentSize { get; set; }
+        public int? NewLine { get; set; }
+        public string? PropertyNamingPolicyExpression { get; set; }
+        public string? DictionaryKeyPolicyExpression { get; set; }
+        public int? PreferredObjectCreationHandling { get; set; }
+        public bool? PropertyNameCaseInsensitive { get; set; }
+        public int? DefaultIgnoreCondition { get; set; }
+        public int? DuplicateKeyHandling { get; set; }
+        public int? MaxDepth { get; set; }
+        public int? MappingOrder { get; set; }
+        public int? DottedKeyHandling { get; set; }
+        public int? RootValueHandling { get; set; }
+        public string? RootValueKeyName { get; set; }
+        public int? InlineTablePolicy { get; set; }
+        public int? TableArrayStyle { get; set; }
+        public ImmutableArray<ITypeSymbol> ConverterTypes { get; set; } = ImmutableArray<ITypeSymbol>.Empty;
+    }
+
+    private const int DefaultPreferredObjectCreationHandling = 0;
+    private const bool DefaultPropertyNameCaseInsensitive = false;
+    private const int DefaultDefaultIgnoreCondition = 1;
+    private const int DefaultDuplicateKeyHandling = 0;
+    private const int DefaultMappingOrder = 0;
+
+    private static bool GetEffectivePropertyNameCaseInsensitive(SourceGenOptions options) => options.PropertyNameCaseInsensitive ?? DefaultPropertyNameCaseInsensitive;
+
+    private static int GetEffectiveMappingOrder(SourceGenOptions options) => options.MappingOrder ?? DefaultMappingOrder;
+
+    private static bool ShouldThrowOnDuplicate(SourceGenOptions options) => (options.DuplicateKeyHandling ?? DefaultDuplicateKeyHandling) == 0;
+
+    private static ObjectCreationHandlingKind GetEffectiveObjectCreationHandling(SourceGenOptions options)
+    {
+        return (options.PreferredObjectCreationHandling ?? DefaultPreferredObjectCreationHandling) switch
+        {
+            1 => ObjectCreationHandlingKind.Populate,
+            _ => ObjectCreationHandlingKind.Replace,
+        };
+    }
+
+    public void Initialize(IncrementalGeneratorInitializationContext context)
+    {
+        var candidateContexts = context.SyntaxProvider
+            .CreateSyntaxProvider(static (node, _) => node is ClassDeclarationSyntax, static (ctx, _) => TryCreateContextModel(ctx))
+            .Where(static model => model is not null)!
+            .Collect();
+
+        context.RegisterSourceOutput(context.CompilationProvider.Combine(candidateContexts), static (spc, input) =>
+        {
+            var compilation = input.Left;
+            var models = input.Right;
+
+            // De-dup contexts by metadata name.
+            var byMetadataName = new Dictionary<string, ContextModel>(StringComparer.Ordinal);
+            foreach (var model in models)
+            {
+                if (model is null)
+                {
+                    continue;
+                }
+
+                byMetadataName[model.ContextSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)] = model;
+            }
+
+            foreach (var model in byMetadataName.Values)
+            {
+                EmitContext(spc, compilation, model);
+            }
+        });
+    }
+
+    private static ContextModel? TryCreateContextModel(GeneratorSyntaxContext syntaxContext)
+    {
+        if (syntaxContext.Node is not ClassDeclarationSyntax classDeclaration)
+        {
+            return null;
+        }
+
+        if (syntaxContext.SemanticModel.GetDeclaredSymbol(classDeclaration) is not INamedTypeSymbol classSymbol)
+        {
+            return null;
+        }
+
+        if (!DerivesFromTomlSerializerContext(classSymbol))
+        {
+            return null;
+        }
+
+        var roots = ImmutableArray.CreateBuilder<RootTypeModel>();
+        var derivedTypeMappings = ImmutableArray.CreateBuilder<DerivedTypeMappingModel>();
+        var options = new SourceGenOptions();
+        var usesJsonSerializable = false;
+
+        foreach (var attribute in classSymbol.GetAttributes())
+        {
+            if (IsTomlSerializableAttribute(attribute))
+            {
+                if (attribute.ConstructorArguments.Length != 1)
+                {
+                    continue;
+                }
+
+                var argument = attribute.ConstructorArguments[0];
+                if (argument.Kind != TypedConstantKind.Type || argument.Value is not ITypeSymbol typeSymbol)
+                {
+                    continue;
+                }
+
+                roots.Add(new RootTypeModel(typeSymbol, GetTypeInfoPropertyNameOverride(attribute)));
+                continue;
+            }
+
+            if (TryCreateDerivedTypeMappingModel(attribute, out var derivedTypeMapping))
+            {
+                derivedTypeMappings.Add(derivedTypeMapping);
+                continue;
+            }
+
+            if (IsJsonSerializableAttribute(attribute))
+            {
+                usesJsonSerializable = true;
+                continue;
+            }
+
+            if (IsJsonSourceGenerationOptionsAttribute(attribute))
+            {
+                ApplyJsonSourceGenerationOptionsAttribute(attribute, options);
+                continue;
+            }
+
+            if (IsTomlSourceGenerationOptionsAttribute(attribute))
+            {
+                ApplyTomlSourceGenerationOptionsAttribute(attribute, options);
+            }
+        }
+
+        if (roots.Count == 0 && !usesJsonSerializable)
+        {
+            return null;
+        }
+
+        var isPartial = classDeclaration.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.PartialKeyword));
+        var containingNamespace = classSymbol.ContainingNamespace;
+        var namespaceName = containingNamespace is { IsGlobalNamespace: false } ? containingNamespace.ToDisplayString() : string.Empty;
+        var typeName = classSymbol.Name;
+
+        return new ContextModel(
+            classSymbol,
+            namespaceName,
+            typeName,
+            roots.ToImmutable(),
+            derivedTypeMappings.ToImmutable(),
+            options,
+            isValid: isPartial,
+            usesJsonSerializable: usesJsonSerializable);
+    }
+
+    private static void EmitContext(SourceProductionContext context, Compilation compilation, ContextModel model)
+    {
+        if (model.UsesJsonSerializable)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(JsonSerializableNotSupported, model.ContextSymbol.Locations.FirstOrDefault(), model.ContextSymbol.ToDisplayString()));
+        }
+
+        if (model.RootTypes.Length == 0)
+        {
+            return;
+        }
+
+        if (!model.IsValid)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(ContextMustBePartial, model.ContextSymbol.Locations.FirstOrDefault(), model.ContextSymbol.ToDisplayString()));
+            return;
+        }
+
+        ValidateConverters(context, model);
+        ValidateSourceGenerationOptions(context, model);
+        if (!ValidateRootAttributes(context, model))
+        {
+            return;
+        }
+
+        var derivedTypeMappings = ValidateDerivedTypeMappings(context, model);
+        var expanded = ExpandTypeGraph(context, model, derivedTypeMappings);
+        var ordered = expanded
+            .OrderBy(static t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), StringComparer.Ordinal)
+            .ToImmutableArray();
+
+        var builder = new StringBuilder();
+        builder.AppendLine("// <auto-generated/>");
+        builder.AppendLine("#nullable enable");
+        builder.AppendLine("using System;");
+        builder.AppendLine("using System.Collections.Generic;");
+        builder.AppendLine("using System.Text.Json;");
+        builder.AppendLine("using Tomlyn;");
+        builder.AppendLine("using Tomlyn.Serialization;");
+        builder.AppendLine();
+
+        if (!string.IsNullOrEmpty(model.NamespaceName))
+        {
+            builder.Append("namespace ").Append(model.NamespaceName).AppendLine(";");
+            builder.AppendLine();
+        }
+
+        builder.Append("partial class ").Append(model.TypeName).AppendLine();
+        builder.AppendLine("{");
+
+        builder.Append("    private ").Append(model.TypeName).AppendLine("(TomlSerializerOptions options, bool _generated) : base(options) { }");
+        builder.AppendLine();
+
+        builder.Append("    public static ").Append(model.TypeName).AppendLine(" Default { get; } = new(CreateDefaultOptions(), _generated: true);");
+        builder.AppendLine();
+
+        EmitCreateDefaultOptions(builder, model);
+
+        foreach (var type in ordered)
+        {
+            EmitTypeInfoProperty(builder, context, model, derivedTypeMappings, type);
+        }
+
+        builder.AppendLine();
+        builder.AppendLine("    public override TomlTypeInfo? GetTypeInfo(Type type, TomlSerializerOptions options)");
+        builder.AppendLine("    {");
+        foreach (var type in ordered)
+        {
+            builder.Append("        if (type == typeof(")
+                .Append(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .Append(")) return ")
+                .Append(GetTypeInfoPropertyName(type))
+                .AppendLine(";");
+        }
+        builder.AppendLine("        return null;");
+        builder.AppendLine("    }");
+
+        foreach (var type in ordered)
+        {
+            if (TryGetPocoShape(context, model, type, out var poco))
+            {
+                EmitPocoTypeInfo(builder, model, type, poco);
+            }
+        }
+
+        builder.AppendLine("}");
+
+        context.AddSource($"{model.TypeName}.TomlSerializerContext.g.cs", builder.ToString());
+    }
+
+    private static void EmitCreateDefaultOptions(StringBuilder builder, ContextModel model)
+    {
+        builder.AppendLine("    private static TomlSerializerOptions CreateDefaultOptions()");
+        builder.AppendLine("    {");
+        builder.AppendLine("        var options = TomlSerializerOptions.Default;");
+
+        if (!model.Options.ConverterTypes.IsDefaultOrEmpty)
+        {
+            builder.AppendLine("        var converters = new TomlConverter[]");
+            builder.AppendLine("        {");
+            foreach (var converterType in model.Options.ConverterTypes)
+            {
+                builder.Append("            new ").Append(converterType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).AppendLine("(),");
+            }
+            builder.AppendLine("        };");
+            builder.AppendLine("        options = options with { Converters = converters };");
+        }
+
+        if (!string.IsNullOrEmpty(model.Options.PropertyNamingPolicyExpression))
+        {
+            builder.Append("        options = options with { PropertyNamingPolicy = ").Append(model.Options.PropertyNamingPolicyExpression).AppendLine(" };");
+        }
+
+        if (!string.IsNullOrEmpty(model.Options.DictionaryKeyPolicyExpression))
+        {
+            builder.Append("        options = options with { DictionaryKeyPolicy = ").Append(model.Options.DictionaryKeyPolicyExpression).AppendLine(" };");
+        }
+
+        if (model.Options.PreferredObjectCreationHandling is not null && TryGetJsonObjectCreationHandlingExpression(model.Options.PreferredObjectCreationHandling.Value, out var objectCreationHandlingExpression))
+        {
+            builder.Append("        options = options with { PreferredObjectCreationHandling = ").Append(objectCreationHandlingExpression).AppendLine(" };");
+        }
+
+        if (model.Options.PropertyNameCaseInsensitive is not null)
+        {
+            builder.Append("        options = options with { PropertyNameCaseInsensitive = ").Append(model.Options.PropertyNameCaseInsensitive.Value ? "true" : "false").AppendLine(" };");
+        }
+
+        if (model.Options.DefaultIgnoreCondition is not null && TryGetTomlIgnoreConditionExpression(model.Options.DefaultIgnoreCondition.Value, out var ignoreConditionExpression))
+        {
+            builder.Append("        options = options with { DefaultIgnoreCondition = ").Append(ignoreConditionExpression).AppendLine(" };");
+        }
+
+        if (model.Options.DuplicateKeyHandling is not null && TryGetTomlDuplicateKeyHandlingExpression(model.Options.DuplicateKeyHandling.Value, out var duplicateKeyHandlingExpression))
+        {
+            builder.Append("        options = options with { DuplicateKeyHandling = ").Append(duplicateKeyHandlingExpression).AppendLine(" };");
+        }
+
+        if (model.Options.MaxDepth is not null)
+        {
+            builder.Append("        options = options with { MaxDepth = ").Append(model.Options.MaxDepth.Value.ToString(CultureInfo.InvariantCulture)).AppendLine(" };");
+        }
+
+        if (model.Options.MappingOrder is not null && TryGetTomlMappingOrderPolicyExpression(model.Options.MappingOrder.Value, out var mappingOrderExpression))
+        {
+            builder.Append("        options = options with { MappingOrder = ").Append(mappingOrderExpression).AppendLine(" };");
+        }
+
+        if (model.Options.DottedKeyHandling is not null && TryGetTomlDottedKeyHandlingExpression(model.Options.DottedKeyHandling.Value, out var dottedKeyHandlingExpression))
+        {
+            builder.Append("        options = options with { DottedKeyHandling = ").Append(dottedKeyHandlingExpression).AppendLine(" };");
+        }
+
+        if (model.Options.WriteIndented is not null)
+        {
+            builder.Append("        options = options with { WriteIndented = ").Append(model.Options.WriteIndented.Value ? "true" : "false").AppendLine(" };");
+        }
+
+        if (model.Options.IndentSize is not null)
+        {
+            builder.Append("        options = options with { IndentSize = ").Append(model.Options.IndentSize.Value.ToString(CultureInfo.InvariantCulture)).AppendLine(" };");
+        }
+
+        if (model.Options.NewLine is not null && TryGetTomlNewLineKindExpression(model.Options.NewLine.Value, out var newLineExpression))
+        {
+            builder.Append("        options = options with { NewLine = ").Append(newLineExpression).AppendLine(" };");
+        }
+
+        if (model.Options.RootValueHandling is not null && TryGetTomlRootValueHandlingExpression(model.Options.RootValueHandling.Value, out var rootValueHandlingExpression))
+        {
+            builder.Append("        options = options with { RootValueHandling = ").Append(rootValueHandlingExpression).AppendLine(" };");
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.Options.RootValueKeyName))
+        {
+            builder.Append("        options = options with { RootValueKeyName = \"").Append(EscapeStringLiteral(model.Options.RootValueKeyName!)).AppendLine("\" };");
+        }
+
+        if (model.Options.InlineTablePolicy is not null && TryGetTomlInlineTablePolicyExpression(model.Options.InlineTablePolicy.Value, out var inlineTableExpression))
+        {
+            builder.Append("        options = options with { InlineTablePolicy = ").Append(inlineTableExpression).AppendLine(" };");
+        }
+
+        if (model.Options.TableArrayStyle is not null && TryGetTomlTableArrayStyleExpression(model.Options.TableArrayStyle.Value, out var tableArrayExpression))
+        {
+            builder.Append("        options = options with { TableArrayStyle = ").Append(tableArrayExpression).AppendLine(" };");
+        }
+
+        builder.AppendLine("        return options;");
+        builder.AppendLine("    }");
+        builder.AppendLine();
+    }
+
+    private static void EmitTypeInfoProperty(
+        StringBuilder builder,
+        SourceProductionContext context,
+        ContextModel model,
+        ImmutableArray<DerivedTypeMappingModel> derivedTypeMappings,
+        ITypeSymbol type)
+    {
+        var propertyName = GetTypeInfoPropertyName(type);
+        var publicPropertyName = TryGetCustomTypeInfoPropertyName(model, type, out var customPropertyName)
+            ? customPropertyName
+            : propertyName;
+        var propertyAccessibility = string.Equals(publicPropertyName, propertyName, StringComparison.Ordinal) ? "public" : "private";
+        var typeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+        builder.Append("    private TomlTypeInfo<").Append(typeName).Append(">? _").Append(propertyName).AppendLine(";");
+        builder.Append("    ").Append(propertyAccessibility).Append(" TomlTypeInfo<").Append(typeName).Append("> ").Append(propertyName).AppendLine();
+        builder.Append("        => _").Append(propertyName).Append(" ??= Create").Append(propertyName).AppendLine("();");
+        builder.AppendLine();
+
+        if (!string.Equals(publicPropertyName, propertyName, StringComparison.Ordinal))
+        {
+            builder.Append("    public TomlTypeInfo<").Append(typeName).Append("> ").Append(publicPropertyName).Append(" => ").Append(propertyName).AppendLine(";");
+            builder.AppendLine();
+        }
+
+        builder.Append("    private TomlTypeInfo<").Append(typeName).Append("> Create").Append(propertyName).AppendLine("()");
+        builder.AppendLine("    {");
+
+        if (IsBuiltInType(type))
+        {
+            if (type.TypeKind == TypeKind.Enum && HasJsonStringEnumConverterAttribute(type))
+            {
+                builder.Append("        return CreateStringEnumTypeInfo<").Append(typeName).AppendLine(">(Options);");
+            }
+            else
+            {
+                builder.Append("        return GetBuiltInTypeInfo<").Append(typeName).AppendLine(">(Options);");
+            }
+        }
+        else if (TryGetNullableUnderlyingType(type, out var nullableUnderlyingType))
+        {
+            builder.Append("        return CreateSourceGeneratedNullableTypeInfo<")
+                .Append(nullableUnderlyingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .AppendLine(">(this);");
+        }
+        else if (TryGetArrayElementType(type, out var arrayElementType))
+        {
+            builder.Append("        return CreateSourceGeneratedArrayTypeInfo<")
+                .Append(arrayElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .AppendLine(">(this);");
+        }
+        else if (TryGetSequenceElementType(type, out var enumerableElementType, out var kind))
+        {
+            if (kind == SequenceKind.List)
+            {
+                builder.Append("        return CreateSourceGeneratedListTypeInfo<")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.ListBackedEnumerable)
+            {
+                builder.Append("        return CreateSourceGeneratedListBackedEnumerableTypeInfo<")
+                    .Append(typeName)
+                    .Append(", ")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.HashSet)
+            {
+                builder.Append("        return CreateSourceGeneratedHashSetTypeInfo<")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.HashSetBackedEnumerable)
+            {
+                builder.Append("        return CreateSourceGeneratedHashSetBackedEnumerableTypeInfo<")
+                    .Append(typeName)
+                    .Append(", ")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.ImmutableArray)
+            {
+                builder.Append("        return CreateSourceGeneratedImmutableArrayTypeInfo<")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.ImmutableList)
+            {
+                builder.Append("        return CreateSourceGeneratedImmutableListTypeInfo<")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else if (kind == SequenceKind.ImmutableHashSet)
+            {
+                builder.Append("        return CreateSourceGeneratedImmutableHashSetTypeInfo<")
+                    .Append(enumerableElementType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .AppendLine(">(this);");
+            }
+            else
+            {
+                builder.Append("        throw new global::System.InvalidOperationException(\"Unsupported sequence kind.\");");
+            }
+        }
+        else if (TryGetDictionaryValueType(type, out var dictionaryValueType))
+        {
+            builder.Append("        return CreateSourceGeneratedDictionaryTypeInfo<")
+                .Append(typeName)
+                .Append(", ")
+                .Append(dictionaryValueType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                .AppendLine(">(this);");
+        }
+        else if (TryGetPolymorphicShape(context, model, derivedTypeMappings, type, out var polymorphic, reportDiagnostics: false))
+        {
+            builder.Append("        global::Tomlyn.TomlTypeInfo<").Append(typeName).AppendLine(">? __baseTypeInfo = null;");
+            if (TryGetPocoShape(context, model, type, out _))
+            {
+                builder.Append("        __baseTypeInfo = new __TomlTypeInfo_").Append(propertyName).AppendLine("(this);");
+            }
+
+            builder.AppendLine("        var __derivedTypeInfoByDiscriminator = new global::System.Collections.Generic.Dictionary<string, global::Tomlyn.TomlTypeInfo>(global::System.StringComparer.Ordinal)");
+            builder.AppendLine("        {");
+            foreach (var derived in polymorphic.DerivedTypes)
+            {
+                if (derived.Discriminator is null) continue; // skip default derived type in dictionary
+                builder.Append("            [\"").Append(EscapeStringLiteral(derived.Discriminator)).Append("\"] = ").Append(GetTypeInfoPropertyName(derived.Type)).AppendLine(",");
+            }
+            builder.AppendLine("        };");
+
+            var discriminatorExpression = polymorphic.DiscriminatorPropertyName is null
+                ? "null"
+                : "\"" + EscapeStringLiteral(polymorphic.DiscriminatorPropertyName) + "\"";
+
+            var defaultDerivedTypeExpression = polymorphic.DefaultDerivedType is not null
+                ? GetTypeInfoPropertyName(polymorphic.DefaultDerivedType)
+                : "null";
+
+            var unknownHandlingExpression = polymorphic.UnknownDerivedTypeHandlingOverride is { } handlingValue
+                ? $"(global::Tomlyn.TomlUnknownDerivedTypeHandling){handlingValue}"
+                : "null";
+
+            builder.Append("        return new global::Tomlyn.Serialization.TomlPolymorphicTypeInfo<")
+                .Append(typeName)
+                .Append(">(Options, __baseTypeInfo, ")
+                .Append(discriminatorExpression)
+                .Append(", __derivedTypeInfoByDiscriminator, ")
+                .Append(defaultDerivedTypeExpression)
+                .Append(", ")
+                .Append(unknownHandlingExpression)
+                .AppendLine(");");
+        }
+        else
+        {
+            builder.Append("        return new __TomlTypeInfo_").Append(propertyName).AppendLine("(this);");
+        }
+
+        builder.AppendLine("    }");
+        builder.AppendLine();
+    }
+
+    private static void EmitPocoTypeInfo(StringBuilder builder, ContextModel model, ITypeSymbol type, PocoShape poco)
+    {
+        var propertyName = GetTypeInfoPropertyName(type);
+        var typeName = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var readReturnType = type.IsValueType ? typeName : typeName + "?";
+        var callsOnSerializing = ImplementsInterface(type, TomlOnSerializingMetadataName);
+        var callsOnSerialized = ImplementsInterface(type, TomlOnSerializedMetadataName);
+        var callsOnDeserializing = ImplementsInterface(type, TomlOnDeserializingMetadataName);
+        var callsOnDeserialized = ImplementsInterface(type, TomlOnDeserializedMetadataName);
+
+        builder.AppendLine();
+        builder.Append("    private sealed class __TomlTypeInfo_").Append(propertyName).Append(" : TomlTypeInfo<").Append(typeName).AppendLine(">");

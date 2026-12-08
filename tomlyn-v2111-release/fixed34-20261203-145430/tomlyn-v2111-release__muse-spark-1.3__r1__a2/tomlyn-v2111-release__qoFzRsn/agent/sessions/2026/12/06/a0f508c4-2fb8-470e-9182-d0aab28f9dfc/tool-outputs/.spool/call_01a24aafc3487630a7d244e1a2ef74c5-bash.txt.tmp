@@ -1,0 +1,83 @@
+
+        if (value is ICollection<TElement> collection)
+        {
+            WriteCollection(writer, collection);
+            return;
+        }
+
+        if (writer.IsWritingTableProperty)
+        {
+            EnsureElementTypeInfo();
+            if (_elementTypeInfo!.WritesTable && writer.GetEffectiveTableArrayStyle() == TomlTableArrayStyle.Headers)
+            {
+                WriteBufferedTableArray(writer, value);
+                return;
+            }
+        }
+
+        if (false)
+        {
+            var buffered = new List<TElement>();
+            foreach (var element in value)
+            {
+                buffered.Add(element);
+            }
+
+            WriteCollection(writer, buffered);
+            return;
+        }
+
+        writer.WriteStartArray();
+        foreach (var element in value)
+        {
+            WriteElement(writer, element);
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private void WriteCollection(TomlWriter writer, ICollection<TElement> collection)
+    {
+        var asTableArray = collection.Count != 0 && writer.ShouldWriteAsTableArray(_elementTypeInfo);
+        if (asTableArray)
+        {
+            writer.WriteStartTableArray();
+        }
+        else
+        {
+            writer.WriteStartArray();
+        }
+
+        foreach (var element in collection)
+        {
+            WriteElement(writer, element);
+        }
+
+        if (asTableArray)
+        {
+            writer.WriteEndTableArray();
+        }
+        else
+        {
+            writer.WriteEndArray();
+        }
+    }
+
+    public override TEnumerable? Read(TomlReader reader)
+    {
+        ArgumentGuard.ThrowIfNull(reader, nameof(reader));
+        if (reader.TokenType != TomlTokenType.StartArray)
+        {
+            throw reader.CreateException($"Expected {TomlTokenType.StartArray} token but was {reader.TokenType}.");
+        }
+
+        var created = TomlReflectionCollectionFactory.CreateInstanceOrFallback<TEnumerable, TElement>(static () => (TEnumerable)(object)new List<TElement>());
+        var collection = (ICollection<TElement>)(object)created!;
+        reader.Read();
+        while (reader.TokenType != TomlTokenType.EndArray)
+        {
+            collection.Add(ReadElement(reader));
+        }
+
+        reader.Read();
+        return created;
