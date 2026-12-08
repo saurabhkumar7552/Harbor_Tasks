@@ -1,0 +1,60 @@
+99:-- On GHC 7.0, reordering constructors from Nil | Tip | Bin to Bin | Tip | Nil
+260:data IntSet = Bin {-# UNPACK #-} !Prefix {-# UNPACK #-} !Mask !IntSet !IntSet
+266:-- Invariant: In Bin prefix mask left right, left consists of the elements that
+268:            | Tip {-# UNPACK #-} !Prefix {-# UNPACK #-} !BitMap
+282:type Key    = Int
+337:    go !acc (Bin _ _ l r) = go (go acc l) r
+338:    go acc (Tip _ bm) = acc + bitcount 0 bm
+347:    go (Bin p m l r)
+348:      | nomatch x p m = False
+351:    go (Tip y bm) = prefixOf x == y && bitmapOf x .&. bm /= 0
+366:    Bin _ m l r | m < 0 -> if x >= 0 then go r l else go Nil r
+369:    go def (Bin p m l r) | nomatch x p m = if x < p then unsafeFindMax def else unsafeFindMax r
+372:    go def (Tip kx bm) | prefixOf x > kx = Just $ kx + highestBitSet bm
+373:                       | prefixOf x == kx && maskLT /= 0 = Just $ kx + highestBitSet maskLT
+387:    Bin _ m l r | m < 0 -> if x >= 0 then go Nil l else go l r
+390:    go def (Bin p m l r) | nomatch x p m = if x < p then unsafeFindMin l else unsafeFindMin def
+393:    go def (Tip kx bm) | prefixOf x < kx = Just $ kx + lowestBitSet bm
+394:                       | prefixOf x == kx && maskGT /= 0 = Just $ kx + lowestBitSet maskGT
+409:    Bin _ m l r | m < 0 -> if x >= 0 then go r l else go Nil r
+412:    go def (Bin p m l r) | nomatch x p m = if x < p then unsafeFindMax def else unsafeFindMax r
+415:    go def (Tip kx bm) | prefixOf x > kx = Just $ kx + highestBitSet bm
+416:                       | prefixOf x == kx && maskLE /= 0 = Just $ kx + highestBitSet maskLE
+431:    Bin _ m l r | m < 0 -> if x >= 0 then go Nil l else go l r
+434:    go def (Bin p m l r) | nomatch x p m = if x < p then unsafeFindMin l else unsafeFindMin def
+437:    go def (Tip kx bm) | prefixOf x < kx = Just $ kx + lowestBitSet bm
+438:                       | prefixOf x == kx && maskGE /= 0 = Just $ kx + lowestBitSet maskGE
+445:-- Helper function for lookupGE and lookupGT. It assumes that if a Bin node is
+449:unsafeFindMin (Tip kx bm) = Just $ kx + lowestBitSet bm
+450:unsafeFindMin (Bin _ _ l _) = unsafeFindMin l
+452:-- Helper function for lookupLE and lookupLT. It assumes that if a Bin node is
+456:unsafeFindMax (Tip kx bm) = Just $ kx + highestBitSet bm
+457:unsafeFindMax (Bin _ _ _ r) = unsafeFindMax r
+471:  = Tip (prefixOf x) (bitmapOf x)
+484:insertBM !kx !bm t@(Bin p m l r)
+485:  | nomatch kx p m = link kx (Tip kx bm) p t
+486:  | zero kx m      = Bin p m (insertBM kx bm l) r
+487:  | otherwise      = Bin p m l (insertBM kx bm r)
+488:insertBM kx bm t@(Tip kx' bm')
+489:  | kx' == kx = Tip kx' (bm .|. bm')
+490:  | otherwise = link kx (Tip kx bm) kx' t
+491:insertBM kx bm Nil = Tip kx bm
+501:deleteBM !kx !bm t@(Bin p m l r)
+502:  | nomatch kx p m = t
+505:deleteBM kx bm t@(Tip kx' bm')
+556:union t1@(Bin p1 m1 l1 r1) t2@(Bin p2 m2 l2 r2)
+559:  | p1 == p2       = Bin p1 m1 (union l1 l2) (union r1 r2)
+562:    union1  | nomatch p2 p1 m1  = link p1 t1 p2 t2
+563:            | zero p2 m1        = Bin p1 m1 (union l1 t2) r1
+564:            | otherwise         = Bin p1 m1 l1 (union r1 t2)
+566:    union2  | nomatch p1 p2 m2  = link p1 t1 p2 t2
+567:            | zero p1 m2        = Bin p2 m2 (union t1 l2) r2
+568:            | otherwise         = Bin p2 m2 l2 (union t1 r2)
+570:union t@(Bin _ _ _ _) (Tip kx bm) = insertBM kx bm t
+571:union t@(Bin _ _ _ _) Nil = t
+572:union (Tip kx bm) t = insertBM kx bm t
+581:difference t1@(Bin p1 m1 l1 r1) t2@(Bin p2 m2 l2 r2)
+587:    difference1 | nomatch p2 p1 m1  = t1
+591:    difference2 | nomatch p1 p2 m2  = t1
+595:difference t@(Bin _ _ _ _) (Tip kx bm) = deleteBM kx bm t
+596:difference t@(Bin _ _ _ _) Nil = t

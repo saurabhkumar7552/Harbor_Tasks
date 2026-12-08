@@ -1,0 +1,152 @@
+=== Graph Tree ===
+70:    , topSort
+91:    , flattenSCC
+92:    , flattenSCCs
+113:import Data.Tree (Tree(Node), Forest)
+245:flattenSCCs :: [SCC a] -> [a]
+246:flattenSCCs = concatMap flattenSCC
+249:flattenSCC :: SCC vertex -> [vertex]
+250:flattenSCC (AcyclicSCC v) = [v]
+251:flattenSCC (NECyclicSCC vs) = NE.toList vs
+304:    decode (Node v []) | mentions_itself v = NECyclicSCC (vertex_fn v :| [])
+306:    decode (Node v ts) = NECyclicSCC (vertex_fn v :| foldr dec [] ts)
+308:    dec (Node v ts) vs = vertex_fn v : foldr dec vs ts
+477:-- > let getNodePart (n, _, _) = n
+479:-- > getNodePart . nodeFromVertex <$> vertexFromKey 'a' == Just "A"
+544:        pure $ Node v as : bs
+627:preorder' (Node a ts) = (a :) . preorderF' ts
+650:postorder (Node a ts) = postorderF ts . (a :)
+665:topSort      :: Graph -> [Vertex]
+666:topSort       = reverse . postOrd
+668:-- | \(O(V+E)\). Reverse ordering of `topSort`.
+670:-- See note in 'topSort'.
+697:-- >   == [Node {rootLabel = 0, subForest = [Node {rootLabel = 1, subForest = [Node {rootLabel = 2, subForest = []}]}]}
+698:-- >      ,Node {rootLabel = 3, subForest = []}]
+700:scc  :: Graph -> [Tree Vertex]
+701:scc g = dfs g (reverse (postOrd (transposeG g)))
+712: where flat (Node v ts') = [ (v, w) | Node w _us <- ts' ]
+782:    bicomps (Node v tws) =
+783:      [Node (v : curw []) (donew []) | (_, curw, donew) <- map collect tws]
+792:    collect (Node v tws) = (lowv, (v:) . curv, donev)
+799:            = (lowv'', curv', donev' . (Node (v : curw []) (donew []) :))
+=== ListUtils ===
+{-# LANGUAGE CPP #-}
+{-# LANGUAGE BangPatterns #-}
+#ifdef __GLASGOW_HASKELL__
+{-# LANGUAGE Trustworthy #-}
+#endif
+
+-----------------------------------------------------------------------------
+-- |
+-- Module      :  Data.Containers.ListUtils
+-- Copyright   :  (c) Gershom Bazerman 2018
+-- License     :  BSD-style
+-- Maintainer  :  libraries@haskell.org
+-- Portability :  portable
+--
+-- This module provides efficient containers-based functions on the list type.
+--
+-- In the documentation, \(n\) is the number of elements in the list while
+-- \(d\) is the number of distinct elements in the list. \(W\) is the number
+-- of bits in an 'Int'.
+--
+-- @since 0.6.0.1
+-----------------------------------------------------------------------------
+
+module Data.Containers.ListUtils (
+       nubOrd,
+       nubOrdOn,
+       nubInt,
+       nubIntOn
+       ) where
+
+import Data.Set (Set)
+import qualified Data.Set as Set
+import qualified Data.IntSet as IntSet
+import Data.IntSet (IntSet)
+#ifdef __GLASGOW_HASKELL__
+import GHC.Exts ( build )
+#endif
+
+-- *** Ord-based nubbing ***
+
+
+-- | \( O(n \log d) \). The @nubOrd@ function removes duplicate elements from a
+-- list. In particular, it keeps only the first occurrence of each element. By
+-- using a 'Set' internally it has better asymptotics than the standard
+-- 'Data.List.nub' function.
+--
+-- ==== Strictness
+--
+-- @nubOrd@ is strict in the elements of the list.
+--
+-- ==== Efficiency note
+--
+-- When applicable, it is almost always better to use 'nubInt' or 'nubIntOn'
+-- instead of this function, although it can be a little worse in certain
+-- pathological cases. For example, to nub a list of characters, use
+--
+-- @ nubIntOn fromEnum xs @
+--
+-- @since 0.6.0.1
+nubOrd :: Ord a => [a] -> [a]
+nubOrd = nubOrdOn id
+{-# INLINE nubOrd #-}
+
+-- | The @nubOrdOn@ function behaves just like 'nubOrd' except it performs
+-- comparisons not on the original datatype, but a user-specified projection
+-- from that datatype.
+--
+-- ==== Strictness
+--
+-- @nubOrdOn@ is strict in the values of the function applied to the
+-- elements of the list.
+--
+-- @since 0.6.0.1
+nubOrdOn :: Ord b => (a -> b) -> [a] -> [a]
+-- For some reason we need to write an explicit lambda here to allow this
+-- to inline when only applied to a function.
+nubOrdOn f = \xs -> nubOrdOnExcluding f Set.empty xs
+{-# INLINE nubOrdOn #-}
+
+-- Splitting nubOrdOn like this means that we don't have to worry about
+-- matching specifically on Set.empty in the rewrite-back rule.
+nubOrdOnExcluding :: Ord b => (a -> b) -> Set b -> [a] -> [a]
+nubOrdOnExcluding f = go
+  where
+    go _ [] = []
+    go s (x:xs)
+      | fx `Set.member` s = go s xs
+      | otherwise = x : go (Set.insert fx s) xs
+      where !fx = f x
+
+#ifdef __GLASGOW_HASKELL__
+-- We want this inlinable to specialize to the necessary Ord instance.
+{-# INLINABLE [1] nubOrdOnExcluding #-}
+
+{-# RULES
+-- Rewrite to a fusible form.
+"nubOrdOn" [~1] forall f as s. nubOrdOnExcluding  f s as =
+  build (\c n -> foldr (nubOrdOnFB f c) (constNubOn n) as s)
+
+-- Rewrite back to a plain form
+"nubOrdOnList" [1] forall f as s.
+    foldr (nubOrdOnFB f (:)) (constNubOn []) as s =
+       nubOrdOnExcluding f s as
+ #-}
+
+nubOrdOnFB :: Ord b
+           => (a -> b)
+           -> (a -> r -> r)
+           -> a
+           -> (Set b -> r)
+           -> Set b
+           -> r
+nubOrdOnFB f c x r s
+  | fx `Set.member` s = r s
+  | otherwise = x `c` r (Set.insert fx s)
+  where !fx = f x
+{-# INLINABLE [0] nubOrdOnFB #-}
+
+constNubOn :: a -> b -> a
+constNubOn x _ = x

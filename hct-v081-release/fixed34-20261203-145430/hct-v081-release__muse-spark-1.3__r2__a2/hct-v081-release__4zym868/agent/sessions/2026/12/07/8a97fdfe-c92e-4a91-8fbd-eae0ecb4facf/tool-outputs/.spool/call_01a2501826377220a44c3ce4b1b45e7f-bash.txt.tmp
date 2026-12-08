@@ -1,0 +1,203 @@
+    , deleteMin
+    , deleteMax
+    , deleteFindMin
+    , deleteFindMax
+    , updateMin
+    , updateMax
+    , updateMinWithKey
+    , updateMaxWithKey
+    , minView
+    , maxView
+    , minViewWithKey
+    , maxViewWithKey
+
+    -- Used by the strict version
+    , AreWeStrict (..)
+    , atKeyImpl
+#ifdef __GLASGOW_HASKELL__
+    , atKeyPlain
+#endif
+    , bin
+    , balance
+    , balanceL
+    , balanceR
+    , delta
+    , insertMax
+    , link
+    , link2
+    , glue
+    , fromDistinctAscList_linkTop
+    , fromDistinctAscList_linkAll
+    , fromDistinctDescList_linkTop
+    , fromDistinctDescList_linkAll
+    , MaybeS(..)
+    , Identity(..)
+    , FromDistinctMonoState(..)
+    , Stack(..)
+    , foldl'Stack
+
+    -- Used by Map.Merge.Lazy
+    , mapWhenMissing
+    , mapWhenMatched
+    , lmapWhenMissing
+    , contramapFirstWhenMatched
+    , contramapSecondWhenMatched
+    , mapGentlyWhenMissing
+    , mapGentlyWhenMatched
+    ) where
+
+import Data.Functor.Identity (Identity (..))
+import Control.Applicative (liftA3)
+import Data.Functor.Classes
+import Data.Semigroup (stimesIdempotentMonoid)
+import Data.Semigroup (Arg(..), Semigroup(stimes))
+#if !(MIN_VERSION_base(4,11,0))
+import Data.Semigroup (Semigroup((<>)))
+#endif
+import Control.Applicative (Const (..))
+import Control.DeepSeq (NFData(rnf))
+import Data.Bits (shiftL, shiftR)
+import qualified Data.Foldable as Foldable
+import Data.Bifoldable
+import Utils.Containers.Internal.Prelude hiding
+  (lookup, map, filter, foldr, foldl, foldl', null, splitAt, take, drop)
+import Prelude ()
+
+import qualified Data.Set.Internal as Set
+import Data.Set.Internal (Set)
+import Utils.Containers.Internal.PtrEquality (ptrEq)
+import Utils.Containers.Internal.StrictPair
+import Utils.Containers.Internal.StrictMaybe
+import Utils.Containers.Internal.BitQueue
+#ifdef DEFINE_ALTERF_FALLBACK
+import Utils.Containers.Internal.BitUtil (wordSize)
+#endif
+
+#if __GLASGOW_HASKELL__
+import GHC.Exts (build, lazy)
+import Language.Haskell.TH.Syntax (Lift)
+-- See Note [ Template Haskell Dependencies ]
+import Language.Haskell.TH ()
+#  ifdef USE_MAGIC_PROXY
+import GHC.Exts (Proxy#, proxy# )
+#  endif
+import qualified GHC.Exts as GHCExts
+import Text.Read hiding (lift)
+import Data.Data
+import qualified Control.Category as Category
+import Data.Coerce
+#endif
+
+
+===SEQ-EXPORTS===
+    (<>),
+#endif
+    (<$>), Monoid,
+    null, length, lookup, take, drop, splitAt,
+    scanl, scanl1, scanr, scanr1, replicate, zip, zipWith, zip3, zipWith3,
+    unzip, takeWhile, dropWhile, iterate, reverse, filter, mapM, sum, all)
+import Prelude ()
+import Control.Applicative ((<$>), (<**>),  Alternative,
+                            liftA3)
+import qualified Control.Applicative as Applicative
+import Control.DeepSeq (NFData(rnf))
+import Control.Monad (MonadPlus(..))
+import Data.Monoid (Monoid(..))
+import Data.Functor (Functor(..))
+import Utils.Containers.Internal.State (State(..), execState)
+import Data.Foldable (foldr', toList)
+import qualified Data.Foldable as F
+
+import qualified Data.Semigroup as Semigroup
+import Data.Functor.Classes
+import Data.Traversable
+
+-- GHC specific stuff
+#ifdef __GLASGOW_HASKELL__
+import GHC.Exts (build)
+import Text.Read (Lexeme(Ident), lexP, parens, prec,
+    readPrec, readListPrec, readListPrecDefault)
+import Data.Data
+import Data.String (IsString(..))
+import qualified Language.Haskell.TH.Syntax as TH
+-- See Note [ Template Haskell Dependencies ]
+import Language.Haskell.TH ()
+import GHC.Generics (Generic, Generic1)
+#endif
+
+-- Array stuff, with GHC.Arr on GHC
+import Data.Array (Ix, Array)
+import qualified Data.Array
+#ifdef __GLASGOW_HASKELL__
+import qualified GHC.Arr
+#endif
+
+import Utils.Containers.Internal.Coercions ((.#), (.^#))
+import Data.Coerce
+import qualified GHC.Exts
+
+import Data.Functor.Identity (Identity(..))
+
+import Utils.Containers.Internal.StrictPair (StrictPair (..), toPair)
+import Control.Monad.Zip (MonadZip (..))
+import Control.Monad.Fix (MonadFix (..), fix)
+
+default ()
+
+-- We define our own copy here, for Monoid only, even though this
+-- is now a Semigroup operator in base. The essential reason is that
+-- we have absolutely no use for semigroups in this module. Everything
+-- that needs to sum things up requires a Monoid constraint to deal
+-- with empty sequences. I'm not sure if there's a risk of walking
+-- through dictionaries to reach <> from Monoid, but I see no reason
+-- to risk it.
+infixr 6 <>
+(<>) :: Monoid m => m -> m -> m
+(<>) = mappend
+{-# INLINE (<>) #-}
+
+infixr 5 `consTree`
+infixl 5 `snocTree`
+infixr 5 `appendTree0`
+
+infixr 5 ><
+infixr 5 <|, :<
+infixl 5 |>, :>
+
+#ifdef DEFINE_PATTERN_SYNONYMS
+infixr 5 :<|
+infixl 5 :|>
+
+{-# COMPLETE (:<|), Empty #-}
+{-# COMPLETE (:|>), Empty #-}
+
+-- | A bidirectional pattern synonym matching an empty sequence.
+--
+-- @since 0.5.8
+pattern Empty :: Seq a
+pattern Empty = Seq EmptyT
+
+-- | A bidirectional pattern synonym viewing the front of a non-empty
+-- sequence.
+--
+-- @since 0.5.8
+pattern (:<|) :: a -> Seq a -> Seq a
+pattern x :<| xs <- (viewl -> x :< xs)
+  where
+    x :<| xs = x <| xs
+
+-- | A bidirectional pattern synonym viewing the rear of a non-empty
+-- sequence.
+--
+-- @since 0.5.8
+pattern (:|>) :: Seq a -> a -> Seq a
+pattern xs :|> x <- (viewr -> xs :> x)
+  where
+    xs :|> x = xs |> x
+#endif
+
+class Sized a where
+    size :: a -> Int
+
+-- In much the same way that Sized lets us handle the
+-- sizes of elements and nodes uniformly, MaybeForce lets

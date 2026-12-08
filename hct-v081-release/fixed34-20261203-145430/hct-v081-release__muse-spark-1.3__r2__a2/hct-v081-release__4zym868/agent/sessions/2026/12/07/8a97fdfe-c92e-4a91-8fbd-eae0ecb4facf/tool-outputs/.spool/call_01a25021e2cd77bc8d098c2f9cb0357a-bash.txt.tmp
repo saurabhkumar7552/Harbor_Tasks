@@ -1,0 +1,121 @@
+    , toAscList
+    , toDescList
+    , fromAscList
+    , fromDistinctAscList
+
+    -- * Debugging
+    , showTree
+    , showTreeWith
+
+    -- * Internals
+    , match
+    , suffixBitMask
+    , prefixBitMask
+    , bitmapOf
+    , zero
+    ) where
+
+import Control.Applicative (Const(..))
+import Control.DeepSeq (NFData(rnf))
+import Data.Bits
+import qualified Data.List as List
+import Data.Maybe (fromMaybe)
+import Data.Semigroup (Semigroup(stimes))
+#if !(MIN_VERSION_base(4,11,0))
+import Data.Semigroup (Semigroup((<>)))
+#endif
+import Data.Semigroup (stimesIdempotentMonoid)
+import Utils.Containers.Internal.Prelude hiding
+  (filter, foldr, foldl, foldl', null, map)
+import Prelude ()
+
+import Utils.Containers.Internal.BitUtil
+import Utils.Containers.Internal.StrictPair
+
+#if __GLASGOW_HASKELL__
+import Data.Data (Data(..), Constr, mkConstr, constrIndex, DataType, mkDataType)
+import qualified Data.Data
+import Text.Read
+#endif
+
+#if __GLASGOW_HASKELL__
+import qualified GHC.Exts
+#  if !(WORD_SIZE_IN_BITS==64)
+import qualified GHC.Int
+#  endif
+import Language.Haskell.TH.Syntax (Lift)
+-- See Note [ Template Haskell Dependencies ]
+import Language.Haskell.TH ()
+#endif
+
+import qualified Data.Foldable as Foldable
+import Data.Functor.Identity (Identity(..))
+
+infixl 9 \\{-This comment teaches CPP correct behaviour -}
+
+-- A "Nat" is a natural machine word (an unsigned Int)
+type Nat = Word
+
+natFromInt :: Int -> Nat
+natFromInt i = fromIntegral i
+{-# INLINE natFromInt #-}
+
+intFromNat :: Nat -> Int
+intFromNat w = fromIntegral w
+{-# INLINE intFromNat #-}
+
+{--------------------------------------------------------------------
+  Operators
+--------------------------------------------------------------------}
+-- | \(O(n+m)\). See 'difference'.
+(\\) :: IntSet -> IntSet -> IntSet
+m1 \\ m2 = difference m1 m2
+
+{--------------------------------------------------------------------
+  Types
+--------------------------------------------------------------------}
+
+-- | A set of integers.
+
+-- See Note: Order of constructors
+data IntSet = Bin {-# UNPACK #-} !Prefix {-# UNPACK #-} !Mask !IntSet !IntSet
+-- Invariant: Nil is never found as a child of Bin.
+-- Invariant: The Mask is a power of 2.  It is the largest bit position at which
+--            two elements of the set differ.
+-- Invariant: Prefix is the common high-order bits that all elements share to
+--            the left of the Mask bit.
+-- Invariant: In Bin prefix left right, left consists of the elements that
+--            don't have the mask bit set; right is all the elements that do.
+            | Tip {-# UNPACK #-} !Prefix {-# UNPACK #-} !BitMap
+-- Invariant: The Prefix is zero for the last 5 (on 32 bit arches) or 6 bits
+--            (on 64 bit arches). The values of the set represented by a tip
+--            are the prefix plus the indices of the set bits in the bit map.
+            | Nil
+
+-- A number stored in a set is stored as
+-- * Prefix (all but last 5-6 bits) and
+-- * BitMap (last 5-6 bits stored as a bitmask)
+--   Last 5-6 bits are called a Suffix.
+
+type Prefix = Int
+type Mask   = Int
+type BitMap = Word
+type Key    = Int
+
+#ifdef __GLASGOW_HASKELL__
+-- | @since 0.6.6
+deriving instance Lift IntSet
+#endif
+
+instance Monoid IntSet where
+    mempty  = empty
+    mconcat = unions
+    mappend = (<>)
+
+-- | @since 0.5.7
+instance Semigroup IntSet where
+    (<>)    = union
+    stimes  = stimesIdempotentMonoid
+
+#if __GLASGOW_HASKELL__
+

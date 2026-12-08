@@ -1,0 +1,184 @@
+
+-- [Note: Using INLINABLE]
+-- ~~~~~~~~~~~~~~~~~~~~~~~
+-- It is crucial to the performance that the functions specialize on the Ord
+-- type when possible. GHC 7.0 and higher does this by itself when it sees th
+-- unfolding of a function -- that is why all public functions are marked
+-- INLINABLE (that exposes the unfolding).
+
+
+-- [Note: Using INLINE]
+-- ~~~~~~~~~~~~~~~~~~~~
+-- For other compilers and GHC pre 7.0, we mark some of the functions INLINE.
+-- We mark the functions that just navigate down the tree (lookup, insert,
+-- delete and similar). That navigation code gets inlined and thus specialized
+-- when possible. There is a price to pay -- code growth. The code INLINED is
+-- therefore only the tree navigation, all the real work (rebalancing) is not
+-- INLINED by using a NOINLINE.
+--
+-- All methods marked INLINE have to be nonrecursive -- a 'go' function doing
+-- the real work is provided.
+
+
+-- [Note: Type of local 'go' function]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- If the local 'go' function uses an Ord class, it sometimes heap-allocates
+-- the Ord dictionary when the 'go' function does not have explicit type.
+-- In that case we give 'go' explicit type. But this slightly decrease
+-- performance, as the resulting 'go' function can float out to top level.
+
+
+-- [Note: Local 'go' functions and capturing]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- As opposed to IntSet, when 'go' function captures an argument, increased
+-- heap-allocation can occur: sometimes in a polymorphic function, the 'go'
+-- floats out of its enclosing function and then it heap-allocates the
+-- dictionary and the argument. Maybe it floats out too late and strictness
+-- analyzer cannot see that these could be passed on stack.
+
+-- [Note: Order of constructors]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- The order of constructors of Set matters when considering performance.
+-- Currently in GHC 7.0, when type has 2 constructors, a forward conditional
+-- jump is made when successfully matching second constructor. Successful match
+-- of first constructor results in the forward jump not taken.
+-- On GHC 7.0, reordering constructors from Tip | Bin to Bin | Tip
+-- improves the benchmark by up to 10% on x86.
+
+module Data.Set.Internal (
+            -- * Set type
+              Set(..)       -- instance Eq,Ord,Show,Read,Data
+            , Size
+
+            -- * Operators
+            , (\\)
+
+            -- * Query
+            , null
+            , size
+            , member
+            , notMember
+            , lookupLT
+            , lookupGT
+            , lookupLE
+            , lookupGE
+            , isSubsetOf
+            , isProperSubsetOf
+            , disjoint
+
+            -- * Construction
+            , empty
+            , singleton
+            , insert
+            , delete
+            , alterF
+            , powerSet
+
+            -- * Combine
+            , union
+            , unions
+            , difference
+            , intersection
+            , intersections
+            , cartesianProduct
+            , disjointUnion
+            , Intersection(..)
+
+
+            -- * Filter
+            , filter
+            , takeWhileAntitone
+            , dropWhileAntitone
+            , spanAntitone
+            , partition
+            , split
+            , splitMember
+            , splitRoot
+
+            -- * Indexed
+            , lookupIndex
+            , findIndex
+            , elemAt
+            , deleteAt
+            , take
+            , drop
+            , splitAt
+
+            -- * Map
+            , map
+            , mapMonotonic
+
+            -- * Folds
+            , foldr
+            , foldl
+            -- ** Strict folds
+            , foldr'
+            , foldl'
+            -- ** Legacy folds
+            , fold
+
+            -- * Min\/Max
+            , lookupMin
+            , lookupMax
+            , findMin
+            , findMax
+            , deleteMin
+            , deleteMax
+            , deleteFindMin
+            , deleteFindMax
+            , maxView
+            , minView
+
+            -- * Conversion
+
+            -- ** List
+            , elems
+            , toList
+            , fromList
+
+            -- ** Ordered list
+            , toAscList
+            , toDescList
+            , fromAscList
+            , fromDistinctAscList
+            , fromDescList
+            , fromDistinctDescList
+
+            -- * Debugging
+            , showTree
+            , showTreeWith
+            , valid
+
+            -- Internals (for testing)
+            , bin
+            , balanced
+            , link
+            , merge
+            ) where
+
+import Utils.Containers.Internal.Prelude hiding
+  (filter,foldl,foldl',foldr,null,map,take,drop,splitAt)
+import Prelude ()
+import Control.Applicative (Const(..))
+import qualified Data.List as List
+import Data.Bits (shiftL, shiftR)
+import Data.Semigroup (Semigroup(stimes))
+import Data.List.NonEmpty (NonEmpty(..))
+#if !(MIN_VERSION_base(4,11,0))
+import Data.Semigroup (Semigroup((<>)))
+#endif
+import Data.Semigroup (stimesIdempotentMonoid, stimesIdempotent)
+import Data.Functor.Classes
+import Data.Functor.Identity (Identity)
+import qualified Data.Foldable as Foldable
+import Control.DeepSeq (NFData(rnf))
+
+import Utils.Containers.Internal.StrictPair
+import Utils.Containers.Internal.PtrEquality
+
+#if __GLASGOW_HASKELL__
+import GHC.Exts ( build, lazy )
+import qualified GHC.Exts as GHCExts
+import Text.Read ( readPrec, Read (..), Lexeme (..), parens, prec
+                 , lexP, readListPrecDefault )
+import Data.Data

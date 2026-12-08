@@ -1,0 +1,92 @@
+src/Data/IntMap.hs:26:-- several deprecated value strict functions. Please note that these functions
+src/Data/Set/Internal.hs:971:-- /Please note that fold will be deprecated in the future and removed./
+src/Data/Map/Internal/DeprecatedShowTree.hs:7:module Data.Map.Internal.DeprecatedShowTree where
+src/Data/Map/Internal.hs:232:    -- ** Deprecated general combining function
+src/Data/Map/Strict/Internal.hs:194:    -- ** Deprecated general combining function
+src/Data/Map/Strict/Internal.hs:422:import Data.Map.Internal.DeprecatedShowTree (showTree, showTreeWith)
+src/Data/Map/Strict.hs:192:    -- ** Deprecated general combining function
+src/Data/Map/Lazy.hs:281:import Data.Map.Internal.DeprecatedShowTree (showTree, showTreeWith)
+src/Data/IntMap/Internal/DeprecatedDebug.hs:3:module Data.IntMap.Internal.DeprecatedDebug where
+src/Data/IntMap/Internal.hs:173:    -- ** Deprecated general combining function
+===
+import Control.DeepSeq (NFData(rnf))
+import Data.Maybe
+import Data.Array
+#if USE_UNBOXED_ARRAYS
+import qualified Data.Array.Unboxed as UA
+import Data.Array.Unboxed ( UArray )
+#else
+import qualified Data.Array as UA
+#endif
+import qualified Data.List as L
+import Data.List.NonEmpty (NonEmpty(..))
+import qualified Data.List.NonEmpty as NE
+import Data.Functor.Classes
+#if !MIN_VERSION_base(4,11,0)
+import Data.Semigroup (Semigroup (..))
+#endif
+#ifdef __GLASGOW_HASKELL__
+import GHC.Generics (Generic, Generic1)
+import Data.Data (Data)
+import Language.Haskell.TH.Syntax (Lift(..))
+-- See Note [ Template Haskell Dependencies ]
+import Language.Haskell.TH ()
+#endif
+
+-- Make sure we don't use Integer by mistake.
+default ()
+
+-------------------------------------------------------------------------
+--                                                                      -
+--      Strongly Connected Components
+--                                                                      -
+-------------------------------------------------------------------------
+
+-- | Strongly connected component.
+data SCC vertex
+  = AcyclicSCC vertex
+  -- ^ A single vertex that is not in any cycle.
+  | NECyclicSCC {-# UNPACK #-} !(NonEmpty vertex)
+  -- ^ A maximal set of mutually reachable vertices.
+  --
+  -- @since 0.7.0
+  deriving ( Eq   -- ^ @since 0.5.9
+           , Show -- ^ @since 0.5.9
+           , Read -- ^ @since 0.5.9
+           )
+
+-- | Partial pattern synonym for backward compatibility with @containers < 0.7@.
+pattern CyclicSCC :: [vertex] -> SCC vertex
+pattern CyclicSCC xs <- NECyclicSCC (NE.toList -> xs) where
+  CyclicSCC [] = error "CyclicSCC: an argument cannot be an empty list"
+  CyclicSCC (x : xs) = NECyclicSCC (x :| xs)
+
+{-# COMPLETE AcyclicSCC, CyclicSCC #-}
+
+#ifdef __GLASGOW_HASKELL__
+-- | @since 0.5.9
+deriving instance Data vertex => Data (SCC vertex)
+
+-- | @since 0.5.9
+deriving instance Generic1 SCC
+
+-- | @since 0.5.9
+deriving instance Generic (SCC vertex)
+
+-- There is no instance Lift (NonEmpty v) before template-haskell-2.15.
+#if MIN_VERSION_template_haskell(2,15,0)
+-- | @since 0.6.6
+deriving instance Lift vertex => Lift (SCC vertex)
+#else
+instance Lift vertex => Lift (SCC vertex) where
+  lift (AcyclicSCC v) = [| AcyclicSCC v |]
+  lift (NECyclicSCC (v :| vs)) = [| NECyclicSCC (v :| vs) |]
+#endif
+
+#endif
+
+-- | @since 0.5.9
+instance Eq1 SCC where
+  liftEq eq (AcyclicSCC v1) (AcyclicSCC v2) = eq v1 v2
+  liftEq eq (NECyclicSCC vs1) (NECyclicSCC vs2) = liftEq eq vs1 vs2
+  liftEq _ _ _ = False

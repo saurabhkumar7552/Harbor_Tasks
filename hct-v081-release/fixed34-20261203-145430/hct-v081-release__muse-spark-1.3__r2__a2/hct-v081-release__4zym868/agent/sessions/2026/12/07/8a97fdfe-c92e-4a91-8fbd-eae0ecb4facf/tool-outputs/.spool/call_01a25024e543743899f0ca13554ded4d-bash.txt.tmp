@@ -1,0 +1,121 @@
+nomatch,match :: Int -> Prefix -> Mask -> Bool
+nomatch i p
+  = (mask i m) /= p
+{-# INLINE nomatch #-}
+
+match i p
+  = (mask i m) == p
+{-# INLINE match #-}
+
+-- Suppose a is largest such that 2^a divides 2*m.
+-- Then mask i m is i with the low a bits zeroed out.
+mask :: Int -> Mask -> Prefix
+mask i m
+  = maskW (natFromInt i) (natFromInt m)
+{-# INLINE mask #-}
+
+{--------------------------------------------------------------------
+  Big endian operations
+--------------------------------------------------------------------}
+maskW :: Nat -> Nat -> Prefix
+maskW i m
+  = intFromNat (i .&. (complement (m-1) `xor` m))
+{-# INLINE maskW #-}
+
+shorter :: Mask -> Mask -> Bool
+shorter m1 m2
+  = (natFromInt m1) > (natFromInt m2)
+{-# INLINE shorter #-}
+
+branchMask :: Prefix -> Prefix -> Mask
+branchMask p1 p2
+  = intFromNat (highestBitMask (natFromInt p1 `xor` natFromInt p2))
+{-# INLINE branchMask #-}
+
+{----------------------------------------------------------------------
+  To get best performance, we provide fast implementations of
+  lowestBitSet, highestBitSet and fold[lr][l]Bits for GHC.
+  If the intel bsf and bsr instructions ever become GHC primops,
+  this code should be reimplemented using these.
+
+  Performance of this code is crucial for folds, toList, filter, partition.
+
+  The signatures of methods in question are placed after this comment.
+----------------------------------------------------------------------}
+
+lowestBitSet :: Nat -> Int
+highestBitSet :: Nat -> Int
+foldlBits :: Int -> (a -> Int -> a) -> a -> Nat -> a
+foldl'Bits :: Int -> (a -> Int -> a) -> a -> Nat -> a
+foldrBits :: Int -> (Int -> a -> a) -> a -> Nat -> a
+foldr'Bits :: Int -> (Int -> a -> a) -> a -> Nat -> a
+takeWhileAntitoneBits :: Int -> (Int -> Bool) -> Nat -> Nat
+
+{-# INLINE lowestBitSet #-}
+{-# INLINE highestBitSet #-}
+{-# INLINE foldlBits #-}
+{-# INLINE foldl'Bits #-}
+{-# INLINE foldrBits #-}
+{-# INLINE foldr'Bits #-}
+{-# INLINE takeWhileAntitoneBits #-}
+
+#if defined(__GLASGOW_HASKELL__) && (WORD_SIZE_IN_BITS==32 || WORD_SIZE_IN_BITS==64)
+indexOfTheOnlyBit :: Nat -> Int
+{-# INLINE indexOfTheOnlyBit #-}
+#if WORD_SIZE_IN_BITS==64
+indexOfTheOnlyBit bitmask = countTrailingZeros bitmask
+
+lowestBitSet x = countTrailingZeros x
+
+highestBitSet x = WORD_SIZE_IN_BITS - 1 - countLeadingZeros x
+
+#else
+{----------------------------------------------------------------------
+  For lowestBitSet we use wordsize-dependant implementation based on
+  multiplication and DeBrujn indeces, which was proposed by Edward Kmett
+  <http://haskell.org/pipermail/libraries/2011-September/016749.html>
+
+  The core of this implementation is fast indexOfTheOnlyBit,
+  which is given a Nat with exactly one bit set, and returns
+  its index.
+
+  Lot of effort was put in these implementations, please benchmark carefully
+  before changing this code.
+----------------------------------------------------------------------}
+
+indexOfTheOnlyBit bitmask =
+  fromIntegral (GHC.Int.I8# (lsbArray `GHC.Exts.indexInt8OffAddr#` unboxInt (intFromNat ((bitmask * magic) `shiftRL` offset))))
+  where unboxInt (GHC.Exts.I# i) = i
+#if WORD_SIZE_IN_BITS==32
+        magic = 0x077CB531
+        offset = 27
+372:    go def (Tip kx bm) | prefixOf x > kx = Just $ kx + highestBitSet bm
+373:                       | prefixOf x == kx && maskLT /= 0 = Just $ kx + highestBitSet maskLT
+393:    go def (Tip kx bm) | prefixOf x < kx = Just $ kx + lowestBitSet bm
+394:                       | prefixOf x == kx && maskGT /= 0 = Just $ kx + lowestBitSet maskGT
+415:    go def (Tip kx bm) | prefixOf x > kx = Just $ kx + highestBitSet bm
+416:                       | prefixOf x == kx && maskLE /= 0 = Just $ kx + highestBitSet maskLE
+437:    go def (Tip kx bm) | prefixOf x < kx = Just $ kx + lowestBitSet bm
+438:                       | prefixOf x == kx && maskGE /= 0 = Just $ kx + lowestBitSet maskGE
+449:unsafeFindMin (Tip kx bm) = Just $ kx + lowestBitSet bm
+456:unsafeFindMax (Tip kx bm) = Just $ kx + highestBitSet bm
+815:    go predicate' (Tip kx bm) = tip kx (takeWhileAntitoneBits kx predicate' bm)
+841:    go predicate' (Tip kx bm) = tip kx (bm `xor` takeWhileAntitoneBits kx predicate' bm)
+878:    go predicate' (Tip kx bm) = let bm' = takeWhileAntitoneBits kx predicate' bm
+977:    go (Tip kx bm) = case highestBitSet bm of bi -> (kx + bi, tip kx (bm .&. complement (bitmapOfSuffix bi)))
+989:    go (Tip kx bm) = case lowestBitSet bm of bi -> (kx + bi, tip kx (bm .&. complement (bitmapOfSuffix bi)))
+1008:findMin (Tip kx bm) = kx + lowestBitSet bm
+1012:    where find (Tip kx bm) = kx + lowestBitSet bm
+1019:findMax (Tip kx bm) = kx + highestBitSet bm
+1023:    where find (Tip kx bm) = kx + highestBitSet bm
+1097:    go z' (Tip kx bm)   = foldrBits kx f z' bm
+1128:    go z' (Tip kx bm)   = foldlBits kx f z' bm
+1267:    lbm p = intFromNat (lowestBitMask (natFromInt p))
+1475:showBitMap w = show $ foldrBits 0 (:) [] w
+1596:  lowestBitSet, highestBitSet and fold[lr][l]Bits for GHC.
+1605:lowestBitSet :: Nat -> Int
+1606:highestBitSet :: Nat -> Int
+1607:foldlBits :: Int -> (a -> Int -> a) -> a -> Nat -> a
+1609:foldrBits :: Int -> (Int -> a -> a) -> a -> Nat -> a
+1611:takeWhileAntitoneBits :: Int -> (Int -> Bool) -> Nat -> Nat
+1613:{-# INLINE lowestBitSet #-}
