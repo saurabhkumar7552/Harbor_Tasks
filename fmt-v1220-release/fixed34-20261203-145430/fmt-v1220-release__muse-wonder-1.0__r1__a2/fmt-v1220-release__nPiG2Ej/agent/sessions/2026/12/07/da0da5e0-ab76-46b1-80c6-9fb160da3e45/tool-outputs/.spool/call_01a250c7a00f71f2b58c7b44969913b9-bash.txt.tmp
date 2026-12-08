@@ -1,0 +1,118 @@
+diff --git a/include/fmt/core.h b/include/fmt/core.h
+index 8ca735f..6e1d189 100755
+--- a/include/fmt/core.h
++++ b/include/fmt/core.h
+@@ -2,4 +2,8 @@
+ // versions. Use fmt/base.h if you don't need fmt::format and fmt/format.h
+ // otherwise.
+ 
+-#include "format.h"
++#ifdef FMT_DEPRECATED_HEAVY_CORE
++#  include "format.h"
++#else
++#  include "base.h"
++#endif
+diff --git a/include/fmt/os.h b/include/fmt/os.h
+index 40cdcdd..1f7948a 100755
+--- a/include/fmt/os.h
++++ b/include/fmt/os.h
+@@ -162,14 +162,6 @@ inline auto system_category() noexcept -> const std::error_category& {
+ }
+ #endif  // _WIN32
+ 
+-// std::system is not available on some platforms such as iOS (#2248).
+-#ifdef __OSX__
+-template <typename S, typename... Args, typename Char = char_t<S>>
+-void say(const S& fmt, Args&&... args) {
+-  std::system(format("say \"{}\"", format(fmt, args...)).c_str());
+-}
+-#endif
+-
+ // A buffered file.
+ class buffered_file {
+  private:
+diff --git a/include/fmt/xchar.h b/include/fmt/xchar.h
+index 9334b87..4623b12 100755
+--- a/include/fmt/xchar.h
++++ b/include/fmt/xchar.h
+@@ -109,7 +109,7 @@ template <typename Char, typename... T> struct basic_fstring {
+   }
+   basic_fstring(runtime_format_string<Char> fmt) : str_(fmt.str) {}
+ 
+-  operator basic_string_view<Char>() const { return str_; }
++  FMT_DEPRECATED operator basic_string_view<Char>() const { return str_; }
+   auto get() const -> basic_string_view<Char> { return str_; }
+ };
+ 
+@@ -172,13 +172,13 @@ auto vformat(basic_string_view<Char> fmt,
+ 
+ template <typename... T>
+ auto format(wformat_string<T...> fmt, T&&... args) -> std::wstring {
+-  return vformat(fmt::wstring_view(fmt), fmt::make_wformat_args(args...));
++  return vformat(fmt::wstring_view(fmt.get()), fmt::make_wformat_args(args...));
+ }
+ 
+ template <typename OutputIt, typename... T>
+ auto format_to(OutputIt out, wformat_string<T...> fmt, T&&... args)
+     -> OutputIt {
+-  return vformat_to(out, fmt::wstring_view(fmt),
++  return vformat_to(out, fmt::wstring_view(fmt.get()),
+                     fmt::make_wformat_args(args...));
+ }
+ 
+@@ -267,6 +267,13 @@ inline auto vformat_to_n(OutputIt out, size_t n, basic_string_view<Char> fmt,
+   return {buf.out(), buf.count()};
+ }
+ 
++template <typename OutputIt, typename... T>
++auto format_to_n(OutputIt out, size_t n, wformat_string<T...> fmt,
++                 T&&... args) -> format_to_n_result<OutputIt> {
++  return vformat_to_n(out, n, fmt::wstring_view(fmt.get()),
++                      fmt::make_wformat_args(args...));
++}
++
+ template <typename OutputIt, typename S, typename... T,
+           typename Char = detail::format_string_char_t<S>,
+           FMT_ENABLE_IF(detail::is_output_iterator<OutputIt, Char>::value&&
+@@ -301,11 +308,11 @@ inline void vprint(wstring_view fmt, wformat_args args) {
+ 
+ template <typename... T>
+ void print(std::FILE* f, wformat_string<T...> fmt, T&&... args) {
+-  return vprint(f, wstring_view(fmt), fmt::make_wformat_args(args...));
++  return vprint(f, wstring_view(fmt.get()), fmt::make_wformat_args(args...));
+ }
+ 
+ template <typename... T> void print(wformat_string<T...> fmt, T&&... args) {
+-  return vprint(wstring_view(fmt), fmt::make_wformat_args(args...));
++  return vprint(wstring_view(fmt.get()), fmt::make_wformat_args(args...));
+ }
+ 
+ template <typename... T>
+@@ -330,6 +337,27 @@ inline auto format(text_style ts, wformat_string<T...> fmt, T&&... args)
+   return fmt::vformat(ts, fmt, fmt::make_wformat_args(args...));
+ }
+ 
++inline void vprintln(std::FILE* f, text_style ts, wstring_view fmt,
++                     wformat_args args) {
++  auto buf = wmemory_buffer();
++  detail::vformat_to(buf, ts, fmt, args);
++  buf.push_back(L'\n');
++  buf.push_back(L'\0');
++  if (std::fputws(buf.data(), f) == -1)
++    FMT_THROW(system_error(errno, FMT_STRING("cannot write to file")));
++}
++
++template <typename... T>
++void println(std::FILE* f, text_style ts, wformat_string<T...> fmt,
++             T&&... args) {
++  vprintln(f, ts, fmt.get(), fmt::make_wformat_args(args...));
++}
++
++template <typename... T>
++void println(text_style ts, wformat_string<T...> fmt, T&&... args) {
++  return println(stdout, ts, fmt, std::forward<T>(args)...);
++}
++
+ inline void vprint(std::wostream& os, wstring_view fmt, wformat_args args) {
+   auto buffer = basic_memory_buffer<wchar_t>();
+   detail::vformat_to(buffer, fmt, args);

@@ -1,0 +1,201 @@
+ template <typename T>
+-auto range_end(T&& rng) -> enable_if_t<!has_member_fn_begin_end_t<T&&>::value,
+-                                       decltype(end(static_cast<T&&>(rng)))> {
++FMT_CONSTEXPR auto range_end(T&& rng)
++    -> enable_if_t<!has_member_fn_begin_end_t<T&&>::value,
++                   decltype(end(static_cast<T&&>(rng)))> {
+   return end(static_cast<T&&>(rng));
+ }
+ 
+@@ -187,14 +218,15 @@ FMT_CONSTEXPR void for_each(Tuple&& t, F&& f) {
+ }
+ 
+ template <typename Tuple1, typename Tuple2, typename F, size_t... Is>
+-void for_each2(index_sequence<Is...>, Tuple1&& t1, Tuple2&& t2, F&& f) {
++FMT_CONSTEXPR void for_each2(index_sequence<Is...>, Tuple1&& t1, Tuple2&& t2,
++                              F&& f) {
+   using std::get;
+   const int unused[] = {0, ((void)f(get<Is>(t1), get<Is>(t2)), 0)...};
+   ignore_unused(unused);
+ }
+ 
+ template <typename Tuple1, typename Tuple2, typename F>
+-void for_each2(Tuple1&& t1, Tuple2&& t2, F&& f) {
++FMT_CONSTEXPR void for_each2(Tuple1&& t1, Tuple2&& t2, F&& f) {
+   for_each2(tuple_index_sequence<remove_cvref_t<Tuple1>>(),
+             std::forward<Tuple1>(t1), std::forward<Tuple2>(t2),
+             std::forward<F>(f));
+@@ -244,12 +276,13 @@ FMT_CONSTEXPR void maybe_set_debug_format(Formatter&, ...) {}
+ 
+ template <typename T>
+ struct range_format_kind_
+-    : std::integral_constant<range_format,
+-                             std::is_same<uncvref_type<T>, T>::value
+-                                 ? range_format::disabled
+-                             : is_map<T>::value ? range_format::map
+-                             : is_set<T>::value ? range_format::set
+-                                                : range_format::sequence> {};
++    : std::integral_constant<
++          range_format,
++          std::is_same<uncvref_type<T>, T>::value ? range_format::disabled
++          : has_optional_interface<T>::value      ? range_format::disabled
++          : is_map<T>::value                      ? range_format::map
++          : is_set<T>::value                      ? range_format::set
++                                                  : range_format::sequence> {};
+ 
+ template <range_format K>
+ using range_format_constant = std::integral_constant<range_format, K>;
+@@ -266,7 +299,8 @@ template <typename FormatContext> struct format_tuple_element {
+   using char_type = typename FormatContext::char_type;
+ 
+   template <typename T>
+-  void operator()(const formatter<T, char_type>& f, const T& v) {
++  FMT_CONSTEXPR void operator()(const formatter<T, char_type>& f,
++                                const T& v) {
+     if (i > 0) ctx.advance_to(detail::copy<char_type>(separator, ctx.out()));
+     ctx.advance_to(f.format(v, ctx));
+     ++i;
+@@ -279,6 +313,17 @@ template <typename FormatContext> struct format_tuple_element {
+ 
+ }  // namespace detail
+ 
++FMT_EXPORT
++template <typename T> struct is_container_adaptor {
++ private:
++  using bare_type = remove_cvref_t<T>;
++
++ public:
++  static constexpr bool value =
++      detail::has_container_type<bare_type>::value &&
++      detail::has_push<bare_type>::value;
++};
++
+ FMT_EXPORT
+ template <typename T> struct is_tuple_like {
+   static constexpr bool value =
+@@ -290,10 +335,19 @@ template <typename T, typename C> struct is_tuple_formattable {
+   static constexpr bool value = detail::is_tuple_formattable_<T, C>::value;
+ };
+ 
++namespace detail {
++// std::complex is tuple-like but has a dedicated formatter which should
++// always be preferred over tuple formatting.
++template <typename T> struct is_complex_ : std::false_type {};
++template <typename T> struct is_complex_<std::complex<T>> : std::true_type {};
++}  // namespace detail
++
+ template <typename Tuple, typename Char>
+-struct formatter<Tuple, Char,
+-                 enable_if_t<fmt::is_tuple_like<Tuple>::value &&
+-                             fmt::is_tuple_formattable<Tuple, Char>::value>> {
++struct formatter<
++    Tuple, Char,
++    enable_if_t<fmt::is_tuple_like<Tuple>::value &&
++                fmt::is_tuple_formattable<Tuple, Char>::value &&
++                !detail::is_complex_<remove_cvref_t<Tuple>>::value>> {
+  private:
+   decltype(detail::tuple::get_formatters<Tuple, Char>(
+       detail::tuple_index_sequence<Tuple>())) formatters_;
+@@ -332,7 +386,7 @@ struct formatter<Tuple, Char,
+   }
+ 
+   template <typename FormatContext>
+-  auto format(const Tuple& value, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const Tuple& value, FormatContext& ctx) const
+       -> decltype(ctx.out()) {
+     ctx.advance_to(detail::copy<Char>(opening_bracket_, ctx.out()));
+     detail::for_each2(
+@@ -388,7 +442,8 @@ struct range_formatter<
+ 
+   template <typename Output, typename It, typename Sentinel, typename U = T,
+             FMT_ENABLE_IF(std::is_same<U, Char>::value)>
+-  auto write_debug_string(Output& out, It it, Sentinel end) const -> Output {
++  FMT_CONSTEXPR auto write_debug_string(Output& out, It it, Sentinel end) const
++      -> Output {
+     auto buf = basic_memory_buffer<Char>();
+     for (; it != end; ++it) buf.push_back(*it);
+     auto specs = format_specs();
+@@ -461,7 +516,8 @@ struct range_formatter<
+   }
+ 
+   template <typename R, typename FormatContext>
+-  auto format(R&& range, FormatContext& ctx) const -> decltype(ctx.out()) {
++  FMT_CONSTEXPR auto format(R&& range, FormatContext& ctx) const
++      -> decltype(ctx.out()) {
+     auto out = ctx.out();
+     auto it = detail::range_begin(range);
+     auto end = detail::range_end(range);
+@@ -518,7 +574,7 @@ struct formatter<
+   }
+ 
+   template <typename FormatContext>
+-  auto format(range_type& range, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(range_type& range, FormatContext& ctx) const
+       -> decltype(ctx.out()) {
+     return range_formatter_.format(range, ctx);
+   }
+@@ -561,7 +617,8 @@ struct formatter<
+   }
+ 
+   template <typename FormatContext>
+-  auto format(map_type& map, FormatContext& ctx) const -> decltype(ctx.out()) {
++  FMT_CONSTEXPR auto format(map_type& map, FormatContext& ctx) const
++      -> decltype(ctx.out()) {
+     auto out = ctx.out();
+     basic_string_view<Char> open = detail::string_literal<Char, '{'>{};
+     if (!no_delimiters_) out = detail::copy<Char>(open, out);
+@@ -605,7 +662,7 @@ struct formatter<
+   }
+ 
+   template <typename FormatContext>
+-  auto format(range_type& range, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(range_type& range, FormatContext& ctx) const
+       -> decltype(ctx.out()) {
+     auto out = ctx.out();
+     if (detail::const_check(range_format_kind<R, Char>::value ==
+@@ -626,7 +683,7 @@ struct join_view : detail::view {
+   Sentinel end;
+   basic_string_view<Char> sep;
+ 
+-  join_view(It b, Sentinel e, basic_string_view<Char> s)
++  FMT_CONSTEXPR join_view(It b, Sentinel e, basic_string_view<Char> s)
+       : begin(std::move(b)), end(e), sep(s) {}
+ };
+ 
+@@ -653,7 +710,8 @@ struct formatter<join_view<It, Sentinel, Char>, Char> {
+   }
+ 
+   template <typename FormatContext>
+-  auto format(view& value, FormatContext& ctx) const -> decltype(ctx.out()) {
++  FMT_CONSTEXPR auto format(view& value, FormatContext& ctx) const
++      -> decltype(ctx.out()) {
+     using iter =
+         conditional_t<std::is_copy_constructible<view>::value, It, It&>;
+     iter it = value.begin;
+@@ -676,7 +734,7 @@ template <typename Tuple, typename Char> struct tuple_join_view : detail::view {
+   const Tuple& tuple;
+   basic_string_view<Char> sep;
+ 
+-  tuple_join_view(const Tuple& t, basic_string_view<Char> s)
++  FMT_CONSTEXPR tuple_join_view(const Tuple& t, basic_string_view<Char> s)
+       : tuple(t), sep{s} {}
+ };
+ 
+@@ -695,8 +753,9 @@ struct formatter<tuple_join_view<Tuple, Char>, Char,
+   }
+ 
+   template <typename FormatContext>
+-  auto format(const tuple_join_view<Tuple, Char>& value,
+-              FormatContext& ctx) const -> typename FormatContext::iterator {
++  FMT_CONSTEXPR auto format(const tuple_join_view<Tuple, Char>& value,
++                            FormatContext& ctx) const ->
++      typename FormatContext::iterator {
+     return do_format(value, ctx, std::tuple_size<Tuple>());
+   }
+ 
+@@ -727,15 +786,17 @@ struct formatter<tuple_join_view<Tuple, Char>, Char,
+   }
+ 
+   template <typename FormatContext>
+-  auto do_format(const tuple_join_view<Tuple, Char>&, FormatContext& ctx,
+-                 std::integral_constant<size_t, 0>) const ->

@@ -1,0 +1,118 @@
+diff --git a/include/fmt/base.h b/include/fmt/base.h
+index 42e192a..c5d5e88 100755
+--- a/include/fmt/base.h
++++ b/include/fmt/base.h
+@@ -21,7 +21,7 @@
+ #endif
+ 
+ // The fmt library version in the form major * 10000 + minor * 100 + patch.
+-#define FMT_VERSION 120000
++#define FMT_VERSION 120200
+ 
+ // Detect compiler versions.
+ #if defined(__clang__) && !defined(__ibmxl__)
+@@ -114,24 +114,26 @@
+ #endif
+ 
+ // Detect consteval, C++20 constexpr extensions and std::is_constant_evaluated.
+-#if !defined(__cpp_lib_is_constant_evaluated)
+-#  define FMT_USE_CONSTEVAL 0
+-#elif FMT_CPLUSPLUS < 201709L
+-#  define FMT_USE_CONSTEVAL 0
+-#elif FMT_GLIBCXX_RELEASE && FMT_GLIBCXX_RELEASE < 10
+-#  define FMT_USE_CONSTEVAL 0
+-#elif FMT_LIBCPP_VERSION && FMT_LIBCPP_VERSION < 10000
+-#  define FMT_USE_CONSTEVAL 0
+-#elif defined(__apple_build_version__) && __apple_build_version__ < 14000029L
+-#  define FMT_USE_CONSTEVAL 0  // consteval is broken in Apple clang < 14.
+-#elif FMT_MSC_VERSION && FMT_MSC_VERSION < 1929
+-#  define FMT_USE_CONSTEVAL 0  // consteval is broken in MSVC VS2019 < 16.10.
+-#elif defined(__cpp_consteval)
+-#  define FMT_USE_CONSTEVAL 1
+-#elif FMT_GCC_VERSION >= 1002 || FMT_CLANG_VERSION >= 1101
+-#  define FMT_USE_CONSTEVAL 1
+-#else
+-#  define FMT_USE_CONSTEVAL 0
++#ifndef FMT_USE_CONSTEVAL
++#  if !defined(__cpp_lib_is_constant_evaluated)
++#    define FMT_USE_CONSTEVAL 0
++#  elif FMT_CPLUSPLUS < 201709L
++#    define FMT_USE_CONSTEVAL 0
++#  elif FMT_GLIBCXX_RELEASE && FMT_GLIBCXX_RELEASE < 10
++#    define FMT_USE_CONSTEVAL 0
++#  elif FMT_LIBCPP_VERSION && FMT_LIBCPP_VERSION < 10000
++#    define FMT_USE_CONSTEVAL 0
++#  elif defined(__apple_build_version__) && __apple_build_version__ < 14000029L
++#    define FMT_USE_CONSTEVAL 0  // consteval is broken in Apple clang < 14.
++#  elif FMT_MSC_VERSION && FMT_MSC_VERSION < 1929
++#    define FMT_USE_CONSTEVAL 0  // consteval is broken in MSVC VS2019 < 16.10.
++#  elif defined(__cpp_consteval)
++#    define FMT_USE_CONSTEVAL 1
++#  elif FMT_GCC_VERSION >= 1002 || FMT_CLANG_VERSION >= 1101
++#    define FMT_USE_CONSTEVAL 1
++#  else
++#    define FMT_USE_CONSTEVAL 0
++#  endif
+ #endif
+ #if FMT_USE_CONSTEVAL
+ #  define FMT_CONSTEVAL consteval
+@@ -500,6 +502,16 @@ inline FMT_CONSTEXPR20 auto get_container(OutputIt it) ->
+   };
+   return *accessor(it).container;
+ }
++
++// Detects a contiguous container: one with data() and size() members.
++// The partial specialization lives here so that users can specialize
++// fmt::is_contiguous (which derives from this) for their own types.
++template <typename T, typename Enable = void>
++struct is_contiguous : std::false_type {};
++template <typename T>
++struct is_contiguous<
++    T, void_t<decltype(std::declval<T&>().data()),
++              decltype(std::declval<T&>().size())>> : std::true_type {};
+ }  // namespace detail
+ 
+ // Parsing-related public API and forward declarations.
+@@ -616,7 +628,7 @@ template <typename T> class basic_appender;
+ using appender = basic_appender<char>;
+ 
+ // Checks whether T is a container with contiguous storage.
+-template <typename T> struct is_contiguous : std::false_type {};
++template <typename T> struct is_contiguous : detail::is_contiguous<T> {};
+ 
+ class context;
+ template <typename OutputIt, typename Char> class generic_context;
+@@ -2741,7 +2753,10 @@ template <typename... T> struct fstring {
+     static_assert(count<(is_view<remove_cvref_t<T>>::value &&
+                          std::is_reference<T>::value)...>() == 0,
+                   "passing views as lvalues is disallowed");
+-    if (FMT_USE_CONSTEVAL) parse_format_string<char>(s, checker(s, arg_pack()));
++    // Use the sized view (str) rather than the decayed pointer so that
++    // literals with embedded null bytes are not truncated.
++    if (FMT_USE_CONSTEVAL)
++      parse_format_string<char>(str, checker(str, arg_pack()));
+ #ifdef FMT_ENFORCE_COMPILE_STRING
+     static_assert(
+         FMT_USE_CONSTEVAL && sizeof(s) != 0,
+@@ -2819,6 +2834,12 @@ using vargs =
+                              detail::count_named_args<T...>(),
+                              detail::make_descriptor<context, T...>()>;
+ 
++/// A named argument to be used in a formatting function.
++// It should only be used in a call to a formatting function.
++// This is the public alias of detail::named_arg (which is deprecated).
++template <typename Char, typename T>
++using named_arg = detail::named_arg<Char, T>;
++
+ /**
+  * Returns a named argument to be used in a formatting function.
+  * It should only be used in a call to a formatting function.
+@@ -2828,7 +2849,7 @@ using vargs =
+  *     fmt::print("The answer is {answer}.", fmt::arg("answer", 42));
+  */
+ template <typename Char, typename T>
+-inline auto arg(const Char* name, const T& arg) -> detail::named_arg<Char, T> {
++inline auto arg(const Char* name, const T& arg) -> named_arg<Char, T> {
+   return {name, arg};
+ }
+ 

@@ -1,0 +1,211 @@
+diff --git a/include/fmt/color.h b/include/fmt/color.h
+index b69c148..aaa2adc 100755
+--- a/include/fmt/color.h
++++ b/include/fmt/color.h
+@@ -528,6 +528,28 @@ void print(text_style ts, format_string<T...> fmt, T&&... args) {
+   return print(stdout, ts, fmt, std::forward<T>(args)...);
+ }
+ 
++inline void vprintln(FILE* f, text_style ts, string_view fmt,
++                     format_args args) {
++  auto buf = memory_buffer();
++  detail::vformat_to(buf, ts, fmt, args);
++  buf.push_back('\n');
++  print(f, FMT_STRING("{}"), string_view(buf.data(), buf.size()));
++}
++
++/// Formats `args` with the given text style and writes the output to `f`
++/// followed by a newline.
++template <typename... T>
++void println(FILE* f, text_style ts, format_string<T...> fmt, T&&... args) {
++  vprintln(f, ts, fmt.str, vargs<T...>{{args...}});
++}
++
++/// Formats `args` with the given text style and writes the output to stdout
++/// followed by a newline.
++template <typename... T>
++void println(text_style ts, format_string<T...> fmt, T&&... args) {
++  return println(stdout, ts, fmt, std::forward<T>(args)...);
++}
++
+ inline auto vformat(text_style ts, string_view fmt, format_args args)
+     -> std::string {
+   auto buf = memory_buffer();
+diff --git a/include/fmt/ranges.h b/include/fmt/ranges.h
+index 24c61e9..69674ea 100755
+--- a/include/fmt/ranges.h
++++ b/include/fmt/ranges.h
+@@ -9,6 +9,7 @@
+ #define FMT_RANGES_H_
+ 
+ #ifndef FMT_MODULE
++#  include <complex>
+ #  include <initializer_list>
+ #  include <iterator>
+ #  include <tuple>
+@@ -251,6 +252,32 @@ struct range_format_kind_
+                              : is_set<T>::value ? range_format::set
+                                                 : range_format::sequence> {};
+ 
++// Check if T has an interface like a container adaptor (e.g. std::stack,
++// std::queue, std::priority_queue).
++template <typename T> class is_container_adaptor_like {
++  template <typename U> static auto check(U* p) -> typename U::container_type;
++  template <typename> static void check(...);
++
++ public:
++  static constexpr bool value =
++      !std::is_void<decltype(check<T>(nullptr))>::value;
++};
++
++// Detects the optional interface: member functions has_value() and value().
++// Used to opt optional-like ranges (e.g. C++26 std::optional) out of range
++// formatting.
++template <typename T, typename Enable = void>
++struct is_optional_like : std::false_type {};
++template <typename T>
++struct is_optional_like<
++    T, void_t<decltype(std::declval<T>().has_value()),
++              decltype(std::declval<T>().value())>> : std::true_type {};
++
++// Detects std::complex so it can be opted out of tuple formatting in favor
++// of the dedicated complex formatter.
++template <typename T> struct is_complex : std::false_type {};
++template <typename T> struct is_complex<std::complex<T>> : std::true_type {};
++
+ template <range_format K>
+ using range_format_constant = std::integral_constant<range_format, K>;
+ 
+@@ -282,7 +309,18 @@ template <typename FormatContext> struct format_tuple_element {
+ FMT_EXPORT
+ template <typename T> struct is_tuple_like {
+   static constexpr bool value =
+-      detail::is_tuple_like_<T>::value && !detail::is_range_<T>::value;
++      detail::is_tuple_like_<T>::value && !detail::is_range_<T>::value &&
++      !detail::is_complex<remove_cvref_t<T>>::value;
++};
++
++// A type with the container adaptor interface (e.g. std::stack,
++// std::queue, std::priority_queue): it has a container_type member but is
++// not itself a range. Types that merely look like sets with a container_type
++// member (e.g. flat sets) are ranges and are therefore not adaptors.
++FMT_EXPORT
++template <typename T> struct is_container_adaptor {
++  static constexpr bool value = detail::is_container_adaptor_like<T>::value &&
++                                !detail::is_range_<T>::value;
+ };
+ 
+ FMT_EXPORT
+@@ -485,7 +523,8 @@ FMT_EXPORT
+ template <typename T, typename Char, typename Enable = void>
+ struct range_format_kind
+     : conditional_t<
+-          is_range<T, Char>::value, detail::range_format_kind_<T>,
++          is_range<T, Char>::value && !detail::is_optional_like<T>::value,
++          detail::range_format_kind_<T>,
+           std::integral_constant<range_format, range_format::disabled>> {};
+ 
+ template <typename R, typename Char>
+@@ -749,17 +788,6 @@ struct formatter<tuple_join_view<Tuple, Char>, Char,
+ };
+ 
+ namespace detail {
+-// Check if T has an interface like a container adaptor (e.g. std::stack,
+-// std::queue, std::priority_queue).
+-template <typename T> class is_container_adaptor_like {
+-  template <typename U> static auto check(U* p) -> typename U::container_type;
+-  template <typename> static void check(...);
+-
+- public:
+-  static constexpr bool value =
+-      !std::is_void<decltype(check<T>(nullptr))>::value;
+-};
+-
+ template <typename Container> struct all {
+   const Container& c;
+   auto begin() const -> typename Container::const_iterator { return c.begin(); }
+@@ -770,7 +798,7 @@ template <typename Container> struct all {
+ template <typename T, typename Char>
+ struct formatter<
+     T, Char,
+-    enable_if_t<conjunction<detail::is_container_adaptor_like<T>,
++    enable_if_t<conjunction<is_container_adaptor<T>,
+                             bool_constant<range_format_kind<T, Char>::value ==
+                                           range_format::disabled>>::value>>
+     : formatter<detail::all<typename T::container_type>, Char> {
+@@ -841,7 +869,7 @@ FMT_CONSTEXPR auto join(const Tuple& tuple, string_view sep)
+  *     // Output: "1, 2, 3"
+  */
+ template <typename T>
+-auto join(std::initializer_list<T> list, string_view sep)
++FMT_DEPRECATED auto join(std::initializer_list<T> list, string_view sep)
+     -> join_view<const T*, const T*> {
+   return join(std::begin(list), std::end(list), sep);
+ }
+diff --git a/include/fmt/xchar.h b/include/fmt/xchar.h
+index 9334b87..594500d 100755
+--- a/include/fmt/xchar.h
++++ b/include/fmt/xchar.h
+@@ -40,6 +40,10 @@ struct format_string_char<
+   using type = typename S::char_type;
+ };
+ 
++template <typename Char> struct format_string_char<runtime_format_string<Char>> {
++  using type = Char;
++};
++
+ template <typename S>
+ using format_string_char_t = typename format_string_char<S>::type;
+ 
+@@ -56,6 +60,17 @@ inline auto write_loc(basic_appender<wchar_t> out, loc_value value,
+   return false;
+ }
+ 
++template <typename Char, typename S>
++auto fmt_view(const S& fmt) -> basic_string_view<Char> {
++  // Explicit construction: the legacy FMT_STRING wrapper converts to
++  // basic_string_view via an explicit operator.
++  return basic_string_view<Char>(fmt);
++}
++template <typename Char>
++auto fmt_view(runtime_format_string<Char> fmt) -> basic_string_view<Char> {
++  return fmt.str;
++}
++
+ template <typename Char>
+ void vformat_to(buffer<Char>& buf, basic_string_view<Char> fmt,
+                 basic_format_args<buffered_context<Char>> args,
+@@ -91,6 +106,15 @@ template <typename Char, typename... T> struct basic_fstring {
+  public:
+   using t = basic_fstring;
+ 
++  template <size_t N>
++  FMT_CONSTEVAL FMT_ALWAYS_INLINE basic_fstring(const Char (&s)[N])
++      : str_(s, N - 1) {
++    // Use the sized view (str_) rather than the decayed pointer so that
++    // literals with embedded null bytes are not truncated.
++    if (FMT_USE_CONSTEVAL)
++      detail::parse_format_string<Char>(str_, checker(str_, arg_pack()));
++  }
++
+   template <typename S,
+             FMT_ENABLE_IF(
+                 std::is_convertible<const S&, basic_string_view<Char>>::value)>
+@@ -150,7 +174,7 @@ auto join(Range&& range, wstring_view sep)
+ }
+ 
+ template <typename T>
+-auto join(std::initializer_list<T> list, wstring_view sep)
++FMT_DEPRECATED auto join(std::initializer_list<T> list, wstring_view sep)
+     -> join_view<const T*, const T*, wchar_t> {
+   return join(std::begin(list), std::end(list), sep);
+ }
+@@ -273,7 +297,7 @@ template <typename OutputIt, typename S, typename... T,
+                             detail::is_exotic_char<Char>::value)>
+ inline auto format_to_n(OutputIt out, size_t n, const S& fmt, T&&... args)
+     -> format_to_n_result<OutputIt> {
+-  return vformat_to_n(out, n, fmt::basic_string_view<Char>(fmt),
++  return vformat_to_n(out, n, detail::fmt_view<Char>(fmt),
+                       fmt::make_format_args<buffered_context<Char>>(args...));
+ }
+ 

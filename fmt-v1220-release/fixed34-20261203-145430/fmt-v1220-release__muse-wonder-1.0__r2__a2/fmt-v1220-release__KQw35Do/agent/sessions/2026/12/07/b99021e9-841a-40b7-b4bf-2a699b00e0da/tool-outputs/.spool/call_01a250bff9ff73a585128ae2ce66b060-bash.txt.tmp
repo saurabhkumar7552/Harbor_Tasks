@@ -1,0 +1,61 @@
+1268:class compile_parse_context : public parse_context<Char> {
+1269- private:
+1270-  int num_args_;
+1271-  const type* types_;
+1272-  using base = parse_context<Char>;
+1273-
+1274- public:
+1275-  FMT_CONSTEXPR explicit compile_parse_context(basic_string_view<Char> fmt,
+1276-                                               int num_args, const type* types,
+1277-                                               int next_arg_id = 0)
+1278-      : base(fmt, next_arg_id), num_args_(num_args), types_(types) {}
+1279-
+1280-  constexpr auto num_args() const -> int { return num_args_; }
+1281-  constexpr auto arg_type(int id) const -> type { return types_[id]; }
+1282-
+1283-  FMT_CONSTEXPR auto next_arg_id() -> int {
+1284-    int id = base::next_arg_id();
+1285-    if (id >= num_args_) report_error("argument not found");
+1286-    return id;
+1287-  }
+1288-
+1289-  FMT_CONSTEXPR void check_arg_id(int id) {
+1290-    base::check_arg_id(id);
+1291-    if (id >= num_args_) report_error("argument not found");
+1292-  }
+1293-  using base::check_arg_id;
+1294-
+1295-  FMT_CONSTEXPR void check_dynamic_spec(int arg_id) {
+1296-    ignore_unused(arg_id);
+1297-    if (arg_id < num_args_ && types_ && !is_integral_type(types_[arg_id]))
+1298-      report_error("width/precision is not integer");
+1299-  }
+1300-};
+1301-
+1302-// An argument reference.
+1303-template <typename Char> union arg_ref {
+1304-  FMT_CONSTEXPR arg_ref(int idx = 0) : index(idx) {}
+1305-  FMT_CONSTEXPR arg_ref(basic_string_view<Char> n) : name(n) {}
+1306-
+1307-  int index;
+1308-  basic_string_view<Char> name;
+1309-};
+1310-
+1311-// Format specifiers with width and precision resolved at formatting rather
+1312-// than parsing time to allow reusing the same parsed specifiers with
+1313-// different sets of arguments (precompilation of format strings).
+1314-template <typename Char = char> struct dynamic_format_specs : format_specs {
+1315-  arg_ref<Char> width_ref;
+1316-  arg_ref<Char> precision_ref;
+1317-};
+1318-
+1319-// Converts a character to ASCII. Returns '\0' on conversion failure.
+1320-template <typename Char, FMT_ENABLE_IF(std::is_integral<Char>::value)>
+1321-constexpr auto to_ascii(Char c) -> char {
+1322-  return c <= 0xff ? static_cast<char>(c) : '\0';
+1323-}
+1324-
+1325-// Returns the number of code units in a code point or 1 on error.
+1326-template <typename Char>
+1327-FMT_CONSTEXPR auto code_point_length(const Char* begin) -> int {
+1328-  if (const_check(sizeof(Char) != 1)) return 1;

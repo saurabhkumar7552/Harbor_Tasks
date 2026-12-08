@@ -1,0 +1,120 @@
++inline void vprintln(FILE* f, text_style ts, string_view fmt,
++                     format_args args) {
++  auto buf = memory_buffer();
++  detail::vformat_to(buf, ts, fmt, args);
++  buf.push_back('\n');
++  print(f, FMT_STRING("{}"), string_view(buf.data(), buf.size()));
++}
++
++/**
++ * Formats a string and prints it to the specified file stream followed by a
++ * newline using ANSI escape sequences to specify text formatting.
++ */
++template <typename... T>
++void println(FILE* f, text_style ts, format_string<T...> fmt, T&&... args) {
++  vprintln(f, ts, fmt.str, vargs<T...>{{args...}});
++}
++
++/**
++ * Formats a string and prints it to stdout followed by a newline using ANSI
++ * escape sequences to specify text formatting.
++ */
++template <typename... T>
++void println(text_style ts, format_string<T...> fmt, T&&... args) {
++  return println(stdout, ts, fmt, std::forward<T>(args)...);
++}
++
+-  auto format(const detail::styled_arg<T>& arg, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const detail::styled_arg<T>& arg,
++                            FormatContext& ctx) const
+-    return to_utf8<wchar_t>(native, to_utf8_error_policy::replace);
++    return to_utf8<wchar_t>(native, to_utf8_error_policy::wtf);
+-class path : public std::filesystem::path {
+- public:
+-  auto display_string() const -> std::string {
+-    const std::filesystem::path& base = *this;
+-    return fmt::format(FMT_STRING("{}"), base);
+-  }
+-  auto system_string() const -> std::string { return string(); }
+-
+-  auto generic_display_string() const -> std::string {
+-    const std::filesystem::path& base = *this;
+-    return fmt::format(FMT_STRING("{:g}"), base);
+-  }
+-  auto generic_system_string() const -> std::string { return generic_string(); }
+-};
+-
++class path : public std::filesystem::path {
++ public:
++  auto display_string() const -> std::string {
++    const std::filesystem::path& base = *this;
++    return fmt::format(FMT_STRING("{}"), base);
++  }
++  auto system_string() const -> std::string { return string(); }
++
++  auto generic_display_string() const -> std::string {
++    const std::filesystem::path& base = *this;
++    return fmt::format(FMT_STRING("{:g}"), base);
++  }
++  auto generic_system_string() const -> std::string { return generic_string(); }
++};
++
+-  auto format(const std::bitset<N>& bs, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::bitset<N>& bs,
++                            FormatContext& ctx) const
+-                 std::enable_if_t<is_formattable<T, Char>::value>> {
++                 std::enable_if_t<
++                     is_formattable<remove_cv_t<T>, Char>::value>> {
+-  formatter<T, Char> underlying_;
++  formatter<remove_cv_t<T>, Char> underlying_;
+-  auto format(const std::optional<T>& opt, FormatContext& ctx) const
+-      -> decltype(ctx.out()) {
++  FMT_CONSTEXPR auto format(const std::optional<T>& opt, FormatContext& ctx)
++      const -> decltype(ctx.out()) {
+-  auto format(const std::expected<T, E>& value, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::expected<T, E>& value,
++                            FormatContext& ctx) const
++#ifdef __cpp_lib_expected
++template <typename E, typename Char>
++struct formatter<std::unexpected<E>, Char,
++                 std::enable_if_t<is_formattable<E, Char>::value>> {
++  FMT_CONSTEXPR auto parse(parse_context<Char>& ctx) -> const Char* {
++    return ctx.begin();
++  }
++
++  template <typename FormatContext>
++  FMT_CONSTEXPR auto format(const std::unexpected<E>& value,
++                            FormatContext& ctx) const
++      -> decltype(ctx.out()) {
++    auto out = ctx.out();
++    out = detail::write<Char>(out, "unexpected(");
++    out = detail::write_escaped_alternative<Char>(out, value.error());
++    *out++ = ')';
++    return out;
++  }
++};
++#endif  // __cpp_lib_expected
++
+-  auto format(const std::source_location& loc, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::source_location& loc,
++                            FormatContext& ctx) const
+-  auto format(const std::monostate&, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::monostate&, FormatContext& ctx) const
++  FMT_CONSTEXPR void set_debug_format(bool set = true) { debug_ = set; }
++
+-  auto format(const std::atomic<T>& v, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::atomic<T>& v,
++                            FormatContext& ctx) const
+-  auto format(const std::complex<T>& c, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(const std::complex<T>& c,
++                            FormatContext& ctx) const
+-  auto format(std::reference_wrapper<T> ref, FormatContext& ctx) const
++  FMT_CONSTEXPR auto format(std::reference_wrapper<T> ref,
++                            FormatContext& ctx) const
++  template <size_t N>
++  FMT_CONSTEVAL FMT_ALWAYS_INLINE basic_fstring(const Char (&s)[N])
++      : str_(s, N - 1) {
++    if (FMT_USE_CONSTEVAL) {
++      // Use an explicit size so that embedded nulls don't truncate the
++      // compile-time checks.
++      auto sv = basic_string_view<Char>(s, N - 1);

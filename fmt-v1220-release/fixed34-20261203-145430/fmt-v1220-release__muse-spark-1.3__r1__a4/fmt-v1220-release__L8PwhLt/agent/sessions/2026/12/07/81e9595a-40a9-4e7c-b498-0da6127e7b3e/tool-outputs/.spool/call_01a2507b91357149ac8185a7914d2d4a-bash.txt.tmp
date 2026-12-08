@@ -1,0 +1,246 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3c05513..a74d10c 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,7 @@
+ cmake_minimum_required(VERSION 3.8...3.28)
+ 
++include_guard(GLOBAL)
++
+ # Fallback for using newer policies on CMake <3.12.
+ if (${CMAKE_VERSION} VERSION_LESS 3.12)
+   cmake_policy(VERSION ${CMAKE_MAJOR_VERSION}.${CMAKE_MINOR_VERSION})
+diff --git a/include/fmt/base.h b/include/fmt/base.h
+index 42e192a..6300af0 100755
+--- a/include/fmt/base.h
++++ b/include/fmt/base.h
+@@ -114,6 +114,8 @@
+ #endif
+ 
+ // Detect consteval, C++20 constexpr extensions and std::is_constant_evaluated.
++#ifndef FMT_USE_CONSTEVAL
++// Use the provided definition.
+ #if !defined(__cpp_lib_is_constant_evaluated)
+ #  define FMT_USE_CONSTEVAL 0
+ #elif FMT_CPLUSPLUS < 201709L
+@@ -133,6 +135,7 @@
+ #else
+ #  define FMT_USE_CONSTEVAL 0
+ #endif
++#endif  // FMT_USE_CONSTEVAL
+ #if FMT_USE_CONSTEVAL
+ #  define FMT_CONSTEVAL consteval
+ #  define FMT_CONSTEXPR20 constexpr
+@@ -309,6 +312,7 @@ template <typename T>
+ using remove_reference_t = typename std::remove_reference<T>::type;
+ template <typename T>
+ using remove_const_t = typename std::remove_const<T>::type;
++template <typename T> using remove_cv_t = typename std::remove_cv<T>::type;
+ template <typename T>
+ using remove_cvref_t = typename std::remove_cv<remove_reference_t<T>>::type;
+ template <typename T>
+@@ -500,6 +504,15 @@ inline FMT_CONSTEXPR20 auto get_container(OutputIt it) ->
+   };
+   return *accessor(it).container;
+ }
++
++// Checks whether T provides contiguous storage via data() and size().
++// This is the default used by fmt::is_contiguous.
++template <typename T, typename = void>
++struct is_contiguous : std::false_type {};
++template <typename T>
++struct is_contiguous<
++    T, void_t<decltype(std::declval<T>().data()),
++              decltype(std::declval<T>().size())>> : std::true_type {};
+ }  // namespace detail
+ 
+ // Parsing-related public API and forward declarations.
+@@ -616,7 +629,7 @@ template <typename T> class basic_appender;
+ using appender = basic_appender<char>;
+ 
+ // Checks whether T is a container with contiguous storage.
+-template <typename T> struct is_contiguous : std::false_type {};
++template <typename T> struct is_contiguous : detail::is_contiguous<T> {};
+ 
+ class context;
+ template <typename OutputIt, typename Char> class generic_context;
+@@ -1237,8 +1250,10 @@ template <typename T, typename Context,
+           type TYPE =
+               mapped_type_constant<T, typename Context::char_type>::value>
+ using stored_type_constant = std::integral_constant<
+-    type, Context::builtin_types || TYPE == type::int_type ? TYPE
+-                                                           : type::custom_type>;
++    type, Context::builtin_types || TYPE == type::int_type ||
++                   TYPE == type::pointer_type
++               ? TYPE
++               : type::custom_type>;
+ // A parse context with extra data used only in compile-time checks.
+ template <typename Char>
+ class compile_parse_context : public parse_context<Char> {
+@@ -2237,11 +2252,11 @@ template <typename Context> class value {
+     string.data = sv.data();
+     string.size = sv.size();
+   }
+-  FMT_INLINE value(void* x FMT_BUILTIN) : pointer(x) {}
+-  FMT_INLINE value(const void* x FMT_BUILTIN) : pointer(x) {}
+-  FMT_INLINE value(volatile void* x FMT_BUILTIN)
++  FMT_INLINE value(void* x) : pointer(x) {}
++  FMT_INLINE value(const void* x) : pointer(x) {}
++  FMT_INLINE value(volatile void* x)
+       : pointer(const_cast<const void*>(x)) {}
+-  FMT_INLINE value(const volatile void* x FMT_BUILTIN)
++  FMT_INLINE value(const volatile void* x)
+       : pointer(const_cast<const void*>(x)) {}
+   FMT_INLINE value(nullptr_t) : pointer(nullptr) {}
+ 
+@@ -2445,6 +2460,13 @@ inline void vprint_mojibake(FILE*, string_view, const format_args&, bool) {}
+ 
+ // The main public API.
+ 
++/**
++ * A named argument to be used in a formatting function. It is the public
++ * counterpart of the argument returned by `fmt::arg`.
++ */
++template <typename Char, typename T>
++using named_arg = detail::named_arg<Char, T>;
++
+ template <typename Char>
+ FMT_CONSTEXPR void parse_context<Char>::do_check_arg_id(int arg_id) {
+   // Argument id is only checked at compile time during parsing because
+@@ -2741,7 +2763,12 @@ template <typename... T> struct fstring {
+     static_assert(count<(is_view<remove_cvref_t<T>>::value &&
+                          std::is_reference<T>::value)...>() == 0,
+                   "passing views as lvalues is disallowed");
+-    if (FMT_USE_CONSTEVAL) parse_format_string<char>(s, checker(s, arg_pack()));
++    if (FMT_USE_CONSTEVAL) {
++      // Use an explicit size so that embedded nulls don't truncate the
++      // compile-time checks.
++      auto sv = string_view(s, N - 1);
++      parse_format_string<char>(sv, checker(sv, arg_pack()));
++    }
+ #ifdef FMT_ENFORCE_COMPILE_STRING
+     static_assert(
+         FMT_USE_CONSTEVAL && sizeof(s) != 0,
+@@ -2809,8 +2836,10 @@ template <typename Context = context, typename... T,
+ constexpr FMT_ALWAYS_INLINE auto make_format_args(T&... args)
+     -> detail::format_arg_store<Context, NUM_ARGS, NUM_NAMED_ARGS, DESC> {
+   // Suppress warnings for pathological types convertible to detail::value.
++  FMT_PRAGMA_GCC(diagnostic push)
+   FMT_PRAGMA_GCC(diagnostic ignored "-Wconversion")
+   return {{args...}};
++  FMT_PRAGMA_GCC(diagnostic pop)
+ }
+ 
+ template <typename... T>
+diff --git a/include/fmt/core.h b/include/fmt/core.h
+index 8ca735f..0c5ded7 100755
+--- a/include/fmt/core.h
++++ b/include/fmt/core.h
+@@ -2,4 +2,8 @@
+ // versions. Use fmt/base.h if you don't need fmt::format and fmt/format.h
+ // otherwise.
+ 
+-#include "format.h"
++#include "base.h"
++
++#ifdef FMT_DEPRECATED_HEAVY_CORE
++#  include "format.h"
++#endif
+diff --git a/include/fmt/os.h b/include/fmt/os.h
+index 40cdcdd..1f7948a 100755
+--- a/include/fmt/os.h
++++ b/include/fmt/os.h
+@@ -162,14 +162,6 @@ inline auto system_category() noexcept -> const std::error_category& {
+ }
+ #endif  // _WIN32
+ 
+-// std::system is not available on some platforms such as iOS (#2248).
+-#ifdef __OSX__
+-template <typename S, typename... Args, typename Char = char_t<S>>
+-void say(const S& fmt, Args&&... args) {
+-  std::system(format("say \"{}\"", format(fmt, args...)).c_str());
+-}
+-#endif
+-
+ // A buffered file.
+ class buffered_file {
+  private:
+diff --git a/include/fmt/printf.h b/include/fmt/printf.h
+index cc066d8..7f61550 100755
+--- a/include/fmt/printf.h
++++ b/include/fmt/printf.h
+@@ -326,10 +326,28 @@ void parse_flags(format_specs& specs, const Char*& it, const Char* end) {
+   }
+ }
+ 
++template <typename Char>
++auto parse_printf_positional_id(const Char*& it, const Char* end) -> int {
++  // Parses a positional argument index of the form `N$` (e.g. `*2$`). Returns
++  // -1 if there is no positional index and leaves `it` unchanged.
++  int id = -1;
++  const Char* p = it;
++  if (p != end && *p >= '0' && *p <= '9') {
++    int value = parse_nonnegative_int(p, end, -1);
++    if (p != end && *p == '$') {
++      if (value == -1) report_error("number is too big");
++      it = p + 1;
++      id = value;
++    }
++  }
++  return id;
++}
++
+ template <typename Char, typename GetArg>
+ auto parse_header(const Char*& it, const Char* end, format_specs& specs,
+                   GetArg get_arg) -> int {
+   int arg_index = -1;
++  if (it == end) report_error("invalid format string");
+   Char c = *it;
+   if (c >= '0' && c <= '9') {
+     // Parse an argument index (if followed by '$') or a width possibly
+@@ -357,8 +375,9 @@ auto parse_header(const Char*& it, const Char* end, format_specs& specs,
+       if (specs.width == -1) report_error("number is too big");
+     } else if (*it == '*') {
+       ++it;
++      int width_index = parse_printf_positional_id(it, end);
+       specs.width = static_cast<int>(
+-          get_arg(-1).visit(detail::printf_width_handler(specs)));
++          get_arg(width_index).visit(printf_width_handler(specs)));
+     }
+   }
+   return arg_index;
+@@ -417,7 +436,8 @@ void vprintf(buffer<Char>& buf, basic_string_view<Char> format,
+       break;
+     }
+     Char c = *it++;
+-    if (it != end && *it == c) {
++    if (it == end) report_error("invalid format string");
++    if (*it == c) {
+       write(out, basic_string_view<Char>(start, to_unsigned(it - start)));
+       start = ++it;
+       continue;
+@@ -439,8 +459,9 @@ void vprintf(buffer<Char>& buf, basic_string_view<Char> format,
+         specs.precision = parse_nonnegative_int(it, end, 0);
+       } else if (c == '*') {
+         ++it;
+-        specs.precision =
+-            static_cast<int>(get_arg(-1).visit(printf_precision_handler()));
++        int precision_index = parse_printf_positional_id(it, end);
++        specs.precision = static_cast<int>(
++            get_arg(precision_index).visit(printf_precision_handler()));
+       } else {
+         specs.precision = 0;
+       }
+diff --git a/support/build.gradle b/support/build.gradle
+index c5126d0..06fca3a 100755
+--- a/support/build.gradle
++++ b/support/build.gradle
+@@ -13,7 +13,7 @@ buildscript {
+         // Notice that 4.0.0 here is the version of [Android Gradle Plugin]
+         // According to URL above you will need Gradle 6.1 or higher
+         //
+-        classpath "com.android.tools.build:gradle:4.1.1"
++        classpath "com.android.tools.build:gradle:9.0.0"
+     }
+ }
+ repositories {

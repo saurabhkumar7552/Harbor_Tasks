@@ -1,0 +1,150 @@
+diff --git a/include/fmt/format.h b/include/fmt/format.h
+index c3a1bda..3eeae3e 100755
+--- a/include/fmt/format.h
++++ b/include/fmt/format.h
+@@ -44,7 +44,7 @@
+ #  include <cmath>    // std::signbit
+ #  include <cstddef>  // std::byte
+ #  include <cstdint>  // uint32_t
+-#  include <cstdlib>  // std::malloc, std::free
++#  include <cstdlib>  // ::malloc, ::free
+ #  include <cstring>  // std::memcpy
+ #  include <limits>   // std::numeric_limits
+ #  include <new>      // std::bad_alloc
+@@ -298,13 +298,13 @@ inline auto is_big_endian() -> bool {
+ #endif
+ }
+ 
+-class uint128_fallback {
++class uint128 {
+  private:
+   uint64_t lo_, hi_;
+ 
+  public:
+-  constexpr uint128_fallback(uint64_t hi, uint64_t lo) : lo_(lo), hi_(hi) {}
+-  constexpr uint128_fallback(uint64_t value = 0) : lo_(value), hi_(0) {}
++  constexpr uint128(uint64_t hi, uint64_t lo) : lo_(lo), hi_(hi) {}
++  constexpr uint128(uint64_t value = 0) : lo_(value), hi_(0) {}
+ 
+   constexpr auto high() const noexcept -> uint64_t { return hi_; }
+   constexpr auto low() const noexcept -> uint64_t { return lo_; }
+@@ -314,77 +314,108 @@ class uint128_fallback {
+     return static_cast<T>(lo_);
+   }
+ 
+-  friend constexpr auto operator==(const uint128_fallback& lhs,
+-                                   const uint128_fallback& rhs) -> bool {
++  friend constexpr auto operator==(const uint128& lhs,
++                                   const uint128& rhs) -> bool {
+     return lhs.hi_ == rhs.hi_ && lhs.lo_ == rhs.lo_;
+   }
+-  friend constexpr auto operator!=(const uint128_fallback& lhs,
+-                                   const uint128_fallback& rhs) -> bool {
++  friend constexpr auto operator!=(const uint128& lhs,
++                                   const uint128& rhs) -> bool {
+     return !(lhs == rhs);
+   }
+-  friend constexpr auto operator>(const uint128_fallback& lhs,
+-                                  const uint128_fallback& rhs) -> bool {
++  friend constexpr auto operator>(const uint128& lhs,
++                                  const uint128& rhs) -> bool {
+     return lhs.hi_ != rhs.hi_ ? lhs.hi_ > rhs.hi_ : lhs.lo_ > rhs.lo_;
+   }
+-  friend constexpr auto operator|(const uint128_fallback& lhs,
+-                                  const uint128_fallback& rhs)
+-      -> uint128_fallback {
++  friend constexpr auto operator|(const uint128& lhs,
++                                  const uint128& rhs)
++      -> uint128 {
+     return {lhs.hi_ | rhs.hi_, lhs.lo_ | rhs.lo_};
+   }
+-  friend constexpr auto operator&(const uint128_fallback& lhs,
+-                                  const uint128_fallback& rhs)
+-      -> uint128_fallback {
++  friend constexpr auto operator&(const uint128& lhs,
++                                  const uint128& rhs)
++      -> uint128 {
+     return {lhs.hi_ & rhs.hi_, lhs.lo_ & rhs.lo_};
+   }
+-  friend constexpr auto operator~(const uint128_fallback& n)
+-      -> uint128_fallback {
++  friend constexpr auto operator~(const uint128& n)
++      -> uint128 {
+     return {~n.hi_, ~n.lo_};
+   }
+-  friend FMT_CONSTEXPR auto operator+(const uint128_fallback& lhs,
+-                                      const uint128_fallback& rhs)
+-      -> uint128_fallback {
+-    auto result = uint128_fallback(lhs);
++  friend FMT_CONSTEXPR auto operator+(const uint128& lhs,
++                                      const uint128& rhs)
++      -> uint128 {
++    auto result = uint128(lhs);
+     result += rhs;
+     return result;
+   }
+-  friend FMT_CONSTEXPR auto operator*(const uint128_fallback& lhs, uint32_t rhs)
+-      -> uint128_fallback {
++  friend FMT_CONSTEXPR auto operator*(const uint128& lhs, uint32_t rhs)
++      -> uint128 {
+     FMT_ASSERT(lhs.hi_ == 0, "");
+     uint64_t hi = (lhs.lo_ >> 32) * rhs;
+     uint64_t lo = (lhs.lo_ & ~uint32_t()) * rhs;
+     uint64_t new_lo = (hi << 32) + lo;
+     return {(hi >> 32) + (new_lo < lo ? 1 : 0), new_lo};
+   }
+-  friend constexpr auto operator-(const uint128_fallback& lhs, uint64_t rhs)
+-      -> uint128_fallback {
++  friend FMT_CONSTEXPR auto operator*(const uint128& lhs, const uint128& rhs)
++      -> uint128 {
++    // The full 128x128 -> 128-bit (wrap-around) product computed from
++    // 32-bit limbs. Only the terms that contribute to the low 128 bits
++    // are accumulated.
++    uint64_t a0 = lhs.lo_ & 0xffffffff, a1 = lhs.lo_ >> 32;
++    uint64_t b0 = rhs.lo_ & 0xffffffff, b1 = rhs.lo_ >> 32;
++    uint64_t p0 = a0 * b0, p1 = a0 * b1, p2 = a1 * b0, p3 = a1 * b1;
++    uint64_t m_lo = p1 + p2;
++    uint64_t m_carry = m_lo < p1 ? 1 : 0;
++    uint64_t x = m_lo << 32;
++    uint64_t lo = p0 + x;
++    uint64_t carry = lo < p0 ? 1 : 0;
++    uint64_t hi = p3 + (m_lo >> 32) + (m_carry << 32) + carry;
++    hi += lhs.lo_ * rhs.hi_ + lhs.hi_ * rhs.lo_;
++    return {hi, lo};
++  }
++  friend constexpr auto operator-(const uint128& lhs, uint64_t rhs)
++      -> uint128 {
+     return {lhs.hi_ - (lhs.lo_ < rhs ? 1 : 0), lhs.lo_ - rhs};
+   }
+-  FMT_CONSTEXPR auto operator>>(int shift) const -> uint128_fallback {
++  friend FMT_CONSTEXPR auto operator-(const uint128& lhs, const uint128& rhs)
++      -> uint128 {
++    uint64_t lo = lhs.lo_ - rhs.lo_;
++    return {lhs.hi_ - rhs.hi_ - (lo > lhs.lo_ ? 1 : 0), lo};
++  }
++  FMT_CONSTEXPR auto operator>>(int shift) const -> uint128 {
++    if (shift <= 0) return shift == 0 ? *this : uint128();
++    if (shift >= 128) return uint128();
+     if (shift == 64) return {0, hi_};
+-    if (shift > 64) return uint128_fallback(0, hi_) >> (shift - 64);
++    if (shift > 64) return uint128(0, hi_) >> (shift - 64);
+     return {hi_ >> shift, (hi_ << (64 - shift)) | (lo_ >> shift)};
+   }
+-  FMT_CONSTEXPR auto operator<<(int shift) const -> uint128_fallback {
++  FMT_CONSTEXPR auto operator<<(int shift) const -> uint128 {
++    if (shift <= 0) return shift == 0 ? *this : uint128();
++    if (shift >= 128) return uint128();
+     if (shift == 64) return {lo_, 0};
+-    if (shift > 64) return uint128_fallback(lo_, 0) << (shift - 64);
++    if (shift > 64) return uint128(lo_, 0) << (shift - 64);
+     return {hi_ << shift | (lo_ >> (64 - shift)), (lo_ << shift)};
+   }
+-  FMT_CONSTEXPR auto operator>>=(int shift) -> uint128_fallback& {
++  FMT_CONSTEXPR auto operator>>=(int shift) -> uint128& {
+     return *this = *this >> shift;
+   }
+-  FMT_CONSTEXPR void operator+=(uint128_fallback n) {
++  FMT_CONSTEXPR auto operator<<=(int shift) -> uint128& {
++    return *this = *this << shift;
++  }
++  FMT_CONSTEXPR void operator-=(uint128 n) { *this = *this - n; }

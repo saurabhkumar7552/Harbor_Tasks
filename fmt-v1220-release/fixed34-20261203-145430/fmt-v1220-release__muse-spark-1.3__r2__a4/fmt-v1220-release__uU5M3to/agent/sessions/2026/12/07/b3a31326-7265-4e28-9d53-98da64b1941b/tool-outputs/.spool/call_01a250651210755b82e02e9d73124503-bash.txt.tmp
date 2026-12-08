@@ -1,0 +1,186 @@
+diff --git a/include/fmt/chrono.h b/include/fmt/chrono.h
+index a788d3e..fc4fac5 100755
+--- a/include/fmt/chrono.h
++++ b/include/fmt/chrono.h
+@@ -1185,6 +1185,8 @@ class tm_writer {
+ 
+   template <typename T, FMT_ENABLE_IF(has_tm_gmtoff<T>::value)>
+   void format_utc_offset(const T& tm, numeric_system ns) {
++    if (has_tm_zone<T>::value && tm.tm_zone == nullptr)
++      FMT_THROW(format_error("no timezone"));
+     write_utc_offset(tm.tm_gmtoff, ns);
+   }
+   template <typename T, FMT_ENABLE_IF(!has_tm_gmtoff<T>::value)>
+@@ -1194,6 +1196,7 @@ class tm_writer {
+ 
+   template <typename T, FMT_ENABLE_IF(has_tm_zone<T>::value)>
+   void format_tz_name(const T& tm) {
++    if (tm.tm_zone == nullptr) FMT_THROW(format_error("no timezone"));
+     out_ = write_tm_str<Char>(out_, tm.tm_zone, loc_);
+   }
+   template <typename T, FMT_ENABLE_IF(!has_tm_zone<T>::value)>
+diff --git a/include/fmt/format.h b/include/fmt/format.h
+index c3a1bda..7b7b5e9 100755
+--- a/include/fmt/format.h
++++ b/include/fmt/format.h
+@@ -355,16 +355,44 @@ class uint128_fallback {
+     uint64_t new_lo = (hi << 32) + lo;
+     return {(hi >> 32) + (new_lo < lo ? 1 : 0), new_lo};
+   }
++  friend FMT_CONSTEXPR auto operator*(const uint128_fallback& lhs,
++                                      const uint128_fallback& rhs)
++      -> uint128_fallback {
++    // Full 128x128 -> 128 (wrap-around) multiply:
++    // lo = low64(lhs.lo * rhs.lo),
++    // hi = high64(lhs.lo * rhs.lo) + lhs.hi * rhs.lo + lhs.lo * rhs.hi.
++    uint64_t a0 = lhs.lo_ & 0xffffffffULL, a1 = lhs.lo_ >> 32;
++    uint64_t b0 = rhs.lo_ & 0xffffffffULL, b1 = rhs.lo_ >> 32;
++    uint64_t x0 = a0 * b0;
++    uint64_t x1 = a0 * b1;
++    uint64_t x2 = a1 * b0;
++    uint64_t x3 = a1 * b1;
++    uint64_t mid = (x0 >> 32) + (x1 & 0xffffffffULL) + (x2 & 0xffffffffULL);
++    uint64_t hi_part = (x1 >> 32) + (x2 >> 32) + x3 + (mid >> 32);
++    uint64_t lo = lhs.lo_ * rhs.lo_;
++    uint64_t hi = hi_part + lhs.hi_ * rhs.lo_ + lhs.lo_ * rhs.hi_;
++    return {hi, lo};
++  }
+   friend constexpr auto operator-(const uint128_fallback& lhs, uint64_t rhs)
+       -> uint128_fallback {
+     return {lhs.hi_ - (lhs.lo_ < rhs ? 1 : 0), lhs.lo_ - rhs};
+   }
++  friend FMT_CONSTEXPR auto operator-(const uint128_fallback& lhs,
++                                      const uint128_fallback& rhs)
++      -> uint128_fallback {
++    return {lhs.hi_ - rhs.hi_ - (lhs.lo_ < rhs.lo_ ? 1 : 0),
++            lhs.lo_ - rhs.lo_};
++  }
+   FMT_CONSTEXPR auto operator>>(int shift) const -> uint128_fallback {
++    if (shift <= 0) return *this;
++    if (shift >= 128) return {0, 0};
+     if (shift == 64) return {0, hi_};
+     if (shift > 64) return uint128_fallback(0, hi_) >> (shift - 64);
+     return {hi_ >> shift, (hi_ << (64 - shift)) | (lo_ >> shift)};
+   }
+   FMT_CONSTEXPR auto operator<<(int shift) const -> uint128_fallback {
++    if (shift <= 0) return *this;
++    if (shift >= 128) return {0, 0};
+     if (shift == 64) return {lo_, 0};
+     if (shift > 64) return uint128_fallback(lo_, 0) << (shift - 64);
+     return {hi_ << shift | (lo_ >> (64 - shift)), (lo_ << shift)};
+@@ -372,12 +400,19 @@ class uint128_fallback {
+   FMT_CONSTEXPR auto operator>>=(int shift) -> uint128_fallback& {
+     return *this = *this >> shift;
+   }
+-  FMT_CONSTEXPR void operator+=(uint128_fallback n) {
++  FMT_CONSTEXPR auto operator<<=(int shift) -> uint128_fallback& {
++    return *this = *this << shift;
++  }
++  FMT_CONSTEXPR auto operator+=(uint128_fallback n) -> uint128_fallback& {
+     uint64_t new_lo = lo_ + n.lo_;
+     uint64_t new_hi = hi_ + n.hi_ + (new_lo < lo_ ? 1 : 0);
+     FMT_ASSERT(new_hi >= hi_, "");
+     lo_ = new_lo;
+     hi_ = new_hi;
++    return *this;
++  }
++  FMT_CONSTEXPR auto operator-=(uint128_fallback n) -> uint128_fallback& {
++    return *this = *this - n;
+   }
+   FMT_CONSTEXPR void operator&=(uint128_fallback n) {
+     lo_ &= n.lo_;
+@@ -410,13 +445,12 @@ class uint128_fallback {
+   }
+ };
+ 
+-using uint128_t = conditional_t<FMT_USE_INT128, uint128_opt, uint128_fallback>;
++// In 12.2 the fallback 128-bit integer is named uint128.
++using uint128 = uint128_fallback;
++
++using uint128_t = conditional_t<FMT_USE_INT128, uint128_opt, uint128>;
+ 
+-#ifdef UINTPTR_MAX
+-using uintptr_t = ::uintptr_t;
+-#else
+ using uintptr_t = uint128_t;
+-#endif
+ 
+ // Returns the largest possible value for type T. Same as
+ // std::numeric_limits<T>::max() but shorter and not affected by the max macro.
+@@ -733,7 +767,11 @@ template <typename T>
+ using is_double_double = bool_constant<std::numeric_limits<T>::digits == 106>;
+ 
+ #ifndef FMT_USE_FULL_CACHE_DRAGONBOX
+-#  define FMT_USE_FULL_CACHE_DRAGONBOX 0
++#  if defined(__OPTIMIZE_SIZE__)
++#    define FMT_USE_FULL_CACHE_DRAGONBOX 0
++#  else
++#    define FMT_USE_FULL_CACHE_DRAGONBOX 1
++#  endif
+ #endif
+ 
+ // An allocator that uses malloc/free to allow removing dependency on the C++
+@@ -4207,7 +4245,7 @@ class format_int {
+   inline auto str() const -> std::string { return {str_, size()}; }
+ };
+ 
+-#if FMT_CLANG_ANALYZER
++#if FMT_USE_CONSTEVAL || FMT_CLANG_ANALYZER
+ #  define FMT_STRING_IMPL(s, base) s
+ #else
+ #  define FMT_STRING_IMPL(s, base)                                           \
+diff --git a/include/fmt/printf.h b/include/fmt/printf.h
+index cc066d8..72c3109 100755
+--- a/include/fmt/printf.h
++++ b/include/fmt/printf.h
+@@ -330,6 +330,7 @@ template <typename Char, typename GetArg>
+ auto parse_header(const Char*& it, const Char* end, format_specs& specs,
+                   GetArg get_arg) -> int {
+   int arg_index = -1;
++  if (it == end) report_error("invalid format string");
+   Char c = *it;
+   if (c >= '0' && c <= '9') {
+     // Parse an argument index (if followed by '$') or a width possibly
+@@ -357,8 +358,19 @@ auto parse_header(const Char*& it, const Char* end, format_specs& specs,
+       if (specs.width == -1) report_error("number is too big");
+     } else if (*it == '*') {
+       ++it;
++      // Support positional width: *N$ refers to argument N.
++      int width_arg = -1;
++      if (it != end && *it >= '0' && *it <= '9') {
++        const Char* p = it;
++        int value = parse_nonnegative_int(p, end, -1);
++        if (p != end && *p == '$') {
++          if (value == -1) report_error("number is too big");
++          width_arg = value;
++          it = p + 1;
++        }
++      }
+       specs.width = static_cast<int>(
+-          get_arg(-1).visit(detail::printf_width_handler(specs)));
++          get_arg(width_arg).visit(detail::printf_width_handler(specs)));
+     }
+   }
+   return arg_index;
+@@ -439,8 +451,19 @@ void vprintf(buffer<Char>& buf, basic_string_view<Char> format,
+         specs.precision = parse_nonnegative_int(it, end, 0);
+       } else if (c == '*') {
+         ++it;
+-        specs.precision =
+-            static_cast<int>(get_arg(-1).visit(printf_precision_handler()));
++        // Support positional precision: *N$ refers to argument N.
++        int precision_arg = -1;
++        if (it != end && *it >= '0' && *it <= '9') {
++          const Char* p = it;
++          int value = parse_nonnegative_int(p, end, -1);
++          if (p != end && *p == '$') {
++            if (value == -1) report_error("number is too big");
++            precision_arg = value;
++            it = p + 1;
++          }
++        }
++        specs.precision = static_cast<int>(
++            get_arg(precision_arg).visit(printf_precision_handler()));
+       } else {
+         specs.precision = 0;
+       }
