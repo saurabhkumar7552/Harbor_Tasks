@@ -1,0 +1,1324 @@
+=== commonmark/src/test/java/org/commonmark/test/PathologicalTest.java
+package org.commonmark.test;
+
+import org.junit.FixMethodOrder;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.Stopwatch;
+import org.junit.rules.Timeout;
+import org.junit.runner.Description;
+import org.junit.runners.MethodSorters;
+
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Pathological input cases (from commonmark.js).
+ */
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+public class PathologicalTest extends CoreRenderingTestCase {
+
+    private int x = 100_000;
+
+    @Rule
+    public Timeout timeout = new Timeout(3, TimeUnit.SECONDS);
+
+    @Rule
+    public Stopwatch stopwatch = new Stopwatch() {
+        @Override
+        protected void finished(long nanos, Description description) {
+            System.err.println(description.getDisplayName() + " took " + (nanos / 1000000) + " ms");
+        }
+    };
+
+    @Test
+    public void nestedStrongEmphasis() {
+        // this is limited by the stack size because visitor is recursive
+        x = 500;
+        assertRendering(
+                "*a **a ".repeat(x) + "b" + " a** a*".repeat(x),
+                "<p>" + "<em>a <strong>a ".repeat(x) + "b" +
+                        " a</strong> a</em>".repeat(x) + "</p>\n");
+    }
+
+    @Test
+    public void emphasisClosersWithNoOpeners() {
+        assertRendering(
+                "a_ ".repeat(x),
+                "<p>" + "a_ ".repeat(x - 1) + "a_</p>\n");
+    }
+
+    @Test
+    public void emphasisOpenersWithNoClosers() {
+        assertRendering(
+                "_a ".repeat(x),
+                "<p>" + "_a ".repeat(x - 1) + "_a</p>\n");
+    }
+
+    @Test
+    public void linkClosersWithNoOpeners() {
+        assertRendering(
+                "a] ".repeat(x),
+                "<p>" + "a] ".repeat(x - 1) + "a]</p>\n");
+    }
+
+    @Test
+    public void linkOpenersWithNoClosers() {
+        assertRendering(
+                "[a ".repeat(x),
+                "<p>" + "[a ".repeat(x - 1) + "[a</p>\n");
+    }
+
+    @Test
+    public void linkOpenersAndEmphasisClosers() {
+        assertRendering(
+                "[ a_ ".repeat(x),
+                "<p>" + "[ a_ ".repeat(x - 1) + "[ a_</p>\n");
+    }
+
+    @Test
+    public void mismatchedOpenersAndClosers() {
+        assertRendering(
+                "*a_ ".repeat(x),
+                "<p>" + "*a_ ".repeat(x - 1) + "*a_</p>\n");
+    }
+
+    @Test
+    public void nestedBrackets() {
+        assertRendering(
+                "[".repeat(x) + "a" + "]".repeat(x),
+                "<p>" + "[".repeat(x) + "a" + "]".repeat(x) + "</p>\n");
+    }
+
+    @Test
+    public void nestedBlockQuotes() {
+        // this is limited by the stack size because visitor is recursive
+        x = 1000;
+        assertRendering(
+                "> ".repeat(x) + "a\n",
+                "<blockquote>\n".repeat(x) + "<p>a</p>\n" +
+                        "</blockquote>\n".repeat(x));
+    }
+
+    @Test
+    public void hugeHorizontalRule() {
+        assertRendering(
+                "*".repeat(10000) + "\n",
+                "<hr />\n");
+    }
+
+    @Test
+    public void backslashInLink() {
+        // See https://github.com/commonmark/commonmark.js/issues/157
+        assertRendering("[" + "\\".repeat(x) + "\n",
+                "<p>" + "[" + "\\".repeat(x / 2) + "</p>\n");
+    }
+
+    @Test
+    public void unclosedInlineLinks() {
+        // See https://github.com/commonmark/commonmark.js/issues/129
+        assertRendering("[](".repeat(x) + "\n",
+                "<p>" + "[](".repeat(x) + "</p>\n");
+    }
+}
+=== commonmark/src/test/java/org/commonmark/test/RegressionTest.java
+package org.commonmark.test;
+
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.commonmark.testutil.TestResources;
+import org.commonmark.testutil.example.Example;
+import org.commonmark.testutil.example.ExampleReader;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+import org.junit.runners.Parameterized.Parameters;
+
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@RunWith(Parameterized.class)
+public class RegressionTest extends RenderingTestCase {
+
+    private static final Parser PARSER = Parser.builder().build();
+    // The spec says URL-escaping is optional, but the examples assume that it's enabled.
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().percentEncodeUrls(true).build();
+
+    private static final Map<String, String> OVERRIDDEN_EXAMPLES = getOverriddenExamples();
+
+    private final Example example;
+
+    public RegressionTest(Example example) {
+        this.example = example;
+    }
+
+    @Parameters(name = "{0}")
+    public static List<Object[]> data() {
+        List<Object[]> data = new ArrayList<>();
+        for (URL regressionResource : TestResources.getRegressions()) {
+            List<Example> examples = ExampleReader.readExamples(regressionResource);
+            for (Example example : examples) {
+                data.add(new Object[]{example});
+            }
+        }
+        return data;
+    }
+
+    @Test
+    public void testHtmlRendering() {
+        String expectedHtml = OVERRIDDEN_EXAMPLES.get(example.getSource());
+        if (expectedHtml == null) {
+            expectedHtml = example.getHtml();
+        }
+        assertRendering(example.getSource(), expectedHtml);
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+
+    private static Map<String, String> getOverriddenExamples() {
+        Map<String, String> m = new HashMap<>();
+
+        // The only difference is that we don't change `%28` and `%29` to `(` and `)` (percent encoding is preserved)
+        m.put("[XSS](javascript&amp;colon;alert%28&#039;XSS&#039;%29)\n",
+                "<p><a href=\"javascript&amp;colon;alert%28'XSS'%29\">XSS</a></p>\n");
+        // Callers should handle BOMs
+        m.put("\uFEFF# Hi\n", "<p>\uFEFF# Hi</p>\n");
+
+        return m;
+    }
+}
+=== commonmark/src/test/java/org/commonmark/test/SpecCrLfCoreTest.java
+package org.commonmark.test;
+
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.SpecTestCase;
+import org.commonmark.testutil.example.Example;
+import org.junit.Test;
+
+import static org.commonmark.testutil.Asserts.assertRendering;
+
+/**
+ * Same as {@link SpecCoreTest} but converts line endings to Windows-style CR+LF endings before parsing.
+ */
+public class SpecCrLfCoreTest extends SpecTestCase {
+
+    private static final Parser PARSER = Parser.builder().build();
+    // The spec says URL-escaping is optional, but the examples assume that it's enabled.
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().percentEncodeUrls(true).build();
+
+    public SpecCrLfCoreTest(Example example) {
+        super(example);
+    }
+
+    @Test
+    public void testHtmlRendering() {
+        assertRendering(example.getSource(), example.getHtml(), render(example.getSource()));
+    }
+
+    private String render(String source) {
+        String windowsStyle = source.replace("\n", "\r\n");
+        return RENDERER.render(PARSER.parse(windowsStyle));
+    }
+}
+=== commonmark-ext-gfm-strikethrough/src/test/java/org/commonmark/ext/gfm/strikethrough/StrikethroughSpecTest.java
+package org.commonmark.ext.gfm.strikethrough;
+
+import org.commonmark.Extension;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.commonmark.testutil.TestResources;
+import org.commonmark.testutil.example.Example;
+import org.commonmark.testutil.example.ExampleReader;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+import org.junit.runners.Parameterized.Parameters;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+@RunWith(Parameterized.class)
+public class StrikethroughSpecTest extends RenderingTestCase {
+
+    private static final Set<Extension> EXTENSIONS = Collections.singleton(StrikethroughExtension.create());
+    private static final Parser PARSER = Parser.builder().extensions(EXTENSIONS).build();
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().extensions(EXTENSIONS).build();
+
+    private final Example example;
+
+    public StrikethroughSpecTest(Example example) {
+        this.example = example;
+    }
+
+    @Parameters(name = "{0}")
+    public static List<Object[]> data() {
+        return ExampleReader.readExampleObjects(TestResources.getGfmSpec(), "strikethrough");
+    }
+
+    @Test
+    public void testHtmlRendering() {
+        assertRendering(example.getSource(), example.getHtml());
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+}
+=== commonmark/src/test/java/org/commonmark/test/SpecialInputTest.java
+package org.commonmark.test;
+
+import org.junit.Test;
+
+public class SpecialInputTest extends CoreRenderingTestCase {
+
+    @Test
+    public void empty() {
+        assertRendering("", "");
+    }
+
+    @Test
+    public void nullCharacterShouldBeReplaced() {
+        assertRendering("foo\0bar", "<p>foo\uFFFDbar</p>\n");
+    }
+
+    @Test
+    public void nullCharacterEntityShouldBeReplaced() {
+        assertRendering("foo&#0;bar", "<p>foo\uFFFDbar</p>\n");
+    }
+
+    @Test
+    public void crLfAsLineSeparatorShouldBeParsed() {
+        assertRendering("foo\r\nbar", "<p>foo\nbar</p>\n");
+    }
+
+    @Test
+    public void crLfAtEndShouldBeParsed() {
+        assertRendering("foo\r\n", "<p>foo</p>\n");
+    }
+
+    @Test
+    public void mixedLineSeparators() {
+        assertRendering("- a\n- b\r- c\r\n- d", "<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n<li>d</li>\n</ul>\n");
+        assertRendering("a\n\nb\r\rc\r\n\r\nd\n\re", "<p>a</p>\n<p>b</p>\n<p>c</p>\n<p>d</p>\n<p>e</p>\n");
+    }
+
+    @Test
+    public void surrogatePair() {
+        assertRendering("surrogate pair: \uD834\uDD1E", "<p>surrogate pair: \uD834\uDD1E</p>\n");
+    }
+
+    @Test
+    public void surrogatePairInLinkDestination() {
+        assertRendering("[title](\uD834\uDD1E)", "<p><a href=\"\uD834\uDD1E\">title</a></p>\n");
+    }
+
+    @Test
+    public void indentedCodeBlockWithMixedTabsAndSpaces() {
+        assertRendering("    foo\n\tbar", "<pre><code>foo\nbar\n</code></pre>\n");
+    }
+
+    @Test
+    public void tightListInBlockQuote() {
+        assertRendering("> *\n> * a", "<blockquote>\n<ul>\n<li></li>\n<li>a</li>\n</ul>\n</blockquote>\n");
+    }
+
+    @Test
+    public void looseListInBlockQuote() {
+        // Second line in block quote is considered blank for purpose of loose list
+        assertRendering("> *\n>\n> * a", "<blockquote>\n<ul>\n<li></li>\n<li>\n<p>a</p>\n</li>\n</ul>\n</blockquote>\n");
+    }
+
+    @Test
+    public void lineWithOnlySpacesAfterListBullet() {
+        assertRendering("-  \n  \n  foo\n", "<ul>\n<li></li>\n</ul>\n<p>foo</p>\n");
+    }
+
+    @Test
+    public void listWithTwoSpacesForFirstBullet() {
+        // We have two spaces after the bullet, but no content. With content, the next line would be required
+        assertRendering("*  \n  foo\n", "<ul>\n<li>foo</li>\n</ul>\n");
+    }
+
+    @Test
+    public void orderedListMarkerOnly() {
+        assertRendering("2.", "<ol start=\"2\">\n<li></li>\n</ol>\n");
+    }
+
+    @Test
+    public void columnIsInTabOnPreviousLine() {
+        assertRendering("- foo\n\n\tbar\n\n# baz\n",
+                "<ul>\n<li>\n<p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n<h1>baz</h1>\n");
+        assertRendering("- foo\n\n\tbar\n# baz\n",
+                "<ul>\n<li>\n<p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n<h1>baz</h1>\n");
+    }
+
+    @Test
+    public void linkLabelWithBracket() {
+        assertRendering("[a[b]\n\n[a[b]: /", "<p>[a[b]</p>\n<p>[a[b]: /</p>\n");
+        assertRendering("[a]b]\n\n[a]b]: /", "<p>[a]b]</p>\n<p>[a]b]: /</p>\n");
+        assertRendering("[a[b]]\n\n[a[b]]: /", "<p>[a[b]]</p>\n<p>[a[b]]: /</p>\n");
+    }
+
+    @Test
+    public void linkLabelLength() {
+        String label1 = "a".repeat(999);
+        assertRendering("[foo][" + label1 + "]\n\n[" + label1 + "]: /", "<p><a href=\"/\">foo</a></p>\n");
+        assertRendering("[foo][x" + label1 + "]\n\n[x" + label1 + "]: /",
+                "<p>[foo][x" + label1 + "]</p>\n<p>[x" + label1 + "]: /</p>\n");
+        assertRendering("[foo][\n" + label1 + "]\n\n[\n" + label1 + "]: /",
+                "<p>[foo][\n" + label1 + "]</p>\n<p>[\n" + label1 + "]: /</p>\n");
+
+        String label2 = "a\n".repeat(499);
+        assertRendering("[foo][" + label2 + "]\n\n[" + label2 + "]: /", "<p><a href=\"/\">foo</a></p>\n");
+        assertRendering("[foo][12" + label2 + "]\n\n[12" + label2 + "]: /",
+                "<p>[foo][12" + label2 + "]</p>\n<p>[12" + label2 + "]: /</p>\n");
+    }
+
+    @Test
+    public void linkDestinationEscaping() {
+        // Backslash escapes `)`
+        assertRendering("[foo](\\))", "<p><a href=\")\">foo</a></p>\n");
+        // ` ` is not escapable, so the backslash is a literal backslash and there's an optional space at the end
+        assertRendering("[foo](\\ )", "<p><a href=\"\\\">foo</a></p>\n");
+        // Backslash is a literal, so valid
+        assertRendering("[foo](<a\\b>)", "<p><a href=\"a\\b\">foo</a></p>\n");
+        // Backslash escapes `>` but there's another `>`, valid
+        assertRendering("[foo](<a\\>>)", "<p><a href=\"a&gt;\">foo</a></p>\n");
+
+        // This is a tricky one. There's `<` so we try to parse it as a `<` link but fail.
+        assertRendering("[foo](<\\>)", "<p>[foo](&lt;&gt;)</p>\n");
+    }
+
+    // commonmark/CommonMark#468
+    @Test
+    public void linkReferenceBackslash() {
+        // Backslash escapes ']', so not a valid link label
+        assertRendering("[\\]: test", "<p>[]: test</p>\n");
+        // Backslash is a literal, so valid
+        assertRendering("[a\\b]\n\n[a\\b]: test", "<p><a href=\"test\">a\\b</a></p>\n");
+        // Backslash escapes `]` but there's another `]`, valid
+        assertRendering("[a\\]]\n\n[a\\]]: test", "<p><a href=\"test\">a]</a></p>\n");
+    }
+
+    // commonmark/cmark#177
+    @Test
+    public void emphasisMultipleOf3Rule() {
+        assertRendering("a***b* c*", "<p>a*<em><em>b</em> c</em></p>\n");
+    }
+
+    @Test
+    public void renderEvenRegexpProducesStackoverflow() {
+        render("Contents: <!--[if gte mso 9]> <w:LatentStyles DefLockedState=\"false\" DefUnhideWhenUsed=\"false\" DefSemiHidden=\"false\" DefQFormat=\"false\" DefPriority=\"99\" LatentStyleCount=\"371\">  <w:xxx Locked=\"false\" Priority=\"52\" Name=\"Grid Table 7 Colorful 6\"/> <w:xxx Locked=\"false\" Priority=\"46\" Name=\"List Table 1 Light\"/> <w:xxx Locked=\"false\" Priority=\"47\" Name=\"List Table 2\"/> <w:xxx Locked=\"false\" Priority=\"48\" Name=\"List Table 3\"/> <w:xxx Locked=\"false\" Priority=\"49\" Name=\"List Table 4\"/> <w:xxx Locked=\"false\" Priority=\"50\" Name=\"List Table 5 Dark\"/> <w:xxx Locked=\"false\" Priority=\"51\" Name=\"List Table 6 Colorful\"/> <w:xxx Locked=\"false\" Priority=\"52\" Name=\"List Table 7 Colorful\"/> <w:xxx Locked=\"false\" Priority=\"46\" Name=\"List Table 1 Light Accent 1\"/> <w:xxx Locked=\"false\" Priority=\"47\" Name=\"List Table 2 Accent 1\"/> <w:xxx Locked=\"false\" Priority=\"48\" Name=\"List Table 3 Accent 1\"/> <w:xxx Locked=\"false\" Priority=\"49\" Name=\"List Table 4 Accent 1\"/> <w:xxx Locked=\"false\" Priority=\"50\" Name=\"List Table 5 Dark Accent 1\"/>  <w:xxx Locked=\"false\" Priority=\"52\" Name=\"List Table 7 Colorful Accent 1\"/> <w:xxx Locked=\"false\" Priority=\"46\" Name=\"List Table 1 Light Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"47\" Name=\"List Table 2 Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"48\" Name=\"List Table 3 Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"49\" Name=\"List Table 4 Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"50\" Name=\"List Table 5 Dark Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"51\" Name=\"List Table 6 Colorful Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"52\" Name=\"List Table 7 Colorful Accent 2\"/> <w:xxx Locked=\"false\" Priority=\"46\" Name=\"List Table 1 Light Accent 3\"/> <w:xxx Locked=\"false\" Priority=\"47\" Name=\"List Table 2 Accent 3\"/> <w:xxx Locked=\"false\" Priority=\"48\" Name=\"List Table 3 Accent 3\"/> <w:xxx Locked=\"false\" Priority=\"49\" Name=\"List Table 4 Accent 3\" /> <w:xxx Locked=\"false\" Priority=\"50\" Name=\"List Table 5 Dark Accent 3\"/><w:xxx Locked=\"false\" Priority=\"51\" Name=\"List Table 6 Colorful Accent 3\"/></xml>");
+    }
+
+    @Test
+    public void deeplyIndentedList() {
+        assertRendering("* one\n" +
+                        "  * two\n" +
+                        "    * three\n" +
+                        "      * four",
+                "<ul>\n" +
+                        "<li>one\n" +
+                        "<ul>\n" +
+                        "<li>two\n" +
+                        "<ul>\n" +
+                        "<li>three\n" +
+                        "<ul>\n" +
+                        "<li>four</li>\n" +
+                        "</ul>\n" +
+                        "</li>\n" +
+                        "</ul>\n" +
+                        "</li>\n" +
+                        "</ul>\n" +
+                        "</li>\n" +
+                        "</ul>\n");
+    }
+
+    @Test
+    public void trailingTabs() {
+        // The tab is not treated as 4 spaces here and so does not result in a hard line break, but is just preserved.
+        // This matches what commonmark.js did at the time of writing.
+        assertRendering("a\t\nb\n", "<p>a\t\nb</p>\n");
+    }
+
+    @Test
+    public void unicodePunctuationEmphasis() {
+        // The character here is: U+12470 CUNEIFORM PUNCTUATION SIGN OLD ASSYRIAN WORD DIVIDER
+        // Which is in Unicode category "Po" and needs 2 code units in UTF-16. That means to implement
+        // it correctly, we need to check code points, not Java chars.
+        // Note that currently the reference implementation doesn't implement this correctly (resulting in no <em>).
+        assertRendering("foo\uD809\uDC70_(bar)_", "<p>foo\uD809\uDC70<em>(bar)</em></p>\n");
+    }
+
+    @Test
+    public void htmlBlockInterruptingList() {
+        assertRendering("- <script>\n" +
+                "- some text\n" +
+                "some other text\n" +
+                "</script>\n", "<ul>\n" +
+                "<li>\n" +
+                "<script>\n" +
+                "</li>\n" +
+                "<li>some text\n" +
+                "some other text\n" +
+                "</script></li>\n" +
+                "</ul>\n");
+
+        assertRendering("- <script>\n" +
+                "- some text\n" +
+                "some other text\n" +
+                "\n" +
+                "</script>\n", "<ul>\n" +
+                "<li>\n" +
+                "<script>\n" +
+                "</li>\n" +
+                "<li>some text\n" +
+                "some other text</li>\n" +
+                "</ul>\n" +
+                "</script>\n");
+    }
+}
+=== commonmark/src/test/java/org/commonmark/test/UsageExampleTest.java
+package org.commonmark.test;
+
+import org.commonmark.node.*;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.NodeRenderer;
+import org.commonmark.renderer.html.*;
+import org.commonmark.renderer.markdown.MarkdownRenderer;
+import org.junit.Ignore;
+import org.junit.Test;
+
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.Assert.assertEquals;
+
+public class UsageExampleTest {
+
+    @Test
+    public void parseAndRender() {
+        Parser parser = Parser.builder().build();
+        Node document = parser.parse("This is *Markdown*");
+        HtmlRenderer renderer = HtmlRenderer.builder().escapeHtml(true).build();
+        assertEquals("<p>This is <em>Markdown</em></p>\n", renderer.render(document));
+    }
+
+    @Test
+    public void renderToMarkdown() {
+        MarkdownRenderer renderer = MarkdownRenderer.builder().build();
+        Node document = new Document();
+        Heading heading = new Heading();
+        heading.setLevel(2);
+        heading.appendChild(new Text("My title"));
+        document.appendChild(heading);
+
+        assertEquals("## My title\n", renderer.render(document));
+    }
+
+    @Test
+    @Ignore
+    public void parseReaderRender() throws IOException {
+        Parser parser = Parser.builder().build();
+        try (InputStreamReader reader = new InputStreamReader(new FileInputStream("file.md"), StandardCharsets.UTF_8)) {
+            Node document = parser.parseReader(reader);
+            // ...
+        }
+    }
+
+    @Test
+    public void visitor() {
+        Parser parser = Parser.builder().build();
+        Node node = parser.parse("Example\n=======\n\nSome more text");
+        WordCountVisitor visitor = new WordCountVisitor();
+        node.accept(visitor);
+        assertEquals(4, visitor.wordCount);
+    }
+
+    @Test
+    public void addAttributes() {
+        Parser parser = Parser.builder().build();
+        HtmlRenderer renderer = HtmlRenderer.builder()
+                .attributeProviderFactory(new AttributeProviderFactory() {
+                    public AttributeProvider create(AttributeProviderContext context) {
+                        return new ImageAttributeProvider();
+                    }
+                })
+                .build();
+
+        Node document = parser.parse("![text](/url.png)");
+        assertEquals("<p><img src=\"/url.png\" alt=\"text\" class=\"border\" /></p>\n",
+                renderer.render(document));
+    }
+
+    @Test
+    public void customizeRendering() {
+        Parser parser = Parser.builder().build();
+        HtmlRenderer renderer = HtmlRenderer.builder()
+                .nodeRendererFactory(new HtmlNodeRendererFactory() {
+                    public NodeRenderer create(HtmlNodeRendererContext context) {
+                        return new IndentedCodeBlockNodeRenderer(context);
+                    }
+                })
+                .build();
+
+        Node document = parser.parse("Example:\n\n    code");
+        assertEquals("<p>Example:</p>\n<pre>code\n</pre>\n", renderer.render(document));
+    }
+
+    class WordCountVisitor extends AbstractVisitor {
+
+        int wordCount = 0;
+
+        @Override
+        public void visit(Text text) {
+            // This is called for all Text nodes. Override other visit methods for other node types.
+
+            // Count words (this is just an example, don't actually do it this way for various reasons).
+            wordCount += text.getLiteral().split("\\W+").length;
+
+            // Descend into children (could be omitted in this case because Text nodes don't have children).
+            visitChildren(text);
+        }
+    }
+
+    class ImageAttributeProvider implements AttributeProvider {
+        @Override
+        public void setAttributes(Node node, String tagName, Map<String, String> attributes) {
+            if (node instanceof Image) {
+                attributes.put("class", "border");
+            }
+        }
+    }
+
+    class IndentedCodeBlockNodeRenderer implements NodeRenderer {
+
+        private final HtmlWriter html;
+
+        IndentedCodeBlockNodeRenderer(HtmlNodeRendererContext context) {
+            this.html = context.getWriter();
+        }
+
+        @Override
+        public Set<Class<? extends Node>> getNodeTypes() {
+            // Return the node types we want to use this renderer for.
+            return Collections.<Class<? extends Node>>singleton(IndentedCodeBlock.class);
+        }
+
+        @Override
+        public void render(Node node) {
+            // We only handle one type as per getNodeTypes, so we can just cast it here.
+            IndentedCodeBlock codeBlock = (IndentedCodeBlock) node;
+            html.line();
+            html.tag("pre");
+            html.text(codeBlock.getLiteral());
+            html.tag("/pre");
+            html.line();
+        }
+    }
+}
+=== commonmark/src/test/java/org/commonmark/test/SpecCoreTest.java
+package org.commonmark.test;
+
+import org.commonmark.node.AbstractVisitor;
+import org.commonmark.node.Node;
+import org.commonmark.node.Text;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.SpecTestCase;
+import org.commonmark.testutil.example.Example;
+import org.junit.Test;
+
+import static org.commonmark.testutil.Asserts.assertRendering;
+import static org.junit.Assert.fail;
+
+public class SpecCoreTest extends SpecTestCase {
+
+    private static final Parser PARSER = Parser.builder().build();
+    // The spec says URL-escaping is optional, but the examples assume that it's enabled.
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().percentEncodeUrls(true).build();
+
+    public SpecCoreTest(Example example) {
+        super(example);
+    }
+
+    @Test
+    public void testTextNodesContiguous() {
+        final String source = example.getSource();
+        Node node = PARSER.parse(source);
+        node.accept(new AbstractVisitor() {
+            @Override
+            protected void visitChildren(Node parent) {
+                if (parent instanceof Text && parent.getFirstChild() != null) {
+                    fail("Text node is not allowed to have children, literal is \"" + ((Text) parent).getLiteral() + "\"");
+                }
+                boolean lastText = false;
+                Node node = parent.getFirstChild();
+                while (node != null) {
+                    if (node instanceof Text) {
+                        if (lastText) {
+                            fail("Adjacent text nodes found, second node literal is \"" + ((Text) node).getLiteral() + "\", source:\n" + source);
+                        }
+                        lastText = true;
+                    } else {
+                        lastText = false;
+                    }
+                    node = node.getNext();
+                }
+                super.visitChildren(parent);
+            }
+        });
+    }
+
+    @Test
+    public void testHtmlRendering() {
+        assertRendering(example.getSource(), example.getHtml(), render(example.getSource()));
+    }
+
+    private String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+}
+=== commonmark-ext-heading-anchor/src/test/java/org/commonmark/ext/heading/anchor/HeadingAnchorTest.java
+package org.commonmark.ext.heading.anchor;
+
+import org.commonmark.Extension;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.junit.Test;
+
+import java.util.Collections;
+import java.util.Set;
+
+public class HeadingAnchorTest extends RenderingTestCase {
+
+    private static final Set<Extension> EXTENSIONS = Collections.singleton(HeadingAnchorExtension.create());
+    private static final Parser PARSER = Parser.builder().build();
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().extensions(EXTENSIONS).build();
+
+    @Test
+    public void baseCaseSingleHeader() {
+        assertRendering("# Heading here\n",
+                "<h1 id=\"heading-here\">Heading here</h1>\n");
+    }
+
+    @Test
+    public void singleHeaderWithCodeBlock() {
+        assertRendering("Hi there\n# Heading `here`\n",
+                "<p>Hi there</p>\n<h1 id=\"heading-here\">Heading <code>here</code></h1>\n");
+    }
+
+    @Test
+    public void duplicateHeadersMakeUniqueIds() {
+        assertRendering("# Heading here\n# Heading here",
+                "<h1 id=\"heading-here\">Heading here</h1>\n<h1 id=\"heading-here-1\">Heading here</h1>\n");
+    }
+
+    @Test
+    public void testSupplementalDiacriticalMarks() {
+        assertRendering("# a\u1DC0", "<h1 id=\"a\u1DC0\">a\u1DC0</h1>\n");
+    }
+
+    @Test
+    public void testUndertieUnicodeDisplayed() {
+        assertRendering("# undertie \u203F", "<h1 id=\"undertie-\u203F\">undertie \u203F</h1>\n");
+    }
+
+    @Test
+    public void testExplicitHeaderCollision() {
+        assertRendering("# Header\n# Header\n# Header-1",
+                "<h1 id=\"header\">Header</h1>\n" +
+                        "<h1 id=\"header-1\">Header</h1>\n" +
+                        "<h1 id=\"header-1\">Header-1</h1>\n");
+    }
+
+    @Test
+    public void testCaseIsIgnoredWhenComparingIds() {
+        assertRendering("# HEADING here\n" +
+                        "# heading here",
+                "<h1 id=\"heading-here\">HEADING here</h1>\n" +
+                        "<h1 id=\"heading-here-1\">heading here</h1>\n");
+    }
+
+    @Test
+    public void testNestedBlocks() {
+        assertRendering("## `h` `e` **l** *l* o",
+                "<h2 id=\"h-e-l-l-o\"><code>h</code> <code>e</code> <strong>l</strong> <em>l</em> o</h2>\n");
+    }
+
+    @Test
+    public void boldEmphasisCharacters() {
+        assertRendering("# _hello_ **there**", "<h1 id=\"hello-there\"><em>hello</em> <strong>there</strong></h1>\n");
+    }
+
+    @Test
+    public void testStrongEmphasis() {
+        assertRendering("# _**Hi there**_", "<h1 id=\"hi-there\"><em><strong>Hi there</strong></em></h1>\n");
+    }
+
+    @Test
+    public void testMultipleSpacesKept() {
+        assertRendering("# Hi  There", "<h1 id=\"hi--there\">Hi  There</h1>\n");
+    }
+
+    @Test
+    public void testNonAsciiCharacterHeading() {
+        assertRendering("# bär", "<h1 id=\"bär\">bär</h1>\n");
+    }
+
+    @Test
+    public void testCombiningDiaeresis() {
+        assertRendering("# Product\u036D\u036B", "<h1 id=\"product\u036D\u036B\">Product\u036D\u036B</h1>\n");
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+}
+=== commonmark-ext-yaml-front-matter/src/test/java/org/commonmark/ext/front/matter/YamlFrontMatterTest.java
+package org.commonmark.ext.front.matter;
+
+import org.commonmark.Extension;
+import org.commonmark.node.CustomNode;
+import org.commonmark.node.Node;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.junit.Test;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+public class YamlFrontMatterTest extends RenderingTestCase {
+    private static final Set<Extension> EXTENSIONS = Collections.singleton(YamlFrontMatterExtension.create());
+    private static final Parser PARSER = Parser.builder().extensions(EXTENSIONS).build();
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().extensions(EXTENSIONS).build();
+
+    @Test
+    public void simpleValue() {
+        final String input = "---" +
+                "\nhello: world" +
+                "\n..." +
+                "\n" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertEquals("hello", data.keySet().iterator().next());
+        assertEquals(1, data.get("hello").size());
+        assertEquals("world", data.get("hello").get(0));
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void emptyValue() {
+        final String input = "---" +
+                "\nkey:" +
+                "\n---" +
+                "\n" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertEquals("key", data.keySet().iterator().next());
+        assertEquals(0, data.get("key").size());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void listValues() {
+        final String input = "---" +
+                "\nlist:" +
+                "\n  - value1" +
+                "\n  - value2" +
+                "\n..." +
+                "\n" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertTrue(data.containsKey("list"));
+        assertEquals(2, data.get("list").size());
+        assertEquals("value1", data.get("list").get(0));
+        assertEquals("value2", data.get("list").get(1));
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void literalValue1() {
+        final String input = "---" +
+                "\nliteral: |" +
+                "\n  hello markdown!" +
+                "\n  literal thing..." +
+                "\n---" +
+                "\n" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertTrue(data.containsKey("literal"));
+        assertEquals(1, data.get("literal").size());
+        assertEquals("hello markdown!\nliteral thing...", data.get("literal").get(0));
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void literalValue2() {
+        final String input = "---" +
+                "\nliteral: |" +
+                "\n  - hello markdown!" +
+                "\n---" +
+                "\n" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertTrue(data.containsKey("literal"));
+        assertEquals(1, data.get("literal").size());
+        assertEquals("- hello markdown!", data.get("literal").get(0));
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void complexValues() {
+        final String input = "---" +
+                "\nsimple: value" +
+                "\nliteral: |" +
+                "\n  hello markdown!" +
+                "\n" +
+                "\n  literal literal" +
+                "\nlist:" +
+                "\n    - value1" +
+                "\n    - value2" +
+                "\n---" +
+                "\ngreat";
+        final String rendered = "<p>great</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(3, data.size());
+
+        assertTrue(data.containsKey("simple"));
+        assertEquals(1, data.get("simple").size());
+        assertEquals("value", data.get("simple").get(0));
+
+        assertTrue(data.containsKey("literal"));
+        assertEquals(1, data.get("literal").size());
+        assertEquals("hello markdown!\n\nliteral literal", data.get("literal").get(0));
+
+        assertTrue(data.containsKey("list"));
+        assertEquals(2, data.get("list").size());
+        assertEquals("value1", data.get("list").get(0));
+        assertEquals("value2", data.get("list").get(1));
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void empty() {
+        final String input = "---\n" +
+                "---\n" +
+                "test";
+        final String rendered = "<p>test</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertTrue(data.isEmpty());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void yamlInParagraph() {
+        final String input = "# hello\n" +
+                "\nhello markdown world!" +
+                "\n---" +
+                "\nhello: world" +
+                "\n---";
+        final String rendered = "<h1>hello</h1>\n<h2>hello markdown world!</h2>\n<h2>hello: world</h2>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertTrue(data.isEmpty());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void yamlOnSecondLine() {
+        final String input = "hello\n" +
+                "\n---" +
+                "\nhello: world" +
+                "\n---";
+        final String rendered = "<p>hello</p>\n<hr />\n<h2>hello: world</h2>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertTrue(data.isEmpty());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void nonMatchedStartTag() {
+        final String input = "----\n" +
+                "test";
+        final String rendered = "<hr />\n<p>test</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertTrue(data.isEmpty());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void inList() {
+        final String input = "* ---\n" +
+                "  ---\n" +
+                "test";
+        final String rendered = "<ul>\n<li>\n<hr />\n<hr />\n</li>\n</ul>\n<p>test</p>\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertTrue(data.isEmpty());
+
+        assertRendering(input, rendered);
+    }
+
+    @Test
+    public void visitorIgnoresOtherCustomNodes() {
+        final String input = "---" +
+                "\nhello: world" +
+                "\n---" +
+                "\n";
+
+        YamlFrontMatterVisitor visitor = new YamlFrontMatterVisitor();
+        Node document = PARSER.parse(input);
+        document.appendChild(new TestNode());
+        document.accept(visitor);
+
+        Map<String, List<String>> data = visitor.getData();
+        assertEquals(1, data.size());
+        assertTrue(data.containsKey("hello"));
+        assertEquals(Collections.singletonList("world"), data.get("hello"));
+    }
+
+    @Test
+    public void nodesCanBeModified() {
+        final String input = "---" +
+                "\nhello: world" +
+                "\n---" +
+                "\n";
+
+        Node document = PARSER.parse(input);
+        YamlFrontMatterNode node = (YamlFrontMatterNode) document.getFirstChild().getFirstChild();
+        node.setKey("see");
+        node.setValues(Collections.singletonList("you"));
+
+        YamlFrontMatterVisitor visitor = new YamlFrontMatterVisitor();
+        document.accept(visitor);
+
+        Map<String, List<String>> data = visitor.getData();
+        assertEquals(1, data.size());
+        assertTrue(data.containsKey("see"));
+        assertEquals(Collections.singletonList("you"), data.get("see"));
+    }
+
+    @Test
+    public void dotInKeys() {
+        final String input = "---" +
+                "\nms.author: author" +
+                "\n---" +
+                "\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(1, data.size());
+        assertEquals("ms.author", data.keySet().iterator().next());
+        assertEquals(1, data.get("ms.author").size());
+        assertEquals("author", data.get("ms.author").get(0));
+    }
+
+    @Test
+    public void singleQuotedLiterals() {
+        final String input = "---" +
+                "\nstring: 'It''s me'" +
+                "\nlist:" +
+                "\n  - 'I''m here'" +
+                "\n---" +
+                "\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(2, data.size());
+        assertEquals("It's me", data.get("string").get(0));
+        assertEquals("I'm here", data.get("list").get(0));
+    }
+
+    @Test
+    public void doubleQuotedLiteral() {
+        final String input = "---" +
+                "\nstring: \"backslash: \\\\ quote: \\\"\"" +
+                "\nlist:" +
+                "\n  - \"hey\"" +
+                "\n---" +
+                "\n";
+
+        Map<String, List<String>> data = getFrontMatter(input);
+
+        assertEquals(2, data.size());
+        assertEquals("backslash: \\ quote: \"", data.get("string").get(0));
+        assertEquals("hey", data.get("list").get(0));
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+
+    private Map<String, List<String>> getFrontMatter(String input) {
+        YamlFrontMatterVisitor visitor = new YamlFrontMatterVisitor();
+        Node document = PARSER.parse(input);
+        document.accept(visitor);
+
+        Map<String, List<String>> data = visitor.getData();
+        return data;
+    }
+
+    // Custom node for tests
+    private static class TestNode extends CustomNode {
+    }
+}
+=== commonmark-ext-image-attributes/src/test/java/org/commonmark/ext/image/attributes/ImageAttributesTest.java
+package org.commonmark.ext.image.attributes;
+
+import org.commonmark.Extension;
+import org.commonmark.node.Node;
+import org.commonmark.node.Paragraph;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.IncludeSourceSpans;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.junit.Test;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Set;
+
+import static org.junit.Assert.assertEquals;
+
+public class ImageAttributesTest extends RenderingTestCase {
+
+    private static final Set<Extension> EXTENSIONS = Collections.singleton(ImageAttributesExtension.create());
+    private static final Parser PARSER = Parser.builder().extensions(EXTENSIONS).build();
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().extensions(EXTENSIONS).build();
+
+    @Test
+    public void baseCase() {
+        assertRendering("![text](/url.png){height=5}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"5\" /></p>\n");
+
+        assertRendering("![text](/url.png){height=5 width=6}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"5\" width=\"6\" /></p>\n");
+
+        assertRendering("![text](/url.png){height=99px   width=100px}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"99px\" width=\"100px\" /></p>\n");
+
+        assertRendering("![text](/url.png){width=100 height=100}",
+                "<p><img src=\"/url.png\" alt=\"text\" width=\"100\" height=\"100\" /></p>\n");
+
+        assertRendering("![text](/url.png){height=4.8 width=3.14}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"4.8\" width=\"3.14\" /></p>\n");
+
+        assertRendering("![text](/url.png){Width=18 HeIgHt=1001}",
+                "<p><img src=\"/url.png\" alt=\"text\" Width=\"18\" HeIgHt=\"1001\" /></p>\n");
+
+        assertRendering("![text](/url.png){height=green width=blue}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"green\" width=\"blue\" /></p>\n");
+    }
+
+    @Test
+    public void doubleDelimiters() {
+        assertRendering("![text](/url.png){{height=5}}",
+                "<p><img src=\"/url.png\" alt=\"text\" />{{height=5}}</p>\n");
+    }
+
+    @Test
+    public void mismatchingDelimitersAreIgnored() {
+        assertRendering("![text](/url.png){", "<p><img src=\"/url.png\" alt=\"text\" />{</p>\n");
+    }
+
+    @Test
+    public void unsupportedStyleNamesAreLeftUnchanged() {
+        assertRendering("![text](/url.png){j=502 K=101 img=2 url=5}",
+                "<p><img src=\"/url.png\" alt=\"text\" />{j=502 K=101 img=2 url=5}</p>\n");
+        assertRendering("![foo](/url.png){height=3 invalid}\n",
+                "<p><img src=\"/url.png\" alt=\"foo\" />{height=3 invalid}</p>\n");
+        assertRendering("![foo](/url.png){height=3 *test*}\n",
+                "<p><img src=\"/url.png\" alt=\"foo\" />{height=3 <em>test</em>}</p>\n");
+    }
+
+    @Test
+    public void styleWithNoValueIsIgnored() {
+        assertRendering("![text](/url.png){height}",
+                "<p><img src=\"/url.png\" alt=\"text\" />{height}</p>\n");
+    }
+
+    @Test
+    public void repeatedStyleNameUsesFinalOne() {
+        assertRendering("![text](/url.png){height=4 height=5 width=1 height=6}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"6\" width=\"1\" /></p>\n");
+    }
+
+    @Test
+    public void styleValuesAreEscaped() {
+        assertRendering("![text](/url.png){height=<img}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"&lt;img\" /></p>\n");
+        assertRendering("![text](/url.png){height=\"\"img}",
+                "<p><img src=\"/url.png\" alt=\"text\" height=\"&quot;&quot;img\" /></p>\n");
+    }
+
+    @Test
+    public void imageAltTextWithSpaces() {
+        assertRendering("![Android SDK Manager](/contrib/android-sdk-manager.png){height=502 width=101}",
+                "<p><img src=\"/contrib/android-sdk-manager.png\" alt=\"Android SDK Manager\" height=\"502\" width=\"101\" /></p>\n");
+    }
+
+    @Test
+    public void imageAltTextWithSoftLineBreak() {
+        assertRendering("![foo\nbar](/url){height=101 width=202}\n",
+                "<p><img src=\"/url\" alt=\"foo\nbar\" height=\"101\" width=\"202\" /></p>\n");
+    }
+
+    @Test
+    public void imageAltTextWithHardLineBreak() {
+        assertRendering("![foo  \nbar](/url){height=506 width=1}\n",
+                "<p><img src=\"/url\" alt=\"foo\nbar\" height=\"506\" width=\"1\" /></p>\n");
+    }
+
+    @Test
+    public void imageAltTextWithEntities() {
+        assertRendering("![foo &auml;](/url){height=99 width=100}\n",
+                "<p><img src=\"/url\" alt=\"foo \u00E4\" height=\"99\" width=\"100\" /></p>\n");
+    }
+
+    @Test
+    public void textNodesAreUnchanged() {
+        assertRendering("x{height=3 width=4}\n", "<p>x{height=3 width=4}</p>\n");
+        assertRendering("x {height=3 width=4}\n", "<p>x {height=3 width=4}</p>\n");
+        assertRendering("\\documentclass[12pt]{article}\n", "<p>\\documentclass[12pt]{article}</p>\n");
+        assertRendering("some *text*{height=3 width=4}\n", "<p>some <em>text</em>{height=3 width=4}</p>\n");
+        assertRendering("{NN} text", "<p>{NN} text</p>\n");
+        assertRendering("{}", "<p>{}</p>\n");
+    }
+
+    @Test
+    public void sourceSpans() {
+        Parser parser = Parser.builder()
+                .extensions(EXTENSIONS)
+                .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
+                .build();
+
+        // This doesn't result in image attributes, so source spans should be for the single (merged) text node.
+        Node document = parser.parse("x{height=3 width=4}\n");
+        Paragraph block = (Paragraph) document.getFirstChild();
+        Node text = block.getFirstChild();
+        assertEquals(Arrays.asList(SourceSpan.of(0, 0, 19)),
+                text.getSourceSpans());
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+}
+=== commonmark-ext-gfm-tables/src/test/java/org/commonmark/ext/gfm/tables/TablesSpecTest.java
+package org.commonmark.ext.gfm.tables;
+
+import org.commonmark.Extension;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.testutil.RenderingTestCase;
+import org.commonmark.testutil.TestResources;
+import org.commonmark.testutil.example.Example;
+import org.commonmark.testutil.example.ExampleReader;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+import org.junit.runners.Parameterized.Parameters;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+@RunWith(Parameterized.class)
+public class TablesSpecTest extends RenderingTestCase {
+
+    private static final Set<Extension> EXTENSIONS = Collections.singleton(TablesExtension.create());
+    private static final Parser PARSER = Parser.builder().extensions(EXTENSIONS).build();
+    private static final HtmlRenderer RENDERER = HtmlRenderer.builder().extensions(EXTENSIONS).build();
+
+    private final Example example;
+
+    public TablesSpecTest(Example example) {
+        this.example = example;
+    }
+
+    @Parameters(name = "{0}")
+    public static List<Object[]> data() {
+        return ExampleReader.readExampleObjects(TestResources.getGfmSpec(), "table");
+    }
+
+    @Test
+    public void testHtmlRendering() {
+        assertRendering(example.getSource(), example.getHtml());
+    }
+
+    @Override
+    protected String render(String source) {
+        return RENDERER.render(PARSER.parse(source));
+    }
+}
+commonmark-test-util/src/main/java/org/commonmark/testutil/SpecTestCase.java
+commonmark/src/test/java/org/commonmark/test/SpecCoreTest.java
+commonmark/src/test/java/org/commonmark/test/SpecCrLfCoreTest.java

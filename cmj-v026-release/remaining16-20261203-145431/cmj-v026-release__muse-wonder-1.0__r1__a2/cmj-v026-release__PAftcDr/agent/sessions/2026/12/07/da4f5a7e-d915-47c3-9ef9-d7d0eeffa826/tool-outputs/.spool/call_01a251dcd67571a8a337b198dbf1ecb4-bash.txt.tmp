@@ -1,0 +1,469 @@
+            textContent.write("***");
+        }
+        writeEndOfLineIfNeeded(thematicBreak, null);
+    }
+
+    @Override
+    public void visit(HtmlInline htmlInline) {
+        writeText(htmlInline.getLiteral());
+    }
+
+    @Override
+    public void visit(HtmlBlock htmlBlock) {
+        writeText(htmlBlock.getLiteral());
+    }
+
+    @Override
+    public void visit(Image image) {
+        writeLink(image, image.getTitle(), image.getDestination());
+    }
+
+    @Override
+    public void visit(IndentedCodeBlock indentedCodeBlock) {
+        if (context.stripNewlines()) {
+            textContent.writeStripped(indentedCodeBlock.getLiteral());
+            writeEndOfLineIfNeeded(indentedCodeBlock, null);
+        } else {
+            textContent.write(indentedCodeBlock.getLiteral());
+        }
+    }
+
+    @Override
+    public void visit(Link link) {
+        writeLink(link, link.getTitle(), link.getDestination());
+    }
+
+    @Override
+    public void visit(ListItem listItem) {
+        if (listHolder != null && listHolder instanceof OrderedListHolder) {
+            OrderedListHolder orderedListHolder = (OrderedListHolder) listHolder;
+            String indent = context.stripNewlines() ? "" : orderedListHolder.getIndent();
+            textContent.write(indent + orderedListHolder.getCounter() + orderedListHolder.getDelimiter() + " ");
+            visitChildren(listItem);
+            writeEndOfLineIfNeeded(listItem, null);
+            orderedListHolder.increaseCounter();
+        } else if (listHolder != null && listHolder instanceof BulletListHolder) {
+            BulletListHolder bulletListHolder = (BulletListHolder) listHolder;
+            if (!context.stripNewlines()) {
+                textContent.write(bulletListHolder.getIndent() + bulletListHolder.getMarker() + " ");
+            }
+            visitChildren(listItem);
+            writeEndOfLineIfNeeded(listItem, null);
+        }
+    }
+
+    @Override
+    public void visit(OrderedList orderedList) {
+        if (listHolder != null) {
+            writeEndOfLine();
+        }
+        listHolder = new OrderedListHolder(listHolder, orderedList);
+        visitChildren(orderedList);
+        writeEndOfLineIfNeeded(orderedList, null);
+        if (listHolder.getParent() != null) {
+            listHolder = listHolder.getParent();
+        } else {
+            listHolder = null;
+        }
+    }
+
+    @Override
+    public void visit(Paragraph paragraph) {
+        visitChildren(paragraph);
+        // Add "end of line" only if its "root paragraph.
+        if (paragraph.getParent() == null || paragraph.getParent() instanceof Document) {
+            writeEndOfLineIfNeeded(paragraph, null);
+        }
+    }
+
+    @Override
+    public void visit(SoftLineBreak softLineBreak) {
+        writeEndOfLineIfNeeded(softLineBreak, null);
+    }
+
+    @Override
+    public void visit(Text text) {
+        writeText(text.getLiteral());
+    }
+
+    @Override
+    protected void visitChildren(Node parent) {
+        Node node = parent.getFirstChild();
+        while (node != null) {
+            Node next = node.getNext();
+            context.render(node);
+            node = next;
+        }
+    }
+
+    private void writeText(String text) {
+        if (context.stripNewlines()) {
+            textContent.writeStripped(text);
+        } else {
+            textContent.write(text);
+        }
+    }
+
+    private void writeLink(Node node, String title, String destination) {
+        boolean hasChild = node.getFirstChild() != null;
+        boolean hasTitle = title != null && !title.equals(destination);
+        boolean hasDestination = destination != null && !destination.equals("");
+
+        if (hasChild) {
+            textContent.write('"');
+            visitChildren(node);
+            textContent.write('"');
+            if (hasTitle || hasDestination) {
+                textContent.whitespace();
+                textContent.write('(');
+            }
+        }
+
+        if (hasTitle) {
+            textContent.write(title);
+            if (hasDestination) {
+                textContent.colon();
+                textContent.whitespace();
+            }
+        }
+
+        if (hasDestination) {
+            textContent.write(destination);
+        }
+
+        if (hasChild && (hasTitle || hasDestination)) {
+            textContent.write(')');
+        }
+    }
+
+    private void writeEndOfLineIfNeeded(Node node, Character c) {
+        if (context.stripNewlines()) {
+            if (c != null) {
+                textContent.write(c);
+            }
+            if (node.getNext() != null) {
+                textContent.whitespace();
+            }
+        } else {
+            if (node.getNext() != null) {
+                textContent.line();
+            }
+        }
+    }
+
+    private void writeEndOfLine() {
+        if (context.stripNewlines()) {
+            textContent.whitespace();
+        } else {
+            textContent.line();
+        }
+    }
+}
+====
+package org.commonmark.renderer;
+
+import org.commonmark.node.Node;
+
+import java.util.Set;
+
+/**
+ * A renderer for a set of node types.
+ */
+public interface NodeRenderer {
+
+    /**
+     * @return the types of nodes that this renderer handles
+     */
+    Set<Class<? extends Node>> getNodeTypes();
+
+    /**
+     * Render the specified node.
+     *
+     * @param node the node to render, will be an instance of one of {@link #getNodeTypes()}
+     */
+    void render(Node node);
+}
+package org.commonmark.node;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * The base class of all CommonMark AST nodes ({@link Block} and inlines).
+ * <p>
+ * A node can have multiple children, and a parent (except for the root node).
+ */
+public abstract class Node {
+
+    private Node parent = null;
+    private Node firstChild = null;
+    private Node lastChild = null;
+    private Node prev = null;
+    private Node next = null;
+    private List<SourceSpan> sourceSpans = null;
+
+    public abstract void accept(Visitor visitor);
+
+    public Node getNext() {
+        return next;
+    }
+
+    public Node getPrevious() {
+        return prev;
+    }
+
+    public Node getFirstChild() {
+        return firstChild;
+    }
+
+    public Node getLastChild() {
+        return lastChild;
+    }
+
+    public Node getParent() {
+        return parent;
+    }
+
+    protected void setParent(Node parent) {
+        this.parent = parent;
+    }
+
+    public void appendChild(Node child) {
+        child.unlink();
+        child.setParent(this);
+        if (this.lastChild != null) {
+            this.lastChild.next = child;
+            child.prev = this.lastChild;
+            this.lastChild = child;
+        } else {
+            this.firstChild = child;
+            this.lastChild = child;
+        }
+    }
+
+    public void prependChild(Node child) {
+        child.unlink();
+        child.setParent(this);
+        if (this.firstChild != null) {
+            this.firstChild.prev = child;
+            child.next = this.firstChild;
+            this.firstChild = child;
+        } else {
+            this.firstChild = child;
+            this.lastChild = child;
+        }
+    }
+
+    public void unlink() {
+        if (this.prev != null) {
+            this.prev.next = this.next;
+        } else if (this.parent != null) {
+            this.parent.firstChild = this.next;
+        }
+        if (this.next != null) {
+            this.next.prev = this.prev;
+        } else if (this.parent != null) {
+            this.parent.lastChild = this.prev;
+        }
+        this.parent = null;
+        this.next = null;
+        this.prev = null;
+    }
+
+    public void insertAfter(Node sibling) {
+        sibling.unlink();
+        sibling.next = this.next;
+        if (sibling.next != null) {
+            sibling.next.prev = sibling;
+        }
+        sibling.prev = this;
+        this.next = sibling;
+        sibling.parent = this.parent;
+        if (sibling.next == null) {
+            sibling.parent.lastChild = sibling;
+        }
+    }
+
+    public void insertBefore(Node sibling) {
+        sibling.unlink();
+        sibling.prev = this.prev;
+        if (sibling.prev != null) {
+            sibling.prev.next = sibling;
+        }
+        sibling.next = this;
+        this.prev = sibling;
+        sibling.parent = this.parent;
+        if (sibling.prev == null) {
+            sibling.parent.firstChild = sibling;
+        }
+    }
+
+
+    /**
+     * @return the source spans of this node if included by the parser, an empty list otherwise
+     * @since 0.16.0
+     */
+    public List<SourceSpan> getSourceSpans() {
+        return sourceSpans != null ? Collections.unmodifiableList(sourceSpans) : Collections.<SourceSpan>emptyList();
+    }
+
+    /**
+     * Replace the current source spans with the provided list.
+====
+package org.commonmark.ext.gfm.tables.internal;
+
+import org.commonmark.ext.gfm.tables.TableBlock;
+import org.commonmark.ext.gfm.tables.TableBody;
+import org.commonmark.ext.gfm.tables.TableCell;
+import org.commonmark.ext.gfm.tables.TableHead;
+import org.commonmark.ext.gfm.tables.TableRow;
+import org.commonmark.node.Node;
+import org.commonmark.renderer.text.TextContentNodeRendererContext;
+import org.commonmark.renderer.text.TextContentWriter;
+
+/**
+ * The Table node renderer that is needed for rendering GFM tables (GitHub Flavored Markdown) to text content.
+ */
+public class TableTextContentNodeRenderer extends TableNodeRenderer {
+
+    private final TextContentWriter textContentWriter;
+    private final TextContentNodeRendererContext context;
+
+    public TableTextContentNodeRenderer(TextContentNodeRendererContext context) {
+        this.textContentWriter = context.getWriter();
+        this.context = context;
+    }
+
+    protected void renderBlock(TableBlock tableBlock) {
+        renderChildren(tableBlock);
+        if (tableBlock.getNext() != null) {
+            textContentWriter.write("\n");
+        }
+    }
+
+    protected void renderHead(TableHead tableHead) {
+        renderChildren(tableHead);
+    }
+
+    protected void renderBody(TableBody tableBody) {
+        renderChildren(tableBody);
+    }
+
+    protected void renderRow(TableRow tableRow) {
+        textContentWriter.line();
+        renderChildren(tableRow);
+        textContentWriter.line();
+    }
+
+    protected void renderCell(TableCell tableCell) {
+        renderChildren(tableCell);
+        textContentWriter.write('|');
+        textContentWriter.whitespace();
+    }
+
+    private void renderLastCell(TableCell tableCell) {
+        renderChildren(tableCell);
+    }
+
+    private void renderChildren(Node parent) {
+        Node node = parent.getFirstChild();
+        while (node != null) {
+            Node next = node.getNext();
+
+            // For last cell in row, we dont render the delimiter.
+            if (node instanceof TableCell && next == null) {
+                renderLastCell((TableCell) node);
+            } else {
+                context.render(node);
+            }
+
+            node = next;
+        }
+    }
+}
+package org.commonmark.ext.gfm.tables;
+
+import org.commonmark.Extension;
+import org.commonmark.ext.gfm.tables.internal.TableBlockParser;
+import org.commonmark.ext.gfm.tables.internal.TableHtmlNodeRenderer;
+import org.commonmark.ext.gfm.tables.internal.TableMarkdownNodeRenderer;
+import org.commonmark.ext.gfm.tables.internal.TableTextContentNodeRenderer;
+import org.commonmark.parser.Parser;
+import org.commonmark.renderer.NodeRenderer;
+import org.commonmark.renderer.html.HtmlNodeRendererContext;
+import org.commonmark.renderer.html.HtmlNodeRendererFactory;
+import org.commonmark.renderer.html.HtmlRenderer;
+import org.commonmark.renderer.markdown.MarkdownNodeRendererContext;
+import org.commonmark.renderer.markdown.MarkdownNodeRendererFactory;
+import org.commonmark.renderer.markdown.MarkdownRenderer;
+import org.commonmark.renderer.text.TextContentNodeRendererContext;
+import org.commonmark.renderer.text.TextContentNodeRendererFactory;
+import org.commonmark.renderer.text.TextContentRenderer;
+
+import java.util.Collections;
+import java.util.Set;
+
+/**
+ * Extension for GFM tables using "|" pipes (GitHub Flavored Markdown).
+ * <p>
+ * Create it with {@link #create()} and then configure it on the builders
+ * ({@link org.commonmark.parser.Parser.Builder#extensions(Iterable)},
+ * {@link HtmlRenderer.Builder#extensions(Iterable)}).
+ * </p>
+ * <p>
+ * The parsed tables are turned into {@link TableBlock} blocks.
+ * </p>
+ *
+ * @see <a href="https://github.github.com/gfm/#tables-extension-">Tables (extension) in GitHub Flavored Markdown Spec</a>
+ */
+public class TablesExtension implements Parser.ParserExtension, HtmlRenderer.HtmlRendererExtension,
+        TextContentRenderer.TextContentRendererExtension, MarkdownRenderer.MarkdownRendererExtension {
+
+    private TablesExtension() {
+    }
+
+    public static Extension create() {
+        return new TablesExtension();
+    }
+
+    @Override
+    public void extend(Parser.Builder parserBuilder) {
+        parserBuilder.customBlockParserFactory(new TableBlockParser.Factory());
+    }
+
+    @Override
+    public void extend(HtmlRenderer.Builder rendererBuilder) {
+        rendererBuilder.nodeRendererFactory(new HtmlNodeRendererFactory() {
+            @Override
+            public NodeRenderer create(HtmlNodeRendererContext context) {
+                return new TableHtmlNodeRenderer(context);
+            }
+        });
+    }
+
+    @Override
+    public void extend(TextContentRenderer.Builder rendererBuilder) {
+        rendererBuilder.nodeRendererFactory(new TextContentNodeRendererFactory() {
+            @Override
+            public NodeRenderer create(TextContentNodeRendererContext context) {
+                return new TableTextContentNodeRenderer(context);
+            }
+        });
+    }
+
+    @Override
+    public void extend(MarkdownRenderer.Builder rendererBuilder) {
+        rendererBuilder.nodeRendererFactory(new MarkdownNodeRendererFactory() {
+            @Override
+            public NodeRenderer create(MarkdownNodeRendererContext context) {
+                return new TableMarkdownNodeRenderer(context);
+            }
+
+            @Override
+            public Set<Character> getSpecialCharacters() {
+                return Collections.singleton('|');
+            }
+        });
+    }
+}

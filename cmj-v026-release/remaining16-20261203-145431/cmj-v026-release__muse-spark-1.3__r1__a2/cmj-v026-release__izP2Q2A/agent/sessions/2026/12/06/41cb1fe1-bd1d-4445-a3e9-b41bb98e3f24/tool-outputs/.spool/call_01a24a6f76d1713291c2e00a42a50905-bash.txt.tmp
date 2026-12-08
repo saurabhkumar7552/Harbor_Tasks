@@ -1,0 +1,150 @@
+diff --git a/commonmark/src/main/java/org/commonmark/internal/DocumentParser.java b/commonmark/src/main/java/org/commonmark/internal/DocumentParser.java
+index 2cc37e3..49ed4fa 100644
+--- a/commonmark/src/main/java/org/commonmark/internal/DocumentParser.java
++++ b/commonmark/src/main/java/org/commonmark/internal/DocumentParser.java
+@@ -1,13 +1,15 @@
+ package org.commonmark.internal;
+ 
++import org.commonmark.internal.util.LineReader;
+ import org.commonmark.internal.util.Parsing;
+ import org.commonmark.node.*;
+ import org.commonmark.parser.*;
++import org.commonmark.parser.beta.InlineContentParserFactory;
++import org.commonmark.parser.beta.LinkProcessor;
+ import org.commonmark.parser.block.*;
+ import org.commonmark.parser.delimiter.DelimiterProcessor;
+ import org.commonmark.text.Characters;
+ 
+-import java.io.BufferedReader;
+ import java.io.IOException;
+ import java.io.Reader;
+ import java.util.*;
+@@ -67,18 +69,39 @@ public class DocumentParser implements ParserState {
+     private final List<BlockParserFactory> blockParserFactories;
+     private final InlineParserFactory inlineParserFactory;
+     private final List<DelimiterProcessor> delimiterProcessors;
++    private final List<InlineContentParserFactory> inlineContentParserFactories;
++    private final List<LinkProcessor> linkProcessors;
++    private final Set<Character> linkMarkers;
+     private final IncludeSourceSpans includeSourceSpans;
+     private final DocumentBlockParser documentBlockParser;
+-    private final LinkReferenceDefinitions definitions = new LinkReferenceDefinitions();
++    private final Definitions definitions = new Definitions();
+ 
+     private final List<OpenBlockParser> openBlockParsers = new ArrayList<>();
+     private final List<BlockParser> allBlockParsers = new ArrayList<>();
+ 
++    /**
++     * @deprecated Use {@link #DocumentParser(List, InlineParserFactory, List, List, List, Set, IncludeSourceSpans)}
++     * instead; this constructor does not support custom inline content parsers, link processors or link markers.
++     */
++    @Deprecated
+     public DocumentParser(List<BlockParserFactory> blockParserFactories, InlineParserFactory inlineParserFactory,
+                           List<DelimiterProcessor> delimiterProcessors, IncludeSourceSpans includeSourceSpans) {
++        this(blockParserFactories, inlineParserFactory, delimiterProcessors, Collections.<InlineContentParserFactory>emptyList(),
++                Collections.<LinkProcessor>emptyList(), Collections.<Character>emptySet(), includeSourceSpans);
++    }
++
++    public DocumentParser(List<BlockParserFactory> blockParserFactories, InlineParserFactory inlineParserFactory,
++                          List<DelimiterProcessor> delimiterProcessors,
++                          List<InlineContentParserFactory> inlineContentParserFactories,
++                          List<LinkProcessor> linkProcessors,
++                          Set<Character> linkMarkers,
++                          IncludeSourceSpans includeSourceSpans) {
+         this.blockParserFactories = blockParserFactories;
+         this.inlineParserFactory = inlineParserFactory;
+         this.delimiterProcessors = delimiterProcessors;
++        this.inlineContentParserFactories = inlineContentParserFactories;
++        this.linkProcessors = linkProcessors;
++        this.linkMarkers = linkMarkers;
+         this.includeSourceSpans = includeSourceSpans;
+ 
+         this.documentBlockParser = new DocumentBlockParser();
+@@ -115,7 +138,7 @@ public class DocumentParser implements ParserState {
+         int lineBreak;
+         while ((lineBreak = Characters.findLineBreak(input, lineStart)) != -1) {
+             String line = input.substring(lineStart, lineBreak);
+-            parseLine(line);
++            parseLine(line, lineStart);
+             if (lineBreak + 1 < input.length() && input.charAt(lineBreak) == '\r' && input.charAt(lineBreak + 1) == '\n') {
+                 lineStart = lineBreak + 2;
+             } else {
+@@ -124,23 +147,20 @@ public class DocumentParser implements ParserState {
+         }
+         if (input.length() > 0 && (lineStart == 0 || lineStart < input.length())) {
+             String line = input.substring(lineStart);
+-            parseLine(line);
++            parseLine(line, lineStart);
+         }
+ 
+         return finalizeAndProcess();
+     }
+ 
+     public Document parse(Reader input) throws IOException {
+-        BufferedReader bufferedReader;
+-        if (input instanceof BufferedReader) {
+-            bufferedReader = (BufferedReader) input;
+-        } else {
+-            bufferedReader = new BufferedReader(input);
+-        }
+-
++        LineReader lineReader = new LineReader(input);
+         String line;
+-        while ((line = bufferedReader.readLine()) != null) {
+-            parseLine(line);
++        int inputIndex = 0;
++        while ((line = lineReader.readLine()) != null) {
++            parseLine(line, inputIndex);
++            String lineTerminator = lineReader.getLineTerminator();
++            inputIndex += line.length() + (lineTerminator != null ? lineTerminator.length() : 0);
+         }
+ 
+         return finalizeAndProcess();
+@@ -185,8 +205,8 @@ public class DocumentParser implements ParserState {
+      * Analyze a line of text and update the document appropriately. We parse markdown text by calling this on each
+      * line of input, then finalizing the document.
+      */
+-    private void parseLine(CharSequence ln) {
+-        setLine(ln);
++    private void parseLine(CharSequence ln, int inputIndex) {
++        setLine(ln, inputIndex);
+ 
+         // For each containing block, try to parse the associated line start.
+         // The document will always match, so we can skip the first block parser and start at 1 matches
+@@ -259,8 +279,17 @@ public class DocumentParser implements ParserState {
+ 
+             List<SourceSpan> replacedSourceSpans = null;
+             if (blockStart.isReplaceActiveBlockParser()) {
+-                Block replacedBlock = prepareActiveBlockParserForReplacement();
+-                replacedSourceSpans = replacedBlock.getSourceSpans();
++                BlockParser activeParser = getActiveBlockParser();
++                int replaceLines = blockStart.getParagraphLinesToReplace();
++                if (activeParser instanceof ParagraphParser && replaceLines > 0 &&
++                        replaceLines < ((ParagraphParser) activeParser).getParagraphLines().getLines().size()) {
++                    // Only the last lines of the paragraph belong to the new block; the paragraph itself stays open
++                    // with the remaining lines.
++                    replacedSourceSpans = ((ParagraphParser) activeParser).removeLines(replaceLines);
++                } else {
++                    Block replacedBlock = prepareActiveBlockParserForReplacement();
++                    replacedSourceSpans = replacedBlock.getSourceSpans();
++                }
+             }
+ 
+             for (BlockParser newBlockParser : blockStart.getBlockParsers()) {
+@@ -279,7 +308,7 @@ public class DocumentParser implements ParserState {
+         // First check for a lazy paragraph continuation:
+         if (!startedNewBlock && !isBlank() &&
+                 getActiveBlockParser().canHaveLazyContinuationLines()) {
+-            openBlockParsers.get(openBlockParsers.size() - 1).sourceIndex = lastIndex;
++            openBlockParsers.get(openBlockParsers.size() - 1).sourceIndex = getIndex();
+             // lazy paragraph continuation
+             addLine();
+ 
+@@ -310,7 +339,13 @@ public class DocumentParser implements ParserState {
+         }
+     }
+ 
+-    private void setLine(CharSequence ln) {
++    /**
++     * Index within the whole input that the current line starts at, or -1 if not known (e.g. when parsing from a
++     * reader where it can't be determined cheaply).

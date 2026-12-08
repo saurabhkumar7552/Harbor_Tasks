@@ -1,0 +1,91 @@
+        Position beforeClose = scanner.position();
+        scanner.next();
+        Position afterClose = scanner.position();
+
+        // Get previous `[` or `![`
+        Bracket opener = lastBracket;
+        if (opener == null) {
+            // No matching opener, just return a literal.
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+
+        LinkInfo linkInfo = createLinkInfo(opener, beforeClose, afterClose);
+        for (LinkProcessor linkProcessor : linkProcessors) {
+            scanner.setPosition(afterClose);
+            LinkResult linkResult = linkProcessor.process(linkInfo, scanner, context);
+            if (linkResult instanceof LinkResultImpl) {
+                LinkResultImpl result = (LinkResultImpl) linkResult;
+                if (!opener.allowed && result.getNode() instanceof Link) {
+                    // Disallowed bracket (e.g. nested link): can not result in a link, try next processor.
+                    continue;
+                }
+                return applyLinkResult(opener, result);
+            }
+        }
+
+        // No link or image, parse just the bracket as text and continue
+        removeLastBracket();
+
+        scanner.setPosition(afterClose);
+        return text(scanner.getSource(beforeClose, afterClose));
+    }
+
+    /**
+     * Create the {@link LinkInfo} for the bracket pair, speculatively parsing any inline destination/title or
+     * reference label after the closing bracket. The scanner is left at {@code afterClose}.
+     */
+    private LinkInfo createLinkInfo(Bracket opener, Position beforeClose, Position afterClose) {
+        Text marker = findMarker(opener);
+        Text openingBracket = opener.node;
+        // Note: the text is materialized lazily by LinkInfoImpl (only if a processor asks for it), as building the
+        // string for every bracket pair would be too expensive for pathological inputs such as deeply nested brackets.
+        SourceLines textSource = scanner.getSource(opener.contentPosition, beforeClose);
+
+        scanner.setPosition(afterClose);
+
+        String label = null;
+        String destination = null;
+        String title = null;
+
+        // Maybe an inline link like `[foo](/uri "title")`
+        DestinationTitle destinationTitle = parseInlineDestinationTitle(afterClose);
+        if (destinationTitle != null) {
+            destination = destinationTitle.destination;
+            title = destinationTitle.title;
+        }
+
+        // Maybe a reference link like `[foo][bar]`, `[foo][]` or `[foo]`.
+        // Note that even `[foo](` could be a valid link if there's a reference, which is why this is not just an `else`
+        // here.
+        if (destination == null) {
+            // See if there's a link label like `[bar]` or `[]`
+            String ref = parseLinkLabel(scanner);
+            if (ref == null) {
+                scanner.setPosition(afterClose);
+            }
+            String lookup;
+            if ((ref == null || ref.isEmpty()) && !opener.bracketAfter) {
+                // If the second label is empty `[foo][]` or missing `[foo]`, then the first label is the reference.
+                // But it can only be a reference when there's no (unescaped) bracket in it.
+                // If there is, we don't even need to try to look up the reference. This is an optimization.
+                lookup = textSource.getContent();
+            } else {
+                lookup = ref;
+            }
+            label = ref;
+
+            if (lookup != null) {
+                LinkReferenceDefinition definition = context.getLinkReferenceDefinition(lookup);
+                if (definition != null) {
+                    destination = definition.getDestination();
+                    title = definition.getTitle();
+                }
+            }
+        }
+
+        scanner.setPosition(afterClose);
+        return new LinkInfoImpl(marker, openingBracket, textSource, label, destination, title, afterClose);
+    }
+
+    /**
+     * Try to parse an inline link destination/title in parentheses, with the scanner positioned right after the link

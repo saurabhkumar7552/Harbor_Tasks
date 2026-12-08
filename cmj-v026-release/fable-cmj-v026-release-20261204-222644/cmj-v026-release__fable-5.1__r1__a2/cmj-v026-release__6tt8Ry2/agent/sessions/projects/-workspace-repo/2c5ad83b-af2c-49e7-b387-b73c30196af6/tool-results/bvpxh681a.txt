@@ -1,0 +1,1424 @@
+package org.commonmark.internal;
+
+import org.commonmark.internal.util.Parsing;
+import org.commonmark.node.*;
+import org.commonmark.parser.*;
+import org.commonmark.parser.block.*;
+import org.commonmark.parser.delimiter.DelimiterProcessor;
+import org.commonmark.text.Characters;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.Reader;
+import java.util.*;
+
+public class DocumentParser implements ParserState {
+
+    private static final Set<Class<? extends Block>> CORE_FACTORY_TYPES = new LinkedHashSet<>(Arrays.asList(
+            BlockQuote.class,
+            Heading.class,
+            FencedCodeBlock.class,
+            HtmlBlock.class,
+            ThematicBreak.class,
+            ListBlock.class,
+            IndentedCodeBlock.class));
+
+    private static final Map<Class<? extends Block>, BlockParserFactory> NODES_TO_CORE_FACTORIES;
+
+    static {
+        Map<Class<? extends Block>, BlockParserFactory> map = new HashMap<>();
+        map.put(BlockQuote.class, new BlockQuoteParser.Factory());
+        map.put(Heading.class, new HeadingParser.Factory());
+        map.put(FencedCodeBlock.class, new FencedCodeBlockParser.Factory());
+        map.put(HtmlBlock.class, new HtmlBlockParser.Factory());
+        map.put(ThematicBreak.class, new ThematicBreakParser.Factory());
+        map.put(ListBlock.class, new ListBlockParser.Factory());
+        map.put(IndentedCodeBlock.class, new IndentedCodeBlockParser.Factory());
+        NODES_TO_CORE_FACTORIES = Collections.unmodifiableMap(map);
+    }
+
+    private SourceLine line;
+
+    /**
+     * Line index (0-based)
+     */
+    private int lineIndex = -1;
+
+    /**
+     * current index (offset) in input line (0-based)
+     */
+    private int index = 0;
+
+    /**
+     * current column of input line (tab causes column to go to next 4-space tab stop) (0-based)
+     */
+    private int column = 0;
+
+    /**
+     * if the current column is within a tab character (partially consumed tab)
+     */
+    private boolean columnIsInTab;
+
+    private int nextNonSpace = 0;
+    private int nextNonSpaceColumn = 0;
+    private int indent = 0;
+    private boolean blank;
+
+    private final List<BlockParserFactory> blockParserFactories;
+    private final InlineParserFactory inlineParserFactory;
+    private final List<DelimiterProcessor> delimiterProcessors;
+    private final IncludeSourceSpans includeSourceSpans;
+    private final DocumentBlockParser documentBlockParser;
+    private final LinkReferenceDefinitions definitions = new LinkReferenceDefinitions();
+
+    private final List<OpenBlockParser> openBlockParsers = new ArrayList<>();
+    private final List<BlockParser> allBlockParsers = new ArrayList<>();
+
+    public DocumentParser(List<BlockParserFactory> blockParserFactories, InlineParserFactory inlineParserFactory,
+                          List<DelimiterProcessor> delimiterProcessors, IncludeSourceSpans includeSourceSpans) {
+        this.blockParserFactories = blockParserFactories;
+        this.inlineParserFactory = inlineParserFactory;
+        this.delimiterProcessors = delimiterProcessors;
+        this.includeSourceSpans = includeSourceSpans;
+
+        this.documentBlockParser = new DocumentBlockParser();
+        activateBlockParser(new OpenBlockParser(documentBlockParser, 0));
+    }
+
+    public static Set<Class<? extends Block>> getDefaultBlockParserTypes() {
+        return CORE_FACTORY_TYPES;
+    }
+
+    public static List<BlockParserFactory> calculateBlockParserFactories(List<BlockParserFactory> customBlockParserFactories, Set<Class<? extends Block>> enabledBlockTypes) {
+        List<BlockParserFactory> list = new ArrayList<>();
+        // By having the custom factories come first, extensions are able to change behavior of core syntax.
+        list.addAll(customBlockParserFactories);
+        for (Class<? extends Block> blockType : enabledBlockTypes) {
+            list.add(NODES_TO_CORE_FACTORIES.get(blockType));
+        }
+        return list;
+    }
+
+    public static void checkEnabledBlockTypes(Set<Class<? extends Block>> enabledBlockTypes) {
+        for (Class<? extends Block> enabledBlockType : enabledBlockTypes) {
+            if (!NODES_TO_CORE_FACTORIES.containsKey(enabledBlockType)) {
+                throw new IllegalArgumentException("Can't enable block type " + enabledBlockType + ", possible options are: " + NODES_TO_CORE_FACTORIES.keySet());
+            }
+        }
+    }
+
+    /**
+     * The main parsing function. Returns a parsed document AST.
+     */
+    public Document parse(String input) {
+        int lineStart = 0;
+        int lineBreak;
+        while ((lineBreak = Characters.findLineBreak(input, lineStart)) != -1) {
+            String line = input.substring(lineStart, lineBreak);
+            parseLine(line);
+            if (lineBreak + 1 < input.length() && input.charAt(lineBreak) == '\r' && input.charAt(lineBreak + 1) == '\n') {
+                lineStart = lineBreak + 2;
+            } else {
+                lineStart = lineBreak + 1;
+            }
+        }
+        if (input.length() > 0 && (lineStart == 0 || lineStart < input.length())) {
+            String line = input.substring(lineStart);
+            parseLine(line);
+        }
+
+        return finalizeAndProcess();
+    }
+
+    public Document parse(Reader input) throws IOException {
+        BufferedReader bufferedReader;
+        if (input instanceof BufferedReader) {
+            bufferedReader = (BufferedReader) input;
+        } else {
+            bufferedReader = new BufferedReader(input);
+        }
+
+        String line;
+        while ((line = bufferedReader.readLine()) != null) {
+            parseLine(line);
+        }
+
+        return finalizeAndProcess();
+    }
+
+    @Override
+    public SourceLine getLine() {
+        return line;
+    }
+
+    @Override
+    public int getIndex() {
+        return index;
+    }
+
+    @Override
+    public int getNextNonSpaceIndex() {
+        return nextNonSpace;
+    }
+
+    @Override
+    public int getColumn() {
+        return column;
+    }
+
+    @Override
+    public int getIndent() {
+        return indent;
+    }
+
+    @Override
+    public boolean isBlank() {
+        return blank;
+    }
+
+    @Override
+    public BlockParser getActiveBlockParser() {
+        return openBlockParsers.get(openBlockParsers.size() - 1).blockParser;
+    }
+
+    /**
+     * Analyze a line of text and update the document appropriately. We parse markdown text by calling this on each
+     * line of input, then finalizing the document.
+     */
+    private void parseLine(CharSequence ln) {
+        setLine(ln);
+
+        // For each containing block, try to parse the associated line start.
+        // The document will always match, so we can skip the first block parser and start at 1 matches
+        int matches = 1;
+        for (int i = 1; i < openBlockParsers.size(); i++) {
+            OpenBlockParser openBlockParser = openBlockParsers.get(i);
+            BlockParser blockParser = openBlockParser.blockParser;
+            findNextNonSpace();
+
+            BlockContinue result = blockParser.tryContinue(this);
+            if (result instanceof BlockContinueImpl) {
+                BlockContinueImpl blockContinue = (BlockContinueImpl) result;
+                openBlockParser.sourceIndex = getIndex();
+                if (blockContinue.isFinalize()) {
+                    addSourceSpans();
+                    closeBlockParsers(openBlockParsers.size() - i);
+                    return;
+                } else {
+                    if (blockContinue.getNewIndex() != -1) {
+                        setNewIndex(blockContinue.getNewIndex());
+                    } else if (blockContinue.getNewColumn() != -1) {
+                        setNewColumn(blockContinue.getNewColumn());
+                    }
+                    matches++;
+                }
+            } else {
+                break;
+            }
+        }
+
+        int unmatchedBlocks = openBlockParsers.size() - matches;
+        BlockParser blockParser = openBlockParsers.get(matches - 1).blockParser;
+        boolean startedNewBlock = false;
+
+        int lastIndex = index;
+
+        // Unless last matched container is a code block, try new container starts,
+        // adding children to the last matched container:
+        boolean tryBlockStarts = blockParser.getBlock() instanceof Paragraph || blockParser.isContainer();
+        while (tryBlockStarts) {
+            lastIndex = index;
+            findNextNonSpace();
+
+            // this is a little performance optimization:
+            if (isBlank() || (indent < Parsing.CODE_BLOCK_INDENT && Characters.isLetter(this.line.getContent(), nextNonSpace))) {
+                setNewIndex(nextNonSpace);
+                break;
+            }
+
+            BlockStartImpl blockStart = findBlockStart(blockParser);
+            if (blockStart == null) {
+                setNewIndex(nextNonSpace);
+                break;
+            }
+
+            startedNewBlock = true;
+            int sourceIndex = getIndex();
+
+            // We're starting a new block. If we have any previous blocks that need to be closed, we need to do it now.
+            if (unmatchedBlocks > 0) {
+                closeBlockParsers(unmatchedBlocks);
+                unmatchedBlocks = 0;
+            }
+
+            if (blockStart.getNewIndex() != -1) {
+                setNewIndex(blockStart.getNewIndex());
+            } else if (blockStart.getNewColumn() != -1) {
+                setNewColumn(blockStart.getNewColumn());
+            }
+
+            List<SourceSpan> replacedSourceSpans = null;
+            if (blockStart.isReplaceActiveBlockParser()) {
+                Block replacedBlock = prepareActiveBlockParserForReplacement();
+                replacedSourceSpans = replacedBlock.getSourceSpans();
+            }
+
+            for (BlockParser newBlockParser : blockStart.getBlockParsers()) {
+                addChild(new OpenBlockParser(newBlockParser, sourceIndex));
+                if (replacedSourceSpans != null) {
+                    newBlockParser.getBlock().setSourceSpans(replacedSourceSpans);
+                }
+                blockParser = newBlockParser;
+                tryBlockStarts = newBlockParser.isContainer();
+            }
+        }
+
+        // What remains at the offset is a text line. Add the text to the
+        // appropriate block.
+
+        // First check for a lazy paragraph continuation:
+        if (!startedNewBlock && !isBlank() &&
+                getActiveBlockParser().canHaveLazyContinuationLines()) {
+            openBlockParsers.get(openBlockParsers.size() - 1).sourceIndex = lastIndex;
+            // lazy paragraph continuation
+            addLine();
+
+        } else {
+
+            // finalize any blocks not matched
+            if (unmatchedBlocks > 0) {
+                closeBlockParsers(unmatchedBlocks);
+            }
+
+            if (!blockParser.isContainer()) {
+                addLine();
+            } else if (!isBlank()) {
+                // create paragraph container for line
+                ParagraphParser paragraphParser = new ParagraphParser();
+                addChild(new OpenBlockParser(paragraphParser, lastIndex));
+                addLine();
+            } else {
+                // This can happen for a list item like this:
+                // ```
+                // *
+                // list item
+                // ```
+                //
+                // The first line does not start a paragraph yet, but we still want to record source positions.
+                addSourceSpans();
+            }
+        }
+    }
+
+    private void setLine(CharSequence ln) {
+        lineIndex++;
+        index = 0;
+        column = 0;
+        columnIsInTab = false;
+
+        CharSequence lineContent = prepareLine(ln);
+        SourceSpan sourceSpan = null;
+        if (includeSourceSpans != IncludeSourceSpans.NONE) {
+            sourceSpan = SourceSpan.of(lineIndex, 0, lineContent.length());
+        }
+        this.line = SourceLine.of(lineContent, sourceSpan);
+    }
+
+    private void findNextNonSpace() {
+        int i = index;
+        int cols = column;
+
+        blank = true;
+        int length = line.getContent().length();
+        while (i < length) {
+            char c = line.getContent().charAt(i);
+            switch (c) {
+                case ' ':
+                    i++;
+                    cols++;
+                    continue;
+                case '\t':
+                    i++;
+                    cols += (4 - (cols % 4));
+                    continue;
+            }
+            blank = false;
+            break;
+        }
+
+        nextNonSpace = i;
+        nextNonSpaceColumn = cols;
+        indent = nextNonSpaceColumn - column;
+    }
+
+    private void setNewIndex(int newIndex) {
+        if (newIndex >= nextNonSpace) {
+            // We can start from here, no need to calculate tab stops again
+            index = nextNonSpace;
+            column = nextNonSpaceColumn;
+        }
+        int length = line.getContent().length();
+        while (index < newIndex && index != length) {
+            advance();
+        }
+        // If we're going to an index as opposed to a column, we're never within a tab
+        columnIsInTab = false;
+    }
+
+    private void setNewColumn(int newColumn) {
+        if (newColumn >= nextNonSpaceColumn) {
+            // We can start from here, no need to calculate tab stops again
+            index = nextNonSpace;
+            column = nextNonSpaceColumn;
+        }
+        int length = line.getContent().length();
+        while (column < newColumn && index != length) {
+            advance();
+        }
+        if (column > newColumn) {
+            // Last character was a tab and we overshot our target
+            index--;
+            column = newColumn;
+            columnIsInTab = true;
+        } else {
+            columnIsInTab = false;
+        }
+    }
+
+    private void advance() {
+        char c = line.getContent().charAt(index);
+        index++;
+        if (c == '\t') {
+            column += Parsing.columnsToNextTabStop(column);
+        } else {
+            column++;
+        }
+    }
+
+    /**
+     * Add line content to the active block parser. We assume it can accept lines -- that check should be done before
+     * calling this.
+     */
+    private void addLine() {
+        CharSequence content;
+        if (columnIsInTab) {
+            // Our column is in a partially consumed tab. Expand the remaining columns (to the next tab stop) to spaces.
+            int afterTab = index + 1;
+            CharSequence rest = line.getContent().subSequence(afterTab, line.getContent().length());
+            int spaces = Parsing.columnsToNextTabStop(column);
+            StringBuilder sb = new StringBuilder(spaces + rest.length());
+            for (int i = 0; i < spaces; i++) {
+                sb.append(' ');
+            }
+            sb.append(rest);
+            content = sb.toString();
+        } else if (index == 0) {
+            content = line.getContent();
+        } else {
+            content = line.getContent().subSequence(index, line.getContent().length());
+        }
+        SourceSpan sourceSpan = null;
+        if (includeSourceSpans == IncludeSourceSpans.BLOCKS_AND_INLINES) {
+            // Note that if we're in a partially-consumed tab, the length here corresponds to the content but not to the
+            // actual source length. That sounds like a problem, but I haven't found a test case where it matters (yet).
+            sourceSpan = SourceSpan.of(lineIndex, index, content.length());
+        }
+        getActiveBlockParser().addLine(SourceLine.of(content, sourceSpan));
+        addSourceSpans();
+    }
+
+    private void addSourceSpans() {
+        if (includeSourceSpans != IncludeSourceSpans.NONE) {
+            // Don't add source spans for Document itself (it would get the whole source text)
+            for (int i = 1; i < openBlockParsers.size(); i++) {
+                OpenBlockParser openBlockParser = openBlockParsers.get(i);
+                int blockIndex = openBlockParser.sourceIndex;
+                int length = line.getContent().length() - blockIndex;
+                if (length != 0) {
+                    openBlockParser.blockParser.addSourceSpan(SourceSpan.of(lineIndex, blockIndex, length));
+                }
+            }
+        }
+    }
+
+    private BlockStartImpl findBlockStart(BlockParser blockParser) {
+        MatchedBlockParser matchedBlockParser = new MatchedBlockParserImpl(blockParser);
+        for (BlockParserFactory blockParserFactory : blockParserFactories) {
+            BlockStart result = blockParserFactory.tryStart(this, matchedBlockParser);
+            if (result instanceof BlockStartImpl) {
+                return (BlockStartImpl) result;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finalize a block. Close it and do any necessary postprocessing, e.g. setting the content of blocks and
+     * collecting link reference definitions from paragraphs.
+     */
+    private void finalize(BlockParser blockParser) {
+        if (blockParser instanceof ParagraphParser) {
+            addDefinitionsFrom((ParagraphParser) blockParser);
+        }
+
+        blockParser.closeBlock();
+    }
+
+    private void addDefinitionsFrom(ParagraphParser paragraphParser) {
+        for (LinkReferenceDefinition definition : paragraphParser.getDefinitions()) {
+            // Add nodes into document before paragraph.
+            paragraphParser.getBlock().insertBefore(definition);
+
+            definitions.add(definition);
+        }
+    }
+
+    /**
+     * Walk through a block & children recursively, parsing string content into inline content where appropriate.
+     */
+    private void processInlines() {
+        InlineParserContextImpl context = new InlineParserContextImpl(delimiterProcessors, definitions);
+        InlineParser inlineParser = inlineParserFactory.create(context);
+
+        for (BlockParser blockParser : allBlockParsers) {
+            blockParser.parseInlines(inlineParser);
+        }
+    }
+
+    /**
+     * Add block of type tag as a child of the tip. If the tip can't accept children, close and finalize it and try
+     * its parent, and so on until we find a block that can accept children.
+     */
+    private void addChild(OpenBlockParser openBlockParser) {
+        while (!getActiveBlockParser().canContain(openBlockParser.blockParser.getBlock())) {
+            closeBlockParsers(1);
+        }
+
+        getActiveBlockParser().getBlock().appendChild(openBlockParser.blockParser.getBlock());
+        activateBlockParser(openBlockParser);
+    }
+
+    private void activateBlockParser(OpenBlockParser openBlockParser) {
+        openBlockParsers.add(openBlockParser);
+    }
+
+    private OpenBlockParser deactivateBlockParser() {
+        return openBlockParsers.remove(openBlockParsers.size() - 1);
+    }
+
+    private Block prepareActiveBlockParserForReplacement() {
+        // Note that we don't want to parse inlines, as it's getting replaced.
+        BlockParser old = deactivateBlockParser().blockParser;
+
+        if (old instanceof ParagraphParser) {
+            ParagraphParser paragraphParser = (ParagraphParser) old;
+            // Collect any link reference definitions. Note that replacing the active block parser is done after a
+            // block parser got the current paragraph content using MatchedBlockParser#getContentString. In case the
+            // paragraph started with link reference definitions, we parse and strip them before the block parser gets
+            // the content. We want to keep them.
+            // If no replacement happens, we collect the definitions as part of finalizing paragraph blocks.
+            addDefinitionsFrom(paragraphParser);
+        }
+
+        // Do this so that source positions are calculated, which we will carry over to the replacing block.
+        old.closeBlock();
+        old.getBlock().unlink();
+        return old.getBlock();
+    }
+
+    private Document finalizeAndProcess() {
+        closeBlockParsers(openBlockParsers.size());
+        processInlines();
+        return documentBlockParser.getBlock();
+    }
+
+    private void closeBlockParsers(int count) {
+        for (int i = 0; i < count; i++) {
+            BlockParser blockParser = deactivateBlockParser().blockParser;
+            finalize(blockParser);
+            // Remember for inline parsing. Note that a lot of blocks don't need inline parsing. We could have a
+            // separate interface (e.g. BlockParserWithInlines) so that we only have to remember those that actually
+            // have inlines to parse.
+            allBlockParsers.add(blockParser);
+        }
+    }
+
+    /**
+     * Prepares the input line replacing {@code \0}
+     */
+    private static CharSequence prepareLine(CharSequence line) {
+        // Avoid building a new string in the majority of cases (no \0)
+        StringBuilder sb = null;
+        int length = line.length();
+        for (int i = 0; i < length; i++) {
+            char c = line.charAt(i);
+            if (c == '\0') {
+                if (sb == null) {
+                    sb = new StringBuilder(length);
+                    sb.append(line, 0, i);
+                }
+                sb.append('\uFFFD');
+            } else {
+                if (sb != null) {
+                    sb.append(c);
+                }
+            }
+        }
+
+        if (sb != null) {
+            return sb.toString();
+        } else {
+            return line;
+        }
+    }
+
+    private static class MatchedBlockParserImpl implements MatchedBlockParser {
+
+        private final BlockParser matchedBlockParser;
+
+        public MatchedBlockParserImpl(BlockParser matchedBlockParser) {
+            this.matchedBlockParser = matchedBlockParser;
+        }
+
+        @Override
+        public BlockParser getMatchedBlockParser() {
+            return matchedBlockParser;
+        }
+
+        @Override
+        public SourceLines getParagraphLines() {
+            if (matchedBlockParser instanceof ParagraphParser) {
+                ParagraphParser paragraphParser = (ParagraphParser) matchedBlockParser;
+                return paragraphParser.getParagraphLines();
+            }
+            return SourceLines.empty();
+        }
+    }
+
+    private static class OpenBlockParser {
+        private final BlockParser blockParser;
+        private int sourceIndex;
+
+        OpenBlockParser(BlockParser blockParser, int sourceIndex) {
+            this.blockParser = blockParser;
+            this.sourceIndex = sourceIndex;
+        }
+    }
+}
+package org.commonmark.internal;
+
+import org.commonmark.node.Block;
+import org.commonmark.node.LinkReferenceDefinition;
+import org.commonmark.node.Paragraph;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.InlineParser;
+import org.commonmark.parser.SourceLine;
+import org.commonmark.parser.SourceLines;
+import org.commonmark.parser.block.AbstractBlockParser;
+import org.commonmark.parser.block.BlockContinue;
+import org.commonmark.parser.block.ParserState;
+
+import java.util.List;
+
+public class ParagraphParser extends AbstractBlockParser {
+
+    private final Paragraph block = new Paragraph();
+    private final LinkReferenceDefinitionParser linkReferenceDefinitionParser = new LinkReferenceDefinitionParser();
+
+    @Override
+    public boolean canHaveLazyContinuationLines() {
+        return true;
+    }
+
+    @Override
+    public Block getBlock() {
+        return block;
+    }
+
+    @Override
+    public BlockContinue tryContinue(ParserState state) {
+        if (!state.isBlank()) {
+            return BlockContinue.atIndex(state.getIndex());
+        } else {
+            return BlockContinue.none();
+        }
+    }
+
+    @Override
+    public void addLine(SourceLine line) {
+        linkReferenceDefinitionParser.parse(line);
+    }
+
+    @Override
+    public void addSourceSpan(SourceSpan sourceSpan) {
+        // Some source spans might belong to link reference definitions, others to the paragraph.
+        // The parser will handle that.
+        linkReferenceDefinitionParser.addSourceSpan(sourceSpan);
+    }
+
+    @Override
+    public void closeBlock() {
+        if (linkReferenceDefinitionParser.getParagraphLines().isEmpty()) {
+            block.unlink();
+        } else {
+            block.setSourceSpans(linkReferenceDefinitionParser.getParagraphSourceSpans());
+        }
+    }
+
+    @Override
+    public void parseInlines(InlineParser inlineParser) {
+        SourceLines lines = linkReferenceDefinitionParser.getParagraphLines();
+        if (!lines.isEmpty()) {
+            inlineParser.parse(lines, block);
+        }
+    }
+
+    public SourceLines getParagraphLines() {
+        return linkReferenceDefinitionParser.getParagraphLines();
+    }
+
+    public List<LinkReferenceDefinition> getDefinitions() {
+        return linkReferenceDefinitionParser.getDefinitions();
+    }
+}
+package org.commonmark.internal;
+
+import org.commonmark.internal.util.Escaping;
+import org.commonmark.internal.util.LinkScanner;
+import org.commonmark.node.LinkReferenceDefinition;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.SourceLine;
+import org.commonmark.parser.SourceLines;
+import org.commonmark.parser.beta.Position;
+import org.commonmark.parser.beta.Scanner;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Parser for link reference definitions at the beginning of a paragraph.
+ *
+ * @see <a href="https://spec.commonmark.org/0.29/#link-reference-definition">Link reference definitions</a>
+ */
+public class LinkReferenceDefinitionParser {
+
+    private State state = State.START_DEFINITION;
+
+    private final List<SourceLine> paragraphLines = new ArrayList<>();
+    private final List<LinkReferenceDefinition> definitions = new ArrayList<>();
+    private final List<SourceSpan> sourceSpans = new ArrayList<>();
+
+    private StringBuilder label;
+    private String destination;
+    private char titleDelimiter;
+    private StringBuilder title;
+    private boolean referenceValid = false;
+
+    public void parse(SourceLine line) {
+        paragraphLines.add(line);
+        if (state == State.PARAGRAPH) {
+            // We're in a paragraph now. Link reference definitions can only appear at the beginning, so once
+            // we're in a paragraph, there's no going back.
+            return;
+        }
+
+        Scanner scanner = Scanner.of(SourceLines.of(line));
+        while (scanner.hasNext()) {
+            boolean success;
+            switch (state) {
+                case START_DEFINITION: {
+                    success = startDefinition(scanner);
+                    break;
+                }
+                case LABEL: {
+                    success = label(scanner);
+                    break;
+                }
+                case DESTINATION: {
+                    success = destination(scanner);
+                    break;
+                }
+                case START_TITLE: {
+                    success = startTitle(scanner);
+                    break;
+                }
+                case TITLE: {
+                    success = title(scanner);
+                    break;
+                }
+                default: {
+                    throw new IllegalStateException("Unknown parsing state: " + state);
+                }
+            }
+            // Parsing failed, which means we fall back to treating text as a paragraph.
+            if (!success) {
+                state = State.PARAGRAPH;
+                return;
+            }
+        }
+    }
+
+    public void addSourceSpan(SourceSpan sourceSpan) {
+        sourceSpans.add(sourceSpan);
+    }
+
+    /**
+     * @return the lines that are normal paragraph content, without newlines
+     */
+    SourceLines getParagraphLines() {
+        return SourceLines.of(paragraphLines);
+    }
+
+    List<SourceSpan> getParagraphSourceSpans() {
+        return sourceSpans;
+    }
+
+    List<LinkReferenceDefinition> getDefinitions() {
+        finishReference();
+        return definitions;
+    }
+
+    State getState() {
+        return state;
+    }
+
+    private boolean startDefinition(Scanner scanner) {
+        // Finish any outstanding references now. We don't do this earlier because we need addSourceSpan to have been
+        // called before we do it.
+        finishReference();
+
+        scanner.whitespace();
+        if (!scanner.next('[')) {
+            return false;
+        }
+
+        state = State.LABEL;
+        label = new StringBuilder();
+
+        if (!scanner.hasNext()) {
+            label.append('\n');
+        }
+        return true;
+    }
+
+    private boolean label(Scanner scanner) {
+        Position start = scanner.position();
+        if (!LinkScanner.scanLinkLabelContent(scanner)) {
+            return false;
+        }
+
+        label.append(scanner.getSource(start, scanner.position()).getContent());
+
+        if (!scanner.hasNext()) {
+            // label might continue on next line
+            label.append('\n');
+            return true;
+        } else if (scanner.next(']')) {
+            // end of label
+            if (!scanner.next(':')) {
+                return false;
+            }
+
+            // spec: A link label can have at most 999 characters inside the square brackets.
+            if (label.length() > 999) {
+                return false;
+            }
+
+            String normalizedLabel = Escaping.normalizeLabelContent(label.toString());
+            if (normalizedLabel.isEmpty()) {
+                return false;
+            }
+
+            state = State.DESTINATION;
+
+            scanner.whitespace();
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    private boolean destination(Scanner scanner) {
+        scanner.whitespace();
+        Position start = scanner.position();
+        if (!LinkScanner.scanLinkDestination(scanner)) {
+            return false;
+        }
+
+        String rawDestination = scanner.getSource(start, scanner.position()).getContent();
+        destination = rawDestination.startsWith("<") ?
+                rawDestination.substring(1, rawDestination.length() - 1) :
+                rawDestination;
+
+        int whitespace = scanner.whitespace();
+        if (!scanner.hasNext()) {
+            // Destination was at end of line, so this is a valid reference for sure (and maybe a title).
+            // If not at end of line, wait for title to be valid first.
+            referenceValid = true;
+            paragraphLines.clear();
+        } else if (whitespace == 0) {
+            // spec: The title must be separated from the link destination by whitespace
+            return false;
+        }
+
+        state = State.START_TITLE;
+        return true;
+    }
+
+    private boolean startTitle(Scanner scanner) {
+        scanner.whitespace();
+        if (!scanner.hasNext()) {
+            state = State.START_DEFINITION;
+            return true;
+        }
+
+        titleDelimiter = '\0';
+        char c = scanner.peek();
+        switch (c) {
+            case '"':
+            case '\'':
+                titleDelimiter = c;
+                break;
+            case '(':
+                titleDelimiter = ')';
+                break;
+        }
+
+        if (titleDelimiter != '\0') {
+            state = State.TITLE;
+            title = new StringBuilder();
+            scanner.next();
+            if (!scanner.hasNext()) {
+                title.append('\n');
+            }
+        } else {
+            // There might be another reference instead, try that for the same character.
+            state = State.START_DEFINITION;
+        }
+        return true;
+    }
+
+    private boolean title(Scanner scanner) {
+        Position start = scanner.position();
+        if (!LinkScanner.scanLinkTitleContent(scanner, titleDelimiter)) {
+            // Invalid title, stop
+            return false;
+        }
+
+        title.append(scanner.getSource(start, scanner.position()).getContent());
+
+        if (!scanner.hasNext()) {
+            // Title ran until the end of line, so continue on next line (until we find the delimiter)
+            title.append('\n');
+            return true;
+        }
+
+        // Skip delimiter character
+        scanner.next();
+        scanner.whitespace();
+        if (scanner.hasNext()) {
+            // spec: No further non-whitespace characters may occur on the line.
+            return false;
+        }
+        referenceValid = true;
+        paragraphLines.clear();
+
+        // See if there's another definition.
+        state = State.START_DEFINITION;
+        return true;
+    }
+
+    private void finishReference() {
+        if (!referenceValid) {
+            return;
+        }
+
+        String d = Escaping.unescapeString(destination);
+        String t = title != null ? Escaping.unescapeString(title.toString()) : null;
+        LinkReferenceDefinition definition = new LinkReferenceDefinition(label.toString(), d, t);
+        definition.setSourceSpans(sourceSpans);
+        sourceSpans.clear();
+        definitions.add(definition);
+
+        label = null;
+        referenceValid = false;
+        destination = null;
+        title = null;
+    }
+
+    enum State {
+        // Looking for the start of a definition, i.e. `[`
+        START_DEFINITION,
+        // Parsing the label, i.e. `foo` within `[foo]`
+        LABEL,
+        // Parsing the destination, i.e. `/url` in `[foo]: /url`
+        DESTINATION,
+        // Looking for the start of a title, i.e. the first `"` in `[foo]: /url "title"`
+        START_TITLE,
+        // Parsing the content of the title, i.e. `title` in `[foo]: /url "title"`
+        TITLE,
+
+        // End state, no matter what kind of lines we add, they won't be references
+        PARAGRAPH,
+    }
+}
+package org.commonmark.parser;
+
+import org.commonmark.Extension;
+import org.commonmark.internal.DocumentParser;
+import org.commonmark.internal.InlineParserContextImpl;
+import org.commonmark.internal.InlineParserImpl;
+import org.commonmark.internal.LinkReferenceDefinitions;
+import org.commonmark.node.*;
+import org.commonmark.parser.block.BlockParserFactory;
+import org.commonmark.parser.delimiter.DelimiterProcessor;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+
+/**
+ * Parses input text to a tree of nodes.
+ * <p>
+ * Start with the {@link #builder} method, configure the parser and build it. Example:
+ * <pre><code>
+ * Parser parser = Parser.builder().build();
+ * Node document = parser.parse("input text");
+ * </code></pre>
+ */
+public class Parser {
+
+    private final List<BlockParserFactory> blockParserFactories;
+    private final List<DelimiterProcessor> delimiterProcessors;
+    private final InlineParserFactory inlineParserFactory;
+    private final List<PostProcessor> postProcessors;
+    private final IncludeSourceSpans includeSourceSpans;
+
+    private Parser(Builder builder) {
+        this.blockParserFactories = DocumentParser.calculateBlockParserFactories(builder.blockParserFactories, builder.enabledBlockTypes);
+        this.inlineParserFactory = builder.getInlineParserFactory();
+        this.postProcessors = builder.postProcessors;
+        this.delimiterProcessors = builder.delimiterProcessors;
+        this.includeSourceSpans = builder.includeSourceSpans;
+
+        // Try to construct an inline parser. Invalid configuration might result in an exception, which we want to
+        // detect as soon as possible.
+        this.inlineParserFactory.create(new InlineParserContextImpl(delimiterProcessors, new LinkReferenceDefinitions()));
+    }
+
+    /**
+     * Create a new builder for configuring a {@link Parser}.
+     *
+     * @return a builder
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /**
+     * Parse the specified input text into a tree of nodes.
+     * <p>
+     * This method is thread-safe (a new parser state is used for each invocation).
+     *
+     * @param input the text to parse - must not be null
+     * @return the root node
+     */
+    public Node parse(String input) {
+        if (input == null) {
+            throw new NullPointerException("input must not be null");
+        }
+        DocumentParser documentParser = createDocumentParser();
+        Node document = documentParser.parse(input);
+        return postProcess(document);
+    }
+
+    /**
+     * Parse the specified reader into a tree of nodes. The caller is responsible for closing the reader.
+     * <pre><code>
+     * Parser parser = Parser.builder().build();
+     * try (InputStreamReader reader = new InputStreamReader(new FileInputStream("file.md"), StandardCharsets.UTF_8)) {
+     *     Node document = parser.parseReader(reader);
+     *     // ...
+     * }
+     * </code></pre>
+     * Note that if you have a file with a byte order mark (BOM), you need to skip it before handing the reader to this
+     * library. There's existing classes that do that, e.g. see {@code BOMInputStream} in Commons IO.
+     * <p>
+     * This method is thread-safe (a new parser state is used for each invocation).
+     *
+     * @param input the reader to parse - must not be null
+     * @return the root node
+     * @throws IOException when reading throws an exception
+     */
+    public Node parseReader(Reader input) throws IOException {
+        if (input == null) {
+            throw new NullPointerException("input must not be null");
+        }
+
+        DocumentParser documentParser = createDocumentParser();
+        Node document = documentParser.parse(input);
+        return postProcess(document);
+    }
+
+    private DocumentParser createDocumentParser() {
+        return new DocumentParser(blockParserFactories, inlineParserFactory, delimiterProcessors, includeSourceSpans);
+    }
+
+    private Node postProcess(Node document) {
+        for (PostProcessor postProcessor : postProcessors) {
+            document = postProcessor.process(document);
+        }
+        return document;
+    }
+
+    /**
+     * Builder for configuring a {@link Parser}.
+     */
+    public static class Builder {
+        private final List<BlockParserFactory> blockParserFactories = new ArrayList<>();
+        private final List<DelimiterProcessor> delimiterProcessors = new ArrayList<>();
+        private final List<PostProcessor> postProcessors = new ArrayList<>();
+        private Set<Class<? extends Block>> enabledBlockTypes = DocumentParser.getDefaultBlockParserTypes();
+        private InlineParserFactory inlineParserFactory;
+        private IncludeSourceSpans includeSourceSpans = IncludeSourceSpans.NONE;
+
+        /**
+         * @return the configured {@link Parser}
+         */
+        public Parser build() {
+            return new Parser(this);
+        }
+
+        /**
+         * @param extensions extensions to use on this parser
+         * @return {@code this}
+         */
+        public Builder extensions(Iterable<? extends Extension> extensions) {
+            if (extensions == null) {
+                throw new NullPointerException("extensions must not be null");
+            }
+            for (Extension extension : extensions) {
+                if (extension instanceof ParserExtension) {
+                    ParserExtension parserExtension = (ParserExtension) extension;
+                    parserExtension.extend(this);
+                }
+            }
+            return this;
+        }
+
+        /**
+         * Describe the list of markdown features the parser will recognize and parse.
+         * <p>
+         * By default, CommonMark will recognize and parse the following set of "block" elements:
+         * <ul>
+         * <li>{@link Heading} ({@code #})
+         * <li>{@link HtmlBlock} ({@code <html></html>})
+         * <li>{@link ThematicBreak} (Horizontal Rule) ({@code ---})
+         * <li>{@link FencedCodeBlock} ({@code ```})
+         * <li>{@link IndentedCodeBlock}
+         * <li>{@link BlockQuote} ({@code >})
+         * <li>{@link ListBlock} (Ordered / Unordered List) ({@code 1. / *})
+         * </ul>
+         * <p>
+         * To parse only a subset of the features listed above, pass a list of each feature's associated {@link Block} class.
+         * <p>
+         * E.g., to only parse headings and lists:
+         * <pre>
+         *     {@code
+         *     Parser.builder().enabledBlockTypes(new HashSet<>(Arrays.asList(Heading.class, ListBlock.class)));
+         *     }
+         * </pre>
+         *
+         * @param enabledBlockTypes A list of block nodes the parser will parse.
+         * If this list is empty, the parser will not recognize any CommonMark core features.
+         * @return {@code this}
+         */
+        public Builder enabledBlockTypes(Set<Class<? extends Block>> enabledBlockTypes) {
+            if (enabledBlockTypes == null) {
+                throw new NullPointerException("enabledBlockTypes must not be null");
+            }
+            DocumentParser.checkEnabledBlockTypes(enabledBlockTypes);
+            this.enabledBlockTypes = enabledBlockTypes;
+            return this;
+        }
+
+        /**
+         * Whether to calculate {@link org.commonmark.node.SourceSpan} for {@link Node}.
+         * <p>
+         * By default, source spans are disabled.
+         *
+         * @param includeSourceSpans which kind of source spans should be included
+         * @return {@code this}
+         * @since 0.16.0
+         */
+        public Builder includeSourceSpans(IncludeSourceSpans includeSourceSpans) {
+            this.includeSourceSpans = includeSourceSpans;
+            return this;
+        }
+
+        /**
+         * Adds a custom block parser factory.
+         * <p>
+         * Note that custom factories are applied <em>before</em> the built-in factories. This is so that
+         * extensions can change how some syntax is parsed that would otherwise be handled by built-in factories.
+         * "With great power comes great responsibility."
+         *
+         * @param blockParserFactory a block parser factory implementation
+         * @return {@code this}
+         */
+        public Builder customBlockParserFactory(BlockParserFactory blockParserFactory) {
+            if (blockParserFactory == null) {
+                throw new NullPointerException("blockParserFactory must not be null");
+            }
+            blockParserFactories.add(blockParserFactory);
+            return this;
+        }
+
+        /**
+         * Adds a custom delimiter processor.
+         * <p>
+         * Note that multiple delimiter processors with the same characters can be added, as long as they have a
+         * different minimum length. In that case, the processor with the shortest matching length is used. Adding more
+         * than one delimiter processor with the same character and minimum length is invalid.
+         *
+         * @param delimiterProcessor a delimiter processor implementation
+         * @return {@code this}
+         */
+        public Builder customDelimiterProcessor(DelimiterProcessor delimiterProcessor) {
+            if (delimiterProcessor == null) {
+                throw new NullPointerException("delimiterProcessor must not be null");
+            }
+            delimiterProcessors.add(delimiterProcessor);
+            return this;
+        }
+
+        public Builder postProcessor(PostProcessor postProcessor) {
+            if (postProcessor == null) {
+                throw new NullPointerException("postProcessor must not be null");
+            }
+            postProcessors.add(postProcessor);
+            return this;
+        }
+
+        /**
+         * Overrides the parser used for inline markdown processing.
+         * <p>
+         * Provide an implementation of InlineParserFactory which provides a custom inline parser
+         * to modify how the following are parsed:
+         * bold (**)
+         * italic (*)
+         * strikethrough (~~)
+         * backtick quote (`)
+         * link ([title](http://))
+         * image (![alt](http://))
+         * <p>
+         * Note that if this method is not called or the inline parser factory is set to null, then the default
+         * implementation will be used.
+         *
+         * @param inlineParserFactory an inline parser factory implementation
+         * @return {@code this}
+         */
+        public Builder inlineParserFactory(InlineParserFactory inlineParserFactory) {
+            this.inlineParserFactory = inlineParserFactory;
+            return this;
+        }
+
+        private InlineParserFactory getInlineParserFactory() {
+            if (inlineParserFactory != null) {
+                return inlineParserFactory;
+            }
+            return new InlineParserFactory() {
+                @Override
+                public InlineParser create(InlineParserContext inlineParserContext) {
+                    return new InlineParserImpl(inlineParserContext);
+                }
+            };
+        }
+    }
+
+    /**
+     * Extension for {@link Parser}.
+     */
+    public interface ParserExtension extends Extension {
+        void extend(Builder parserBuilder);
+    }
+}
+package org.commonmark.internal;
+
+import org.commonmark.parser.block.BlockParser;
+import org.commonmark.parser.block.BlockStart;
+
+public class BlockStartImpl extends BlockStart {
+
+    private final BlockParser[] blockParsers;
+    private int newIndex = -1;
+    private int newColumn = -1;
+    private boolean replaceActiveBlockParser = false;
+
+    public BlockStartImpl(BlockParser... blockParsers) {
+        this.blockParsers = blockParsers;
+    }
+
+    public BlockParser[] getBlockParsers() {
+        return blockParsers;
+    }
+
+    public int getNewIndex() {
+        return newIndex;
+    }
+
+    public int getNewColumn() {
+        return newColumn;
+    }
+
+    public boolean isReplaceActiveBlockParser() {
+        return replaceActiveBlockParser;
+    }
+
+    @Override
+    public BlockStart atIndex(int newIndex) {
+        this.newIndex = newIndex;
+        return this;
+    }
+
+    @Override
+    public BlockStart atColumn(int newColumn) {
+        this.newColumn = newColumn;
+        return this;
+    }
+
+    @Override
+    public BlockStart replaceActiveBlockParser() {
+        this.replaceActiveBlockParser = true;
+        return this;
+    }
+
+}
+package org.commonmark.parser.block;
+
+import org.commonmark.internal.BlockStartImpl;
+
+/**
+ * Result object for starting parsing of a block, see static methods for constructors.
+ */
+public abstract class BlockStart {
+
+    protected BlockStart() {
+    }
+
+    public static BlockStart none() {
+        return null;
+    }
+
+    public static BlockStart of(BlockParser... blockParsers) {
+        return new BlockStartImpl(blockParsers);
+    }
+
+    public abstract BlockStart atIndex(int newIndex);
+
+    public abstract BlockStart atColumn(int newColumn);
+
+    public abstract BlockStart replaceActiveBlockParser();
+
+}
+package org.commonmark.parser.block;
+
+import org.commonmark.node.Block;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.InlineParser;
+import org.commonmark.parser.SourceLine;
+
+/**
+ * Parser for a specific block node.
+ * <p>
+ * Implementations should subclass {@link AbstractBlockParser} instead of implementing this directly.
+ */
+public interface BlockParser {
+
+    /**
+     * Return true if the block that is parsed is a container (contains other blocks), or false if it's a leaf.
+     */
+    boolean isContainer();
+
+    /**
+     * Return true if the block can have lazy continuation lines.
+     * <p>
+     * Lazy continuation lines are lines that were rejected by this {@link #tryContinue(ParserState)} but didn't match
+     * any other block parsers either.
+     * <p>
+     * If true is returned here, those lines will get added via {@link #addLine(SourceLine)}. For false, the block is
+     * closed instead.
+     */
+    boolean canHaveLazyContinuationLines();
+
+    boolean canContain(Block childBlock);
+
+    Block getBlock();
+
+    BlockContinue tryContinue(ParserState parserState);
+
+    /**
+     * Add the part of a line that belongs to this block parser to parse (i.e. without any container block markers).
+     * Note that the line will only include a {@link SourceLine#getSourceSpan()} if source spans are enabled for inlines.
+     */
+    void addLine(SourceLine line);
+
+    /**
+     * Add a source span of the currently parsed block. The default implementation in {@link AbstractBlockParser} adds
+     * it to the block. Unless you have some complicated parsing where you need to check source positions, you don't
+     * need to override this.
+     *
+     * @since 0.16.0
+     */
+    void addSourceSpan(SourceSpan sourceSpan);
+
+    void closeBlock();
+
+    void parseInlines(InlineParser inlineParser);
+
+}
+package org.commonmark.parser.block;
+
+import org.commonmark.node.Block;
+import org.commonmark.node.SourceSpan;
+import org.commonmark.parser.InlineParser;
+import org.commonmark.parser.SourceLine;
+
+public abstract class AbstractBlockParser implements BlockParser {
+
+    @Override
+    public boolean isContainer() {
+        return false;
+    }
+
+    @Override
+    public boolean canHaveLazyContinuationLines() {
+        return false;
+    }
+
+    @Override
+    public boolean canContain(Block childBlock) {
+        return false;
+    }
+
+    @Override
+    public void addLine(SourceLine line) {
+    }
+
+    @Override
+    public void addSourceSpan(SourceSpan sourceSpan) {
+        getBlock().addSourceSpan(sourceSpan);
+    }
+
+    @Override
+    public void closeBlock() {
+    }
+
+    @Override
+    public void parseInlines(InlineParser inlineParser) {
+    }
+
+}

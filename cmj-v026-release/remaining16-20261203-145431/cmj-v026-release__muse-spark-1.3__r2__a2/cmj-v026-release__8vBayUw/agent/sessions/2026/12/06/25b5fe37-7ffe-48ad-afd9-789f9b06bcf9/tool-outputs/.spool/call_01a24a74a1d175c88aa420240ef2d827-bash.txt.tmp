@@ -1,0 +1,81 @@
+            } else {
+                break;
+            }
+        }
+
+        int unmatchedBlocks = openBlockParsers.size() - matches;
+        BlockParser blockParser = openBlockParsers.get(matches - 1).blockParser;
+        boolean startedNewBlock = false;
+
+        int lastIndex = index;
+
+        // Unless last matched container is a code block, try new container starts,
+        // adding children to the last matched container:
+        boolean tryBlockStarts = blockParser.getBlock() instanceof Paragraph || blockParser.isContainer();
+        while (tryBlockStarts) {
+            lastIndex = index;
+            findNextNonSpace();
+
+            // this is a little performance optimization:
+            if (isBlank() || (indent < Parsing.CODE_BLOCK_INDENT && Characters.isLetter(this.line.getContent(), nextNonSpace))) {
+                setNewIndex(nextNonSpace);
+                break;
+            }
+
+            BlockStartImpl blockStart = findBlockStart(blockParser);
+            if (blockStart == null) {
+                setNewIndex(nextNonSpace);
+                break;
+            }
+
+            startedNewBlock = true;
+            int sourceIndex = getIndex();
+
+            // We're starting a new block. If we have any previous blocks that need to be closed, we need to do it now.
+            if (unmatchedBlocks > 0) {
+                closeBlockParsers(unmatchedBlocks);
+                unmatchedBlocks = 0;
+            }
+
+            if (blockStart.getNewIndex() != -1) {
+                setNewIndex(blockStart.getNewIndex());
+            } else if (blockStart.getNewColumn() != -1) {
+                setNewColumn(blockStart.getNewColumn());
+            }
+
+            List<SourceSpan> replacedSourceSpans = null;
+            if (blockStart.isReplaceActiveBlockParser()) {
+                int linesToRemove = blockStart.getParagraphLinesToRemove();
+                List<SourceSpan> removedSourceSpans = null;
+                boolean paragraphKept = false;
+                if (linesToRemove > 0 && getActiveBlockParser() instanceof ParagraphParser) {
+                    ParagraphParser paragraphParser = (ParagraphParser) getActiveBlockParser();
+                    removedSourceSpans = paragraphParser.removeLines(linesToRemove);
+                    // If paragraph lines remain, the paragraph is kept and the new block is added after it;
+                    // otherwise the (now empty) paragraph is replaced by the new block.
+                    paragraphKept = !paragraphParser.getParagraphLines().isEmpty();
+                }
+                if (!paragraphKept) {
+                    Block replacedBlock = prepareActiveBlockParserForReplacement();
+                    replacedSourceSpans = replacedBlock.getSourceSpans();
+                }
+                if (removedSourceSpans != null && !removedSourceSpans.isEmpty()) {
+                    replacedSourceSpans = removedSourceSpans;
+                }
+            }
+
+            for (BlockParser newBlockParser : blockStart.getBlockParsers()) {
+                addChild(new OpenBlockParser(newBlockParser, sourceIndex));
+                if (replacedSourceSpans != null) {
+                    newBlockParser.getBlock().setSourceSpans(replacedSourceSpans);
+                }
+                blockParser = newBlockParser;
+                tryBlockStarts = newBlockParser.isContainer();
+            }
+        }
+
+        // What remains at the offset is a text line. Add the text to the
+        // appropriate block.
+
+        // First check for a lazy paragraph continuation:
+        if (!startedNewBlock && !isBlank() &&

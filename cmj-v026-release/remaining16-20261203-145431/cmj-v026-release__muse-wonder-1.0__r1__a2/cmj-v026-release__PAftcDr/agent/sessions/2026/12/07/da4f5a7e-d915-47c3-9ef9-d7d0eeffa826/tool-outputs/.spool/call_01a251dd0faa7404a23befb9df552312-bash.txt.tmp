@@ -1,0 +1,306 @@
+199-    }
+200-
+201-    @Override
+202-    public void visit(Emphasis emphasis) {
+203-        html.tag("em", getAttrs(emphasis, "em"));
+204-        visitChildren(emphasis);
+205-        html.tag("/em");
+206-    }
+207-
+208-    @Override
+209-    public void visit(StrongEmphasis strongEmphasis) {
+210-        html.tag("strong", getAttrs(strongEmphasis, "strong"));
+211-        visitChildren(strongEmphasis);
+212-        html.tag("/strong");
+213-    }
+--
+297:    private static class AltTextVisitor extends AbstractVisitor {
+298-
+299-        private final StringBuilder sb = new StringBuilder();
+300-
+301-        String getAltText() {
+302-            return sb.toString();
+303-        }
+304-
+305-        @Override
+306-        public void visit(Text text) {
+307-            sb.append(text.getLiteral());
+308-        }
+309-
+310-        @Override
+311-        public void visit(SoftLineBreak softLineBreak) {
+312-            sb.append('\n');
+313-        }
+314-
+315-        @Override
+316-        public void visit(HardLineBreak hardLineBreak) {
+317-            sb.append('\n');
+318-        }
+319-    }
+320-}
+3:public class ThematicBreak extends Block {
+15:    public String getLiteral() {
+package org.commonmark.ext.gfm.tables.internal;
+
+import org.commonmark.ext.gfm.tables.*;
+import org.commonmark.node.Node;
+import org.commonmark.renderer.NodeRenderer;
+import org.commonmark.renderer.markdown.MarkdownNodeRendererContext;
+import org.commonmark.renderer.markdown.MarkdownWriter;
+import org.commonmark.text.AsciiMatcher;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The Table node renderer that is needed for rendering GFM tables (GitHub Flavored Markdown) to text content.
+ */
+public class TableMarkdownNodeRenderer extends TableNodeRenderer implements NodeRenderer {
+    private final MarkdownWriter writer;
+    private final MarkdownNodeRendererContext context;
+
+    private final AsciiMatcher pipe = AsciiMatcher.builder().c('|').build();
+
+    private final List<TableCell.Alignment> columns = new ArrayList<>();
+
+    public TableMarkdownNodeRenderer(MarkdownNodeRendererContext context) {
+        this.writer = context.getWriter();
+        this.context = context;
+    }
+
+    @Override
+    protected void renderBlock(TableBlock node) {
+        columns.clear();
+        writer.pushTight(true);
+        renderChildren(node);
+        writer.popTight();
+        writer.block();
+    }
+
+    @Override
+    protected void renderHead(TableHead node) {
+        renderChildren(node);
+        for (TableCell.Alignment columnAlignment : columns) {
+            writer.raw('|');
+            if (columnAlignment == TableCell.Alignment.LEFT) {
+                writer.raw(":---");
+            } else if (columnAlignment == TableCell.Alignment.RIGHT) {
+                writer.raw("---:");
+            } else if (columnAlignment == TableCell.Alignment.CENTER) {
+                writer.raw(":---:");
+            } else {
+                writer.raw("---");
+            }
+        }
+        writer.raw("|");
+        writer.block();
+    }
+
+    @Override
+    protected void renderBody(TableBody node) {
+        renderChildren(node);
+    }
+
+    @Override
+    protected void renderRow(TableRow node) {
+        renderChildren(node);
+        // Trailing | at the end of the line
+        writer.raw("|");
+        writer.block();
+    }
+
+    @Override
+    protected void renderCell(TableCell node) {
+        if (node.getParent() != null && node.getParent().getParent() instanceof TableHead) {
+            columns.add(node.getAlignment());
+        }
+        writer.raw("|");
+        writer.pushRawEscape(pipe);
+        renderChildren(node);
+        writer.popRawEscape();
+    }
+
+    private void renderChildren(Node parent) {
+        Node node = parent.getFirstChild();
+        while (node != null) {
+            Node next = node.getNext();
+            context.render(node);
+            node = next;
+        }
+    }
+}
+package org.commonmark.ext.gfm.tables.internal;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+import org.commonmark.ext.gfm.tables.TableBlock;
+import org.commonmark.ext.gfm.tables.TableBody;
+import org.commonmark.ext.gfm.tables.TableCell;
+import org.commonmark.ext.gfm.tables.TableHead;
+import org.commonmark.ext.gfm.tables.TableRow;
+import org.commonmark.node.Node;
+import org.commonmark.renderer.NodeRenderer;
+
+abstract class TableNodeRenderer implements NodeRenderer {
+
+    @Override
+    public Set<Class<? extends Node>> getNodeTypes() {
+        return new HashSet<>(Arrays.asList(
+                TableBlock.class,
+                TableHead.class,
+                TableBody.class,
+                TableRow.class,
+                TableCell.class
+        ));
+    }
+
+    @Override
+    public void render(Node node) {
+        if (node instanceof TableBlock) {
+            renderBlock((TableBlock) node);
+        } else if (node instanceof TableHead) {
+            renderHead((TableHead) node);
+        } else if (node instanceof TableBody) {
+            renderBody((TableBody) node);
+        } else if (node instanceof TableRow) {
+            renderRow((TableRow) node);
+        } else if (node instanceof TableCell) {
+            renderCell((TableCell) node);
+        }
+    }
+
+    protected abstract void renderBlock(TableBlock node);
+
+    protected abstract void renderHead(TableHead node);
+
+    protected abstract void renderBody(TableBody node);
+
+    protected abstract void renderRow(TableRow node);
+
+    protected abstract void renderCell(TableCell node);
+}
+commonmark/src/main/java/org/commonmark/internal/renderer/text/ListHolder.java:24:    public String getIndent() {
+commonmark/src/main/java/org/commonmark/internal/renderer/text/OrderedListHolder.java:5:public class OrderedListHolder extends ListHolder {
+commonmark/src/main/java/org/commonmark/internal/renderer/text/OrderedListHolder.java:19:    public int getCounter() {
+package org.commonmark.node;
+
+public abstract class CustomNode extends Node {
+    @Override
+    public void accept(Visitor visitor) {
+        visitor.visit(this);
+    }
+}
+package org.commonmark.node;
+
+public abstract class CustomBlock extends Block {
+
+    @Override
+    public void accept(Visitor visitor) {
+        visitor.visit(this);
+    }
+}
+package org.commonmark.node;
+
+/**
+ * Abstract visitor that visits all children by default.
+ * <p>
+ * Can be used to only process certain nodes. If you override a method and want visiting to descend into children,
+ * call {@link #visitChildren}.
+ */
+public abstract class AbstractVisitor implements Visitor {
+
+    @Override
+    public void visit(BlockQuote blockQuote) {
+        visitChildren(blockQuote);
+    }
+
+    @Override
+    public void visit(BulletList bulletList) {
+        visitChildren(bulletList);
+    }
+
+    @Override
+    public void visit(Code code) {
+        visitChildren(code);
+    }
+
+    @Override
+    public void visit(Document document) {
+        visitChildren(document);
+    }
+
+    @Override
+    public void visit(Emphasis emphasis) {
+        visitChildren(emphasis);
+    }
+
+    @Override
+    public void visit(FencedCodeBlock fencedCodeBlock) {
+        visitChildren(fencedCodeBlock);
+    }
+
+    @Override
+    public void visit(HardLineBreak hardLineBreak) {
+        visitChildren(hardLineBreak);
+    }
+
+    @Override
+    public void visit(Heading heading) {
+        visitChildren(heading);
+    }
+
+    @Override
+    public void visit(ThematicBreak thematicBreak) {
+        visitChildren(thematicBreak);
+    }
+
+    @Override
+    public void visit(HtmlInline htmlInline) {
+        visitChildren(htmlInline);
+    }
+
+    @Override
+    public void visit(HtmlBlock htmlBlock) {
+        visitChildren(htmlBlock);
+    }
+
+    @Override
+    public void visit(Image image) {
+        visitChildren(image);
+    }
+
+    @Override
+    public void visit(IndentedCodeBlock indentedCodeBlock) {
+        visitChildren(indentedCodeBlock);
+    }
+
+    @Override
+    public void visit(Link link) {
+        visitChildren(link);
+    }
+
+    @Override
+    public void visit(ListItem listItem) {
+        visitChildren(listItem);
+    }
+
+    @Override
+    public void visit(OrderedList orderedList) {
+        visitChildren(orderedList);
+    }
+
+    @Override
+    public void visit(Paragraph paragraph) {
+        visitChildren(paragraph);
+    }
+
+    @Override
+    public void visit(SoftLineBreak softLineBreak) {
+        visitChildren(softLineBreak);
+    }
+
+    @Override
+    public void visit(StrongEmphasis strongEmphasis) {
+        visitChildren(strongEmphasis);

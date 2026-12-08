@@ -1,0 +1,153 @@
+package org.commonmark.node;
+
+public class ThematicBreak extends Block {
+
+    private String literal;
+
+    @Override
+    public void accept(Visitor visitor) {
+        visitor.visit(this);
+    }
+
+    /**
+     * @return the source literal that represents this node, if available
+     */
+    public String getLiteral() {
+        return literal;
+    }
+
+    public void setLiteral(String literal) {
+        this.literal = literal;
+    }
+}
+7:public class ThematicBreakParser extends AbstractBlockParser {
+8-
+9-    private final ThematicBreak block = new ThematicBreak();
+10-
+11:    public ThematicBreakParser(String literal) {
+12-        block.setLiteral(literal);
+13-    }
+14-
+15-    @Override
+16-    public Block getBlock() {
+17-        return block;
+18-    }
+19-
+20-    @Override
+21-    public BlockContinue tryContinue(ParserState state) {
+22-        // a horizontal rule can never container > 1 line, so fail to match
+23-        return BlockContinue.none();
+24-    }
+25-
+26-    public static class Factory extends AbstractBlockParserFactory {
+27-
+28-        @Override
+29-        public BlockStart tryStart(ParserState state, MatchedBlockParser matchedBlockParser) {
+30-            if (state.getIndent() >= 4) {
+31-                return BlockStart.none();
+32-            }
+33-            int nextNonSpace = state.getNextNonSpaceIndex();
+34-            CharSequence line = state.getLine().getContent();
+35-            if (isThematicBreak(line, nextNonSpace)) {
+36-                var literal = String.valueOf(line.subSequence(state.getIndex(), line.length()));
+37:                return BlockStart.of(new ThematicBreakParser(literal)).atIndex(line.length());
+38-            } else {
+39-                return BlockStart.none();
+40-            }
+41-        }
+42-    }
+43-
+44-    // spec: A line consisting of 0-3 spaces of indentation, followed by a sequence of three or more matching -, _, or *
+45-    // characters, each followed optionally by any number of spaces, forms a thematic break.
+46-    private static boolean isThematicBreak(CharSequence line, int index) {
+47-        int dashes = 0;
+48-        int underscores = 0;
+49-        int asterisks = 0;
+50-        int length = line.length();
+51-        for (int i = index; i < length; i++) {
+52-            switch (line.charAt(i)) {
+53-                case '-':
+54-                    dashes++;
+55-                    break;
+56-                case '_':
+11:public class MarkdownWriter {
+12-
+13-    private final Appendable buffer;
+14-
+15-    private int blockSeparator = 0;
+16-    private char lastChar;
+17-    private boolean atLineStart = true;
+18-
+19-    // Stacks of settings that affect various rendering behaviors. The common pattern here is that callers use "push" to
+20-    // change a setting, render some nodes, and then "pop" the setting off the stack again to restore previous state.
+21-    private final LinkedList<String> prefixes = new LinkedList<>();
+22-    private final LinkedList<Boolean> tight = new LinkedList<>();
+23-    private final LinkedList<CharMatcher> rawEscapes = new LinkedList<>();
+24-
+25-    public MarkdownWriter(Appendable out) {
+26-        buffer = out;
+27-    }
+28-
+29-    /**
+30-     * Write the supplied string (raw/unescaped except if {@link #pushRawEscape} was used).
+31-     */
+32-    public void raw(String s) {
+33-        flushBlockSeparator();
+34-        write(s, null);
+35-    }
+36-
+37-    /**
+38-     * Write the supplied character (raw/unescaped except if {@link #pushRawEscape} was used).
+39-     */
+40-    public void raw(char c) {
+41-        flushBlockSeparator();
+42-        write(c);
+43-    }
+44-
+45-    /**
+46-     * Write the supplied string with escaping.
+47-     *
+48-     * @param s      the string to write
+49-     * @param escape which characters to escape
+50-     */
+51-    public void text(String s, CharMatcher escape) {
+52-        if (s.isEmpty()) {
+53-            return;
+54-        }
+55-        flushBlockSeparator();
+56-        write(s, escape);
+57-
+58-        lastChar = s.charAt(s.length() - 1);
+59-        atLineStart = false;
+60-    }
+61-
+62-    /**
+63-     * Write a newline (line terminator).
+64-     */
+65-    public void line() {
+66-        write('\n');
+67-        writePrefixes();
+68-        atLineStart = true;
+69-    }
+70-
+71-    /**
+72-     * Enqueue a block separator to be written before the next text is written. Block separators are not written
+73-     * straight away because if there are no more blocks to write we don't want a separator (at the end of the document).
+74-     */
+75-    public void block() {
+76-        // Remember whether this should be a tight or loose separator now because tight could get changed in between
+77-        // this and the next flush.
+78-        blockSeparator = isTight() ? 1 : 2;
+79-        atLineStart = true;
+80-    }
+81-
+82-    /**
+83-     * Push a prefix onto the top of the stack. All prefixes are written at the beginning of each line, until the
+84-     * prefix is popped again.
+85-     *
+86-     * @param prefix the raw prefix string
+87-     */
+88-    public void pushPrefix(String prefix) {
+89-        prefixes.addLast(prefix);
+90-    }
+91-

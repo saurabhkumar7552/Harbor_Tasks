@@ -1,0 +1,400 @@
+package org.commonmark.renderer.markdown;
+
+import org.commonmark.Extension;
+import org.commonmark.internal.renderer.NodeRendererMap;
+import org.commonmark.node.Node;
+import org.commonmark.renderer.NodeRenderer;
+import org.commonmark.renderer.Renderer;
+
+import java.util.*;
+
+/**
+ * Renders nodes to Markdown (CommonMark syntax); use {@link #builder()} to create a renderer.
+ * <p>
+ * Note that it doesn't currently preserve the exact syntax of the original input Markdown (if any):
+ * <ul>
+ *     <li>Headings are output as ATX headings if possible (multi-line headings need Setext headings)</li>
+ *     <li>Links are always rendered as inline links (no support for reference links yet)</li>
+ *     <li>Escaping might be over-eager, e.g. a plain {@code *} might be escaped
+ *     even though it doesn't need to be in that particular context</li>
+ *     <li>Leading whitespace in paragraphs is not preserved</li>
+ * </ul>
+ * However, it should produce Markdown that is semantically equivalent to the input, i.e. if the Markdown was parsed
+ * again and compared against the original AST, it should be the same (minus bugs).
+ */
+public class MarkdownRenderer implements Renderer {
+
+    private final List<MarkdownNodeRendererFactory> nodeRendererFactories;
+
+    private MarkdownRenderer(Builder builder) {
+        this.nodeRendererFactories = new ArrayList<>(builder.nodeRendererFactories.size() + 1);
+        this.nodeRendererFactories.addAll(builder.nodeRendererFactories);
+        // Add as last. This means clients can override the rendering of core nodes if they want.
+        this.nodeRendererFactories.add(new MarkdownNodeRendererFactory() {
+            @Override
+            public NodeRenderer create(MarkdownNodeRendererContext context) {
+                return new CoreMarkdownNodeRenderer(context);
+            }
+
+            @Override
+            public Set<Character> getSpecialCharacters() {
+                return Collections.emptySet();
+            }
+        });
+    }
+
+    /**
+     * Create a new builder for configuring a {@link MarkdownRenderer}.
+     *
+     * @return a builder
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    @Override
+    public void render(Node node, Appendable output) {
+        RendererContext context = new RendererContext(new MarkdownWriter(output));
+        context.render(node);
+    }
+
+    @Override
+    public String render(Node node) {
+        StringBuilder sb = new StringBuilder();
+        render(node, sb);
+        return sb.toString();
+    }
+
+    /**
+     * Builder for configuring a {@link MarkdownRenderer}. See methods for default configuration.
+     */
+    public static class Builder {
+
+        private final List<MarkdownNodeRendererFactory> nodeRendererFactories = new ArrayList<>();
+
+        /**
+         * @return the configured {@link MarkdownRenderer}
+         */
+        public MarkdownRenderer build() {
+            return new MarkdownRenderer(this);
+        }
+
+        /**
+         * Add a factory for instantiating a node renderer (done when rendering). This allows to override the rendering
+         * of node types or define rendering for custom node types.
+         * <p>
+         * If multiple node renderers for the same node type are created, the one from the factory that was added first
+         * "wins". (This is how the rendering for core node types can be overridden; the default rendering comes last.)
+         *
+         * @param nodeRendererFactory the factory for creating a node renderer
+         * @return {@code this}
+         */
+        public Builder nodeRendererFactory(MarkdownNodeRendererFactory nodeRendererFactory) {
+            this.nodeRendererFactories.add(nodeRendererFactory);
+            return this;
+        }
+
+        /**
+         * @param extensions extensions to use on this renderer
+         * @return {@code this}
+         */
+        public Builder extensions(Iterable<? extends Extension> extensions) {
+            for (Extension extension : extensions) {
+                if (extension instanceof MarkdownRendererExtension) {
+                    MarkdownRendererExtension markdownRendererExtension = (MarkdownRendererExtension) extension;
+                    markdownRendererExtension.extend(this);
+                }
+            }
+            return this;
+        }
+    }
+
+    /**
+     * Extension for {@link MarkdownRenderer} for rendering custom nodes.
+     */
+    public interface MarkdownRendererExtension extends Extension {
+
+        /**
+         * Extend Markdown rendering, usually by registering custom node renderers using {@link Builder#nodeRendererFactory}.
+         *
+         * @param rendererBuilder the renderer builder to extend
+         */
+        void extend(Builder rendererBuilder);
+    }
+
+    private class RendererContext implements MarkdownNodeRendererContext {
+        private final MarkdownWriter writer;
+        private final NodeRendererMap nodeRendererMap = new NodeRendererMap();
+        private final Set<Character> additionalTextEscapes;
+
+        private RendererContext(MarkdownWriter writer) {
+            // Set fields that are used by interface
+            this.writer = writer;
+            Set<Character> escapes = new HashSet<Character>();
+            for (MarkdownNodeRendererFactory factory : nodeRendererFactories) {
+                escapes.addAll(factory.getSpecialCharacters());
+            }
+            additionalTextEscapes = Collections.unmodifiableSet(escapes);
+
+            // The first node renderer for a node type "wins".
+            for (int i = nodeRendererFactories.size() - 1; i >= 0; i--) {
+                MarkdownNodeRendererFactory nodeRendererFactory = nodeRendererFactories.get(i);
+                // Pass in this as context here, which uses the fields set above
+                NodeRenderer nodeRenderer = nodeRendererFactory.create(this);
+                nodeRendererMap.add(nodeRenderer);
+            }
+        }
+
+        @Override
+        public MarkdownWriter getWriter() {
+            return writer;
+        }
+
+        @Override
+        public void render(Node node) {
+            nodeRendererMap.render(node);
+        }
+
+        @Override
+        public Set<Character> getSpecialCharacters() {
+            return additionalTextEscapes;
+        }
+    }
+}
+package org.commonmark.renderer.html;
+
+import org.commonmark.node.*;
+import org.commonmark.renderer.NodeRenderer;
+
+import java.util.*;
+
+/**
+ * The node renderer that renders all the core nodes (comes last in the order of node renderers).
+ */
+public class CoreHtmlNodeRenderer extends AbstractVisitor implements NodeRenderer {
+
+    protected final HtmlNodeRendererContext context;
+    private final HtmlWriter html;
+
+    public CoreHtmlNodeRenderer(HtmlNodeRendererContext context) {
+        this.context = context;
+        this.html = context.getWriter();
+    }
+
+    @Override
+    public Set<Class<? extends Node>> getNodeTypes() {
+        return new HashSet<>(Arrays.asList(
+                Document.class,
+                Heading.class,
+                Paragraph.class,
+                BlockQuote.class,
+                BulletList.class,
+                FencedCodeBlock.class,
+                HtmlBlock.class,
+                ThematicBreak.class,
+                IndentedCodeBlock.class,
+                Link.class,
+                ListItem.class,
+                OrderedList.class,
+                Image.class,
+                Emphasis.class,
+                StrongEmphasis.class,
+                Text.class,
+                Code.class,
+                HtmlInline.class,
+                SoftLineBreak.class,
+                HardLineBreak.class
+        ));
+    }
+
+    @Override
+    public void render(Node node) {
+        node.accept(this);
+    }
+
+    @Override
+    public void visit(Document document) {
+        // No rendering itself
+        visitChildren(document);
+    }
+
+    @Override
+    public void visit(Heading heading) {
+        String htag = "h" + heading.getLevel();
+        html.line();
+        html.tag(htag, getAttrs(heading, htag));
+        visitChildren(heading);
+        html.tag('/' + htag);
+        html.line();
+    }
+
+    @Override
+    public void visit(Paragraph paragraph) {
+        boolean inTightList = isInTightList(paragraph);
+        if (!inTightList) {
+            html.line();
+            html.tag("p", getAttrs(paragraph, "p"));
+        }
+        visitChildren(paragraph);
+        if (!inTightList) {
+            html.tag("/p");
+            html.line();
+        }
+    }
+
+    @Override
+    public void visit(BlockQuote blockQuote) {
+        html.line();
+        html.tag("blockquote", getAttrs(blockQuote, "blockquote"));
+        html.line();
+        visitChildren(blockQuote);
+        html.line();
+        html.tag("/blockquote");
+        html.line();
+    }
+
+    @Override
+    public void visit(BulletList bulletList) {
+        renderListBlock(bulletList, "ul", getAttrs(bulletList, "ul"));
+    }
+
+    @Override
+    public void visit(FencedCodeBlock fencedCodeBlock) {
+        String literal = fencedCodeBlock.getLiteral();
+        Map<String, String> attributes = new LinkedHashMap<>();
+        String info = fencedCodeBlock.getInfo();
+        if (info != null && !info.isEmpty()) {
+            int space = info.indexOf(" ");
+            String language;
+            if (space == -1) {
+                language = info;
+            } else {
+                language = info.substring(0, space);
+            }
+            attributes.put("class", "language-" + language);
+        }
+        renderCodeBlock(literal, fencedCodeBlock, attributes);
+    }
+
+    @Override
+    public void visit(HtmlBlock htmlBlock) {
+        html.line();
+        if (context.shouldEscapeHtml()) {
+            html.tag("p", getAttrs(htmlBlock, "p"));
+            html.text(htmlBlock.getLiteral());
+            html.tag("/p");
+        } else {
+            html.raw(htmlBlock.getLiteral());
+        }
+        html.line();
+    }
+
+    @Override
+    public void visit(ThematicBreak thematicBreak) {
+        html.line();
+        html.tag("hr", getAttrs(thematicBreak, "hr"), true);
+        html.line();
+    }
+
+    @Override
+    public void visit(IndentedCodeBlock indentedCodeBlock) {
+        renderCodeBlock(indentedCodeBlock.getLiteral(), indentedCodeBlock, Collections.<String, String>emptyMap());
+    }
+
+    @Override
+    public void visit(Link link) {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        String url = link.getDestination();
+
+        if (context.shouldSanitizeUrls()) {
+            url = context.urlSanitizer().sanitizeLinkUrl(url);
+            attrs.put("rel", "nofollow");
+        }
+
+        url = context.encodeUrl(url);
+        attrs.put("href", url);
+        if (link.getTitle() != null) {
+            attrs.put("title", link.getTitle());
+        }
+        html.tag("a", getAttrs(link, "a", attrs));
+        visitChildren(link);
+        html.tag("/a");
+    }
+
+    @Override
+    public void visit(ListItem listItem) {
+        html.tag("li", getAttrs(listItem, "li"));
+        visitChildren(listItem);
+        html.tag("/li");
+        html.line();
+    }
+
+    @Override
+    public void visit(OrderedList orderedList) {
+        int start = orderedList.getMarkerStartNumber() != null ? orderedList.getMarkerStartNumber() : 1;
+        Map<String, String> attrs = new LinkedHashMap<>();
+        if (start != 1) {
+            attrs.put("start", String.valueOf(start));
+        }
+        renderListBlock(orderedList, "ol", getAttrs(orderedList, "ol", attrs));
+    }
+
+    @Override
+    public void visit(Image image) {
+        String url = image.getDestination();
+
+        AltTextVisitor altTextVisitor = new AltTextVisitor();
+        image.accept(altTextVisitor);
+        String altText = altTextVisitor.getAltText();
+
+        Map<String, String> attrs = new LinkedHashMap<>();
+        if (context.shouldSanitizeUrls()) {
+            url = context.urlSanitizer().sanitizeImageUrl(url);
+        }
+
+        attrs.put("src", context.encodeUrl(url));
+        attrs.put("alt", altText);
+        if (image.getTitle() != null) {
+            attrs.put("title", image.getTitle());
+        }
+
+        html.tag("img", getAttrs(image, "img", attrs), true);
+    }
+
+    @Override
+    public void visit(Emphasis emphasis) {
+        html.tag("em", getAttrs(emphasis, "em"));
+        visitChildren(emphasis);
+        html.tag("/em");
+    }
+
+    @Override
+    public void visit(StrongEmphasis strongEmphasis) {
+        html.tag("strong", getAttrs(strongEmphasis, "strong"));
+        visitChildren(strongEmphasis);
+        html.tag("/strong");
+    }
+
+    @Override
+    public void visit(Text text) {
+        html.text(text.getLiteral());
+    }
+
+    @Override
+    public void visit(Code code) {
+        html.tag("code", getAttrs(code, "code"));
+        html.text(code.getLiteral());
+        html.tag("/code");
+    }
+
+    @Override
+    public void visit(HtmlInline htmlInline) {
+        if (context.shouldEscapeHtml()) {
+            html.text(htmlInline.getLiteral());
+        } else {
+            html.raw(htmlInline.getLiteral());
+        }
+    }
+
+    @Override
+    public void visit(SoftLineBreak softLineBreak) {

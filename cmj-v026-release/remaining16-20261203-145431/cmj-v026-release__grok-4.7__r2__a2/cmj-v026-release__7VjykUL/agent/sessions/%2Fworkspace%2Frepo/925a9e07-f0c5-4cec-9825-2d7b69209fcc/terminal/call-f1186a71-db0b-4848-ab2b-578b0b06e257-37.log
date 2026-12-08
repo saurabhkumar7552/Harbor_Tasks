@@ -1,0 +1,131 @@
+            Position contentPosition = scanner.position();
+            Text node = text(scanner.getSource(start, contentPosition));
+
+            // Add entry to stack for this opener
+            addBracket(Bracket.image(node, start, contentPosition, lastBracket, lastDelimiter));
+            return node;
+        } else {
+            return text(scanner.getSource(start, scanner.position()));
+        }
+    }
+
+    /**
+     * Try to match close bracket against an opening in the delimiter stack. Return either a link or image, or a
+     * plain [ character. If there is a matching delimiter, remove it from the delimiter stack.
+     */
+    private Node parseCloseBracket() {
+        Position beforeClose = scanner.position();
+        scanner.next();
+        Position afterClose = scanner.position();
+
+        // Get previous `[` or `![`
+        Bracket opener = lastBracket;
+        if (opener == null) {
+            // No matching opener, just return a literal.
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+
+        if (!opener.allowed) {
+            // Matching opener but it's not allowed, just return a literal.
+            removeLastBracket();
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+
+        // Check to see if we have a link/image
+        String dest = null;
+        String title = null;
+
+        // Maybe a inline link like `[foo](/uri "title")`
+        if (scanner.next('(')) {
+            scanner.whitespace();
+            dest = parseLinkDestination(scanner);
+            if (dest == null) {
+                scanner.setPosition(afterClose);
+            } else {
+                int whitespace = scanner.whitespace();
+                // title needs a whitespace before
+                if (whitespace >= 1) {
+                    title = parseLinkTitle(scanner);
+                    scanner.whitespace();
+                }
+                if (!scanner.next(')')) {
+                    // Don't have a closing `)`, so it's not a destination and title -> reset.
+                    // Note that something like `[foo](` could be valid, `(` will just be text.
+                    scanner.setPosition(afterClose);
+                    dest = null;
+                    title = null;
+                }
+            }
+        }
+
+        // Maybe a reference link like `[foo][bar]`, `[foo][]` or `[foo]`.
+        // Note that even `[foo](` could be a valid link if there's a reference, which is why this is not just an `else`
+        // here.
+        if (dest == null) {
+            // See if there's a link label like `[bar]` or `[]`
+            String ref = parseLinkLabel(scanner);
+            if (ref == null) {
+                scanner.setPosition(afterClose);
+            }
+            if ((ref == null || ref.isEmpty()) && !opener.bracketAfter) {
+                // If the second label is empty `[foo][]` or missing `[foo]`, then the first label is the reference.
+                // But it can only be a reference when there's no (unescaped) bracket in it.
+                // If there is, we don't even need to try to look up the reference. This is an optimization.
+                ref = scanner.getSource(opener.contentPosition, beforeClose).getContent();
+            }
+
+            if (ref != null) {
+                LinkReferenceDefinition definition = context.getLinkReferenceDefinition(ref);
+                if (definition != null) {
+                    dest = definition.getDestination();
+                    title = definition.getTitle();
+                }
+            }
+        }
+
+        if (dest != null) {
+            // If we got here, we have a link or image
+            Node linkOrImage = opener.image ? new Image(dest, title) : new Link(dest, title);
+
+            // Add all nodes between the opening bracket and now (closing bracket) as child nodes of the link
+            Node node = opener.node.getNext();
+            while (node != null) {
+                Node next = node.getNext();
+                linkOrImage.appendChild(node);
+                node = next;
+            }
+
+            if (includeSourceSpans) {
+                linkOrImage.setSourceSpans(scanner.getSource(opener.markerPosition, scanner.position()).getSourceSpans());
+            }
+
+            // Process delimiters such as emphasis inside link/image
+            processDelimiters(opener.previousDelimiter);
+            mergeChildTextNodes(linkOrImage);
+            // We don't need the corresponding text node anymore, we turned it into a link/image node
+            opener.node.unlink();
+            removeLastBracket();
+
+            // Links within links are not allowed. We found this link, so there can be no other link around it.
+            if (!opener.image) {
+                Bracket bracket = lastBracket;
+                while (bracket != null) {
+                    if (!bracket.image) {
+                        // Disallow link opener. It will still get matched, but will not result in a link.
+                        bracket.allowed = false;
+                    }
+                    bracket = bracket.previous;
+                }
+            }
+
+            return linkOrImage;
+
+        } else {
+            // No link or image, parse just the bracket as text and continue
+            removeLastBracket();
+
+            scanner.setPosition(afterClose);
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+    }
+

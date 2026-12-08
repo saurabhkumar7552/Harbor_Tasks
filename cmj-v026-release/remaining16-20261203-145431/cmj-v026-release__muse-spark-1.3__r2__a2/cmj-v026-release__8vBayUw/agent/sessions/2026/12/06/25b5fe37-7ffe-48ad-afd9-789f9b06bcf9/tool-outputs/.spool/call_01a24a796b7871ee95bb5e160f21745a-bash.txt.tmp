@@ -1,0 +1,51 @@
+        } else {
+            return text(scanner.getSource(start, scanner.position()));
+        }
+    }
+
+    /**
+     * Try to match close bracket against an opening in the delimiter stack. Return either a link or image, or a
+     * plain [ character. If there is a matching delimiter, remove it from the delimiter stack.
+     */
+    private Node parseCloseBracket() {
+        Position beforeClose = scanner.position();
+        scanner.next();
+        Position afterClose = scanner.position();
+
+        // Get previous `[` or `![`
+        Bracket opener = lastBracket;
+        if (opener == null) {
+            // No matching opener, just return a literal.
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+
+        if (!opener.allowed) {
+            // Matching opener but it's not allowed, just return a literal.
+            removeLastBracket();
+            return text(scanner.getSource(beforeClose, afterClose));
+        }
+
+        LinkInfo linkInfo = createLinkInfo(opener, beforeClose, afterClose);
+        for (LinkProcessor linkProcessor : linkProcessors) {
+            scanner.setPosition(afterClose);
+            LinkResult linkResult = linkProcessor.process(linkInfo, scanner, context);
+            if (linkResult instanceof LinkResultImpl) {
+                LinkResultImpl result = (LinkResultImpl) linkResult;
+                if (!opener.allowed && result.getNode() instanceof Link) {
+                    // Disallowed bracket (e.g. nested link): can not result in a link, try next processor.
+                    continue;
+                }
+                return applyLinkResult(opener, result);
+            }
+        }
+
+        // No link or image, parse just the bracket as text and continue
+        removeLastBracket();
+
+        scanner.setPosition(afterClose);
+        return text(scanner.getSource(beforeClose, afterClose));
+    }
+
+    /**
+     * Create the {@link LinkInfo} for the bracket pair, speculatively parsing any inline destination/title or
+     * reference label after the closing bracket. The scanner is left at {@code afterClose}.

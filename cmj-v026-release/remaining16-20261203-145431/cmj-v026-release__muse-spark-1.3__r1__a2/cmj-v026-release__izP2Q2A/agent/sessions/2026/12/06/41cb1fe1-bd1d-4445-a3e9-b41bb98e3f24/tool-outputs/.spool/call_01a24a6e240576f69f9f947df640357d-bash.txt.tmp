@@ -1,0 +1,101 @@
+            }
+        }
+
+        DelimiterProcessor delimiterProcessor = delimiterProcessors.get(c);
+        if (delimiterProcessor != null) {
+            List<? extends Node> nodes = parseDelimiters(delimiterProcessor, c);
+            if (nodes != null) {
+                return nodes;
+            }
+        }
+
+        // If we get here, even for a special/delimiter character, we will just treat it as text.
+        return Collections.singletonList(parseText());
+    }
+
+    private List<? extends Node> tryInlineParsers(List<InlineContentParser> parsers) {
+        Position position = scanner.position();
+        for (InlineContentParser inlineParser : parsers) {
+            ParsedInline parsedInline = inlineParser.tryParse(this);
+            if (parsedInline instanceof ParsedInlineImpl) {
+                ParsedInlineImpl parsedInlineImpl = (ParsedInlineImpl) parsedInline;
+                Node node = parsedInlineImpl.getNode();
+                scanner.setPosition(parsedInlineImpl.getPosition());
+                if (includeSourceSpans && node.getSourceSpans().isEmpty()) {
+                    node.setSourceSpans(scanner.getSource(position, scanner.position()).getSourceSpans());
+                }
+                return Collections.singletonList(node);
+            } else {
+                // Reset position
+                scanner.setPosition(position);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Attempt to parse a custom link marker (e.g. `^`) followed by `[` as an opening bracket. Returns the bracket
+     * node, or {@code null} if the marker is not followed by `[` (in which case the scanner is reset).
+     */
+    private Node tryParseLinkMarker() {
+        Position start = scanner.position();
+        scanner.next();
+        if (scanner.next('[')) {
+            Position contentPosition = scanner.position();
+            Text node = text(scanner.getSource(start, contentPosition));
+            // Add entry to stack for this opener
+            addBracket(Bracket.link(node, start, contentPosition, lastBracket, lastDelimiter));
+            return node;
+        } else {
+            scanner.setPosition(start);
+            return null;
+        }
+    }
+
+    /**
+     * Attempt to parse delimiters like emphasis, strong emphasis or custom delimiters.
+     */
+    private List<? extends Node> parseDelimiters(DelimiterProcessor delimiterProcessor, char delimiterChar) {
+        DelimiterData res = scanDelimiters(delimiterProcessor, delimiterChar);
+        if (res == null) {
+            return null;
+        }
+
+        List<Text> characters = res.characters;
+
+        // Add entry to stack for this opener
+        lastDelimiter = new Delimiter(characters, delimiterChar, res.canOpen, res.canClose, lastDelimiter);
+        if (lastDelimiter.previous != null) {
+            lastDelimiter.previous.next = lastDelimiter;
+        }
+
+        return characters;
+    }
+
+    /**
+     * Add open bracket to delimiter stack and add a text node to block's children.
+     */
+    private Node parseOpenBracket() {
+        Position start = scanner.position();
+        scanner.next();
+        Position contentPosition = scanner.position();
+
+        Text node = text(scanner.getSource(start, contentPosition));
+
+        // Add entry to stack for this opener
+        addBracket(Bracket.link(node, start, contentPosition, lastBracket, lastDelimiter));
+
+        return node;
+    }
+
+    /**
+     * If next character is [, and ! delimiter to delimiter stack and add a text node to block's children.
+     * Otherwise just add a text node.
+     */
+    private Node parseBang() {
+        Position start = scanner.position();
+        scanner.next();
+        if (scanner.next('[')) {
+            Position contentPosition = scanner.position();
+            Text node = text(scanner.getSource(start, contentPosition));
+
