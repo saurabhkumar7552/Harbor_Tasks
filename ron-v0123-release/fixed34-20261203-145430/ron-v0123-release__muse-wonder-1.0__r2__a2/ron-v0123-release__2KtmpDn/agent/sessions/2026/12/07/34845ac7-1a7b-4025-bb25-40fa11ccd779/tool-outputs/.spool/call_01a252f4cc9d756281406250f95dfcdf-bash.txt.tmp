@@ -1,0 +1,93 @@
+    assert_eq!(
+        from_str("+inf"),
+        Ok(Value::Number(Number::F32(f32::INFINITY.into())))
+    );
+    assert_eq!(
+        from_str("-inf"),
+        Ok(Value::Number(Number::F32(f32::NEG_INFINITY.into())))
+    );
+}
+
+#[test]
+fn test_leading_whitespace() {
+    check_from_str_bytes_reader("  +1", Ok(1_u8));
+    check_from_str_bytes_reader("  EmptyStruct1", Ok(EmptyStruct1));
+}
+
+fn check_from_str_bytes_reader<T: serde::de::DeserializeOwned + PartialEq + core::fmt::Debug>(
+    ron: &str,
+    check: SpannedResult<T>,
+) {
+    let res_str = super::from_str::<T>(ron);
+    assert_eq!(res_str, check);
+
+    let res_bytes = super::from_bytes::<T>(ron.as_bytes());
+    assert_eq!(res_bytes, check);
+
+    #[cfg(feature = "std")]
+    {
+        let res_reader = super::from_reader::<&[u8], T>(ron.as_bytes());
+        assert_eq!(res_reader, check);
+    }
+}
+
+#[test]
+fn test_remainder() {
+    let mut deserializer = super::Deserializer::from_str("  42  ").unwrap();
+    assert_eq!(
+        <u8 as serde::Deserialize>::deserialize(&mut deserializer).unwrap(),
+        42
+    );
+    assert_eq!(deserializer.remainder(), "  ");
+        crate::Options::default()
+            .with_recursion_limit(1)
+            .to_string(&[[42]]),
+        Err(crate::Error::ExceededRecursionLimit),
+    );
+    assert_eq!(
+        crate::Options::default()
+            .with_recursion_limit(2)
+            .to_string(&[[42]])
+            .as_deref(),
+        Ok("((42))"),
+    );
+    assert_eq!(
+        crate::Options::default()
+            .without_recursion_limit()
+            .to_string(&[[42]])
+            .as_deref(),
+        Ok("((42))"),
+    );
+}
+
+fn check_to_string_writer<T: ?Sized + serde::Serialize>(val: &T, check: &str, check_pretty: &str) {
+    let ron_str = super::to_string(val).unwrap();
+    assert_eq!(ron_str, check);
+
+    let ron_str_pretty = super::to_string_pretty(
+        val,
+        super::PrettyConfig::default()
+            .struct_names(true)
+            .compact_structs(true),
+    )
+    .unwrap();
+    assert_eq!(ron_str_pretty, check_pretty);
+
+    #[cfg(feature = "std")]
+    {
+        let mut ron_writer = std::ffi::OsString::new();
+        super::to_writer(&mut ron_writer, val).unwrap();
+        assert_eq!(ron_writer, check);
+
+        let mut ron_writer_pretty = std::ffi::OsString::new();
+        super::to_writer_pretty(
+            &mut ron_writer_pretty,
+            val,
+            super::PrettyConfig::default()
+                .struct_names(true)
+                .compact_structs(true),
+        )
+        .unwrap();
+        assert_eq!(ron_writer_pretty, check_pretty);
+    }
+}

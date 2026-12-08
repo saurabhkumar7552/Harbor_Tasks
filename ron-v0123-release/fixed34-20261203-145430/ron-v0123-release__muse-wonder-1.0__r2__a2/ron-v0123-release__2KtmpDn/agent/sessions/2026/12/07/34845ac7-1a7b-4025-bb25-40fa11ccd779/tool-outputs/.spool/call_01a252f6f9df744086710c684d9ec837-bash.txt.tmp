@@ -1,0 +1,91 @@
+1391:impl<'a, W: fmt::Write> ser::SerializeStruct for Compound<'a, W> {
+1392-    type Error = Error;
+1393-    type Ok = ();
+1394-
+1395-    fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<()>
+1396-    where
+1397-        T: ?Sized + Serialize,
+1398-    {
+1399-        let mut restore_field = self.ser.pretty.as_mut().and_then(|(config, _)| {
+1400-            config.path_meta.take().map(|mut field| {
+1401-                if let Some(fields) = field.fields_mut() {
+1402-                    config.path_meta = fields.remove(key);
+1403-                }
+1404-                field
+1405-            })
+1406-        });
+1407-
+1408-        if let State::First = self.state {
+1409-            self.state = State::Rest;
+1410-        } else {
+1411-            self.ser.output.write_char(',')?;
+1412-
+1413-            if let Some((ref config, ref pretty)) = self.ser.pretty {
+1414-                if pretty.indent <= config.depth_limit && !config.compact_structs {
+1415-                    self.ser.output.write_str(&config.new_line)?;
+1416-                } else {
+1417-                    self.ser.output.write_str(&config.separator)?;
+1418-                }
+1419-            }
+1420-        }
+1421-
+1422-        if !self.ser.compact_structs() {
+1423-            if let Some((ref config, ref pretty)) = self.ser.pretty {
+1424-                indent(&mut self.ser.output, config, pretty)?;
+1425-
+1426-                if let Some(ref field) = config.path_meta {
+1427-                    for doc_line in field.doc().lines() {
+1428-                        self.ser.output.write_str("/// ")?;
+1429-                        self.ser.output.write_str(doc_line)?;
+1430-                        self.ser.output.write_str(&config.new_line)?;
+1431-                        indent(&mut self.ser.output, config, pretty)?;
+1432-                    }
+1433-                }
+1434-            }
+1435-        }
+1436-
+1437-        self.ser.write_identifier(key)?;
+1438-        self.ser.output.write_char(':')?;
+1439-
+1440-        if let Some((ref config, _)) = self.ser.pretty {
+1441-            self.ser.output.write_str(&config.separator)?;
+1442-        }
+1443-
+1444-        guard_recursion! { self.ser => value.serialize(&mut *self.ser)? };
+1445-
+1446-        if let Some((ref mut config, _)) = self.ser.pretty {
+1447-            core::mem::swap(&mut config.path_meta, &mut restore_field);
+1448-
+1449-            if let Some(ref mut field) = config.path_meta {
+1450-                if let Some(fields) = field.fields_mut() {
+1451-                    if let Some(restore_field) = restore_field {
+1452-                        fields.insert(key, restore_field);
+1453-                    }
+1454-                }
+1455-            }
+1456-        };
+1457-
+1458-        Ok(())
+1459-    }
+1460-
+1461-    fn end(self) -> Result<()> {
+1462-        if let State::Rest = self.state {
+1463-            if let Some((ref config, ref pretty)) = self.ser.pretty {
+1464-                if pretty.indent <= config.depth_limit && !config.compact_structs {
+1465-                    self.ser.output.write_char(',')?;
+1466-                    self.ser.output.write_str(&config.new_line)?;
+1467-                }
+1468-            }
+1469-        }
+1470-
+1471-        if !self.ser.compact_structs() {
+1472-            self.ser.end_indent()?;
+1473-        }
+1474-
+1475-        if !self.newtype_variant {
+1476-            self.ser.output.write_char(')')?;
+1477-        }
+1478-
+1479-        Ok(())
+1480-    }
+1481-}

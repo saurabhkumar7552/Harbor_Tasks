@@ -1,0 +1,950 @@
+     1	#![allow(clippy::identity_op)]
+     2	
+     3	use alloc::{
+     4	    format,
+     5	    string::{String, ToString},
+     6	    vec::Vec,
+     7	};
+     8	use core::{
+     9	    char::from_u32 as char_from_u32,
+    10	    str::{self, from_utf8, FromStr, Utf8Error},
+    11	};
+    12	
+    13	use unicode_ident::{is_xid_continue, is_xid_start};
+    14	
+    15	use crate::{
+    16	    error::{Error, Position, Result, Span, SpannedError, SpannedResult},
+    17	    extensions::Extensions,
+    18	    value::Number,
+    19	};
+    20	
+    21	const fn is_int_char(c: char) -> bool {
+    22	    c.is_ascii_hexdigit() || c == '_'
+    23	}
+    24	
+    25	const fn is_float_char(c: char) -> bool {
+    26	    c.is_ascii_digit() || matches!(c, 'e' | 'E' | '.' | '+' | '-' | '_')
+    27	}
+    28	
+    29	pub fn is_ident_first_char(c: char) -> bool {
+    30	    c == '_' || is_xid_start(c)
+    31	}
+    32	
+    33	pub fn is_ident_raw_char(c: char) -> bool {
+    34	    matches!(c, '.' | '+' | '-') | is_xid_continue(c)
+    35	}
+    36	
+    37	pub const fn is_whitespace_char(c: char) -> bool {
+    38	    matches!(
+    39	        c,
+    40	        ' ' | '\t'
+    41	            | '\n'
+    42	            | '\r'
+    43	            | '\x0B'
+    44	            | '\x0C'
+    45	            | '\u{85}'
+    46	            | '\u{200E}'
+    47	            | '\u{200F}'
+    48	            | '\u{2028}'
+    49	            | '\u{2029}'
+    50	    )
+    51	}
+    52	
+    53	#[cfg(feature = "integer128")]
+    54	pub(crate) type LargeUInt = u128;
+    55	#[cfg(not(feature = "integer128"))]
+    56	pub(crate) type LargeUInt = u64;
+    57	#[cfg(feature = "integer128")]
+    58	pub(crate) type LargeSInt = i128;
+    59	#[cfg(not(feature = "integer128"))]
+    60	pub(crate) type LargeSInt = i64;
+    61	
+    62	pub struct Parser<'a> {
+    63	    /// Bits set according to the [`Extensions`] enum.
+    64	    pub exts: Extensions,
+    65	    src: &'a str,
+    66	    cursor: ParserCursor,
+    67	    prev_cursor: ParserCursor,
+    68	}
+    69	
+    70	#[derive(Copy, Clone)] // GRCOV_EXCL_LINE
+    71	pub struct ParserCursor {
+    72	    cursor: usize,
+    73	    pre_ws_cursor: usize,
+    74	    last_ws_len: usize,
+    75	}
+    76	
+    77	const WS_CURSOR_UNCLOSED_LINE: usize = usize::MAX;
+    78	
+    79	impl PartialEq for ParserCursor {
+    80	    fn eq(&self, other: &Self) -> bool {
+    81	        self.cursor == other.cursor
+    82	    }
+    83	}
+    84	
+    85	impl PartialOrd for ParserCursor {
+    86	    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+    87	        self.cursor.partial_cmp(&other.cursor)
+    88	    }
+    89	}
+    90	
+    91	/// constructor and parsing utilities
+    92	impl<'a> Parser<'a> {
+    93	    pub fn new(src: &'a str) -> SpannedResult<Self> {
+    94	        let mut parser = Parser {
+    95	            exts: Extensions::empty(),
+    96	            src,
+    97	            cursor: ParserCursor {
+    98	                cursor: 0,
+    99	                pre_ws_cursor: 0,
+   100	                last_ws_len: 0,
+   101	            },
+   102	            prev_cursor: ParserCursor {
+   103	                cursor: 0,
+   104	                pre_ws_cursor: 0,
+   105	                last_ws_len: 0,
+   106	            },
+   107	        };
+   108	
+   109	        parser.skip_ws().map_err(|e| parser.span_error(e))?;
+   110	
+   111	        // Loop over all extensions attributes
+   112	        loop {
+   113	            let attribute = parser.extensions().map_err(|e| parser.span_error(e))?;
+   114	
+   115	            if attribute.is_empty() {
+   116	                break;
+   117	            }
+   118	
+   119	            parser.exts |= attribute;
+   120	            parser.skip_ws().map_err(|e| parser.span_error(e))?;
+   121	        }
+   122	
+   123	        Ok(parser)
+   124	    }
+   125	
+   126	    fn set_cursor(&mut self, cursor: ParserCursor) {
+   127	        self.cursor = cursor;
+   128	    }
+   129	
+   130	    pub fn span_error(&self, code: Error) -> SpannedError {
+   131	        SpannedError {
+   132	            code,
+   133	            span: Span {
+   134	                start: Position::from_src_end(&self.src[..self.prev_cursor.cursor]),
+   135	                end: Position::from_src_end(&self.src[..self.cursor.cursor]),
+   136	            },
+   137	        }
+   138	    }
+   139	
+   140	    pub fn advance_bytes(&mut self, bytes: usize) {
+   141	        self.prev_cursor = self.cursor;
+   142	        self.cursor.cursor += bytes;
+   143	    }
+   144	
+   145	    pub fn next_char(&mut self) -> Result<char> {
+   146	        let c = self.peek_char_or_eof()?;
+   147	        self.cursor.cursor += c.len_utf8();
+   148	        Ok(c)
+   149	    }
+   150	
+   151	    pub fn skip_next_char(&mut self) {
+   152	        core::mem::drop(self.next_char());
+   153	    }
+   154	
+   155	    pub fn peek_char(&self) -> Option<char> {
+   156	        self.src().chars().next()
+   157	    }
+   158	
+   159	    pub fn peek_char_or_eof(&self) -> Result<char> {
+   160	        self.peek_char().ok_or(Error::Eof)
+   161	    }
+   162	
+   163	    pub fn check_char(&self, c: char) -> bool {
+   164	        self.src().starts_with(c)
+   165	    }
+   166	
+   167	    pub fn check_str(&self, s: &str) -> bool {
+   168	        self.src().starts_with(s)
+   169	    }
+   170	
+   171	    pub fn src(&self) -> &'a str {
+   172	        &self.src[self.cursor.cursor..]
+   173	    }
+   174	
+   175	    pub fn pre_ws_src(&self) -> &'a str {
+   176	        &self.src[self.cursor.pre_ws_cursor..]
+   177	    }
+   178	
+   179	    pub fn consume_str(&mut self, s: &str) -> bool {
+   180	        if self.check_str(s) {
+   181	            self.advance_bytes(s.len());
+   182	
+   183	            true
+   184	        } else {
+   185	            false
+   186	        }
+   187	    }
+   188	
+   189	    pub fn consume_char(&mut self, c: char) -> bool {
+   190	        if self.check_char(c) {
+   191	            self.advance_bytes(c.len_utf8());
+   192	
+   193	            true
+   194	        } else {
+   195	            false
+   196	        }
+   197	    }
+   198	
+   199	    fn consume_all(&mut self, all: &[&str]) -> Result<bool> {
+   200	        all.iter()
+   201	            .map(|elem| {
+   202	                if self.consume_str(elem) {
+   203	                    self.skip_ws()?;
+   204	
+   205	                    Ok(true)
+   206	                } else {
+   207	                    Ok(false)
+   208	                }
+   209	            })
+   210	            .try_fold(true, |acc, x| x.map(|x| x && acc))
+   211	    }
+   212	
+   213	    pub fn expect_char(&mut self, expected: char, error: Error) -> Result<()> {
+   214	        if self.consume_char(expected) {
+   215	            Ok(())
+   216	        } else {
+   217	            Err(error)
+   218	        }
+   219	    }
+   220	
+   221	    #[must_use]
+   222	    pub fn next_chars_while_len(&self, condition: fn(char) -> bool) -> usize {
+   223	        self.next_chars_while_from_len(0, condition)
+   224	    }
+   225	
+   226	    #[must_use]
+   227	    pub fn next_chars_while_from_len(&self, from: usize, condition: fn(char) -> bool) -> usize {
+   228	        self.src()[from..]
+   229	            .find(|c| !condition(c))
+   230	            .unwrap_or(self.src().len() - from)
+   231	    }
+   232	}
+   233	
+   234	/// actual parsing of ron tokens
+   235	impl<'a> Parser<'a> {
+   236	    fn parse_integer_digits<T: Num>(
+   237	        &mut self,
+   238	        s: &str,
+   239	        base: u8,
+   240	        f: fn(&mut T, u8) -> bool,
+   241	    ) -> Result<T> {
+   242	        let mut num_acc = T::from_u8(0);
+   243	
+   244	        for (i, c) in s.char_indices() {
+   245	            if c == '_' {
+   246	                continue;
+   247	            }
+   248	
+   249	            if num_acc.checked_mul_ext(base) {
+   250	                self.advance_bytes(s.len());
+   251	                return Err(Error::IntegerOutOfBounds);
+   252	            }
+   253	
+   254	            let digit = Self::decode_hex(c)?;
+   255	
+   256	            if digit >= base {
+   257	                self.advance_bytes(i);
+   258	                return Err(Error::InvalidIntegerDigit { digit: c, base });
+   259	            }
+   260	
+   261	            if f(&mut num_acc, digit) {
+   262	                self.advance_bytes(s.len());
+   263	                return Err(Error::IntegerOutOfBounds);
+   264	            }
+   265	        }
+   266	
+   267	        self.advance_bytes(s.len());
+   268	
+   269	        Ok(num_acc)
+   270	    }
+   271	
+   272	    fn parse_integer<T: Num>(&mut self, sign: i8) -> Result<T> {
+   273	        let base = match () {
+   274	            () if self.consume_str("0b") => 2,
+   275	            () if self.consume_str("0o") => 8,
+   276	            () if self.consume_str("0x") => 16,
+   277	            () => 10,
+   278	        };
+   279	
+   280	        let num_bytes = self.next_chars_while_len(is_int_char);
+   281	
+   282	        if num_bytes == 0 {
+   283	            return Err(Error::ExpectedInteger);
+   284	        }
+   285	
+   286	        if self.check_char('_') {
+   287	            return Err(Error::UnderscoreAtBeginning);
+   288	        }
+   289	
+   290	        let s = &self.src()[..num_bytes];
+   291	
+   292	        if sign > 0 {
+   293	            self.parse_integer_digits(s, base, T::checked_add_ext)
+   294	        } else {
+   295	            self.parse_integer_digits(s, base, T::checked_sub_ext)
+   296	        }
+   297	    }
+   298	
+   299	    #[allow(clippy::too_many_lines)]
+   300	    pub fn integer<T: Integer>(&mut self) -> Result<T> {
+   301	        let src_backup = self.src();
+   302	
+   303	        let is_negative = match self.peek_char_or_eof()? {
+   304	            '+' => {
+   305	                self.skip_next_char();
+   306	                false
+   307	            }
+   308	            '-' => {
+   309	                self.skip_next_char();
+   310	                true
+   311	            }
+   312	            'b' if self.consume_str("b'") => {
+   313	                // Parse a byte literal
+   314	                let byte = match self.next_char()? {
+   315	                    '\\' => match self.parse_escape(EscapeEncoding::Binary, true)? {
+   316	                        // we know that this byte is an ASCII character
+   317	                        EscapeCharacter::Ascii(b) => b,
+   318	                        EscapeCharacter::Utf8(_) => {
+   319	                            return Err(Error::InvalidEscape(
+   320	                                "Unexpected Unicode escape in byte literal",
+   321	                            ))
+   322	                        }
+   323	                    },
+   324	                    b if b.is_ascii() => b as u8,
+   325	                    _ => return Err(Error::ExpectedByteLiteral),
+   326	                };
+   327	
+   328	                if !self.consume_char('\'') {
+   329	                    return Err(Error::ExpectedByteLiteral);
+   330	                }
+   331	
+   332	                let bytes_ron = &src_backup[..src_backup.len() - self.src().len()];
+   333	
+   334	                return T::try_from_parsed_integer(ParsedInteger::U8(byte), bytes_ron);
+   335	            }
+   336	            _ => false,
+   337	        };
+   338	        let sign = if is_negative { -1 } else { 1 };
+   339	
+   340	        let num_bytes = self.next_chars_while_len(is_int_char);
+   341	
+   342	        if self.src()[num_bytes..].starts_with(['i', 'u']) {
+   343	            let int_cursor = self.cursor;
+   344	            self.advance_bytes(num_bytes);
+   345	
+   346	            #[allow(clippy::never_loop)]
+   347	            loop {
+   348	                let (res, suffix_bytes) = if self.consume_ident("i8") {
+   349	                    let suffix_bytes = self.src();
+   350	                    self.set_cursor(int_cursor);
+   351	                    (
+   352	                        self.parse_integer::<i8>(sign).map(ParsedInteger::I8),
+   353	                        suffix_bytes,
+   354	                    )
+   355	                } else if self.consume_ident("i16") {
+   356	                    let suffix_bytes = self.src();
+   357	                    self.set_cursor(int_cursor);
+   358	                    (
+   359	                        self.parse_integer::<i16>(sign).map(ParsedInteger::I16),
+   360	                        suffix_bytes,
+   361	                    )
+   362	                } else if self.consume_ident("i32") {
+   363	                    let suffix_bytes = self.src();
+   364	                    self.set_cursor(int_cursor);
+   365	                    (
+   366	                        self.parse_integer::<i32>(sign).map(ParsedInteger::I32),
+   367	                        suffix_bytes,
+   368	                    )
+   369	                } else if self.consume_ident("i64") {
+   370	                    let suffix_bytes = self.src();
+   371	                    self.set_cursor(int_cursor);
+   372	                    (
+   373	                        self.parse_integer::<i64>(sign).map(ParsedInteger::I64),
+   374	                        suffix_bytes,
+   375	                    )
+   376	                } else if self.consume_ident("u8") {
+   377	                    let suffix_bytes = self.src();
+   378	                    self.set_cursor(int_cursor);
+   379	                    (
+   380	                        self.parse_integer::<u8>(sign).map(ParsedInteger::U8),
+   381	                        suffix_bytes,
+   382	                    )
+   383	                } else if self.consume_ident("u16") {
+   384	                    let suffix_bytes = self.src();
+   385	                    self.set_cursor(int_cursor);
+   386	                    (
+   387	                        self.parse_integer::<u16>(sign).map(ParsedInteger::U16),
+   388	                        suffix_bytes,
+   389	                    )
+   390	                } else if self.consume_ident("u32") {
+   391	                    let suffix_bytes = self.src();
+   392	                    self.set_cursor(int_cursor);
+   393	                    (
+   394	                        self.parse_integer::<u32>(sign).map(ParsedInteger::U32),
+   395	                        suffix_bytes,
+   396	                    )
+   397	                } else if self.consume_ident("u64") {
+   398	                    let suffix_bytes = self.src();
+   399	                    self.set_cursor(int_cursor);
+   400	                    (
+   401	                        self.parse_integer::<u64>(sign).map(ParsedInteger::U64),
+   402	                        suffix_bytes,
+   403	                    )
+   404	                } else {
+   405	                    #[cfg(feature = "integer128")]
+   406	                    if self.consume_ident("i128") {
+   407	                        let suffix_bytes = self.src();
+   408	                        self.set_cursor(int_cursor);
+   409	                        (
+   410	                            self.parse_integer::<i128>(sign).map(ParsedInteger::I128),
+   411	                            suffix_bytes,
+   412	                        )
+   413	                    } else if self.consume_ident("u128") {
+   414	                        let suffix_bytes = self.src();
+   415	                        self.set_cursor(int_cursor);
+   416	                        (
+   417	                            self.parse_integer::<u128>(sign).map(ParsedInteger::U128),
+   418	                            suffix_bytes,
+   419	                        )
+   420	                    } else {
+   421	                        break;
+   422	                    }
+   423	                    #[cfg(not(feature = "integer128"))]
+   424	                    {
+   425	                        break;
+   426	                    }
+   427	                };
+   428	
+   429	                if !matches!(
+   430	                    &res,
+   431	                    Err(Error::UnderscoreAtBeginning | Error::InvalidIntegerDigit { .. })
+   432	                ) {
+   433	                    // Advance past the number suffix
+   434	                    self.skip_identifier();
+   435	                }
+   436	
+   437	                let integer_ron = &src_backup[..src_backup.len() - suffix_bytes.len()];
+   438	
+   439	                return res.and_then(|parsed| T::try_from_parsed_integer(parsed, integer_ron));
+   440	            }
+   441	
+   442	            self.set_cursor(int_cursor);
+   443	        }
+   444	
+   445	        T::parse(self, sign)
+   446	    }
+   447	
+   448	    pub fn any_number(&mut self) -> Result<Number> {
+   449	        if self.next_bytes_is_float() {
+   450	            return match self.float::<ParsedFloat>()? {
+   451	                ParsedFloat::F32(v) => Ok(Number::F32(v.into())),
+   452	                ParsedFloat::F64(v) => Ok(Number::F64(v.into())),
+   453	            };
+   454	        }
+   455	
+   456	        let backup_cursor = self.cursor;
+   457	
+   458	        let (integer_err, integer_cursor) = match self.integer::<ParsedInteger>() {
+   459	            Ok(integer) => {
+   460	                return match integer {
+   461	                    ParsedInteger::I8(v) => Ok(Number::I8(v)),
+   462	                    ParsedInteger::I16(v) => Ok(Number::I16(v)),
+   463	                    ParsedInteger::I32(v) => Ok(Number::I32(v)),
+   464	                    ParsedInteger::I64(v) => Ok(Number::I64(v)),
+   465	                    #[cfg(feature = "integer128")]
+   466	                    ParsedInteger::I128(v) => Ok(Number::I128(v)),
+   467	                    ParsedInteger::U8(v) => Ok(Number::U8(v)),
+   468	                    ParsedInteger::U16(v) => Ok(Number::U16(v)),
+   469	                    ParsedInteger::U32(v) => Ok(Number::U32(v)),
+   470	                    ParsedInteger::U64(v) => Ok(Number::U64(v)),
+   471	                    #[cfg(feature = "integer128")]
+   472	                    ParsedInteger::U128(v) => Ok(Number::U128(v)),
+   473	                }
+   474	            }
+   475	            Err(err) => (err, self.cursor),
+   476	        };
+   477	
+   478	        self.set_cursor(backup_cursor);
+   479	
+   480	        // Fall-back to parse an out-of-range integer as a float
+   481	        match self.float::<ParsedFloat>() {
+   482	            Ok(ParsedFloat::F32(v)) if self.cursor >= integer_cursor => Ok(Number::F32(v.into())),
+   483	            Ok(ParsedFloat::F64(v)) if self.cursor >= integer_cursor => Ok(Number::F64(v.into())),
+   484	            _ => {
+   485	                // Return the more precise integer error
+   486	                self.set_cursor(integer_cursor);
+   487	                Err(integer_err)
+   488	            }
+   489	        }
+   490	    }
+   491	
+   492	    pub fn bool(&mut self) -> Result<bool> {
+   493	        if self.consume_ident("true") {
+   494	            Ok(true)
+   495	        } else if self.consume_ident("false") {
+   496	            Ok(false)
+   497	        } else {
+   498	            Err(Error::ExpectedBoolean)
+   499	        }
+   500	    }
+   501	
+   502	    pub fn char(&mut self) -> Result<char> {
+   503	        self.expect_char('\'', Error::ExpectedChar)?;
+   504	
+   505	        let c = self.next_char()?;
+   506	
+   507	        let c = if c == '\\' {
+   508	            match self.parse_escape(EscapeEncoding::Utf8, true)? {
+   509	                // we know that this byte is an ASCII character
+   510	                EscapeCharacter::Ascii(b) => char::from(b),
+   511	                EscapeCharacter::Utf8(c) => c,
+   512	            }
+   513	        } else {
+   514	            c
+   515	        };
+   516	
+   517	        self.expect_char('\'', Error::ExpectedChar)?;
+   518	
+   519	        Ok(c)
+   520	    }
+   521	
+   522	    pub fn comma(&mut self) -> Result<bool> {
+   523	        self.skip_ws()?;
+   524	
+   525	        if self.consume_char(',') {
+   526	            self.skip_ws()?;
+   527	
+   528	            Ok(true)
+   529	        } else {
+   530	            Ok(false)
+   531	        }
+   532	    }
+   533	
+   534	    /// Only returns true if the char after `ident` cannot belong
+   535	    /// to an identifier.
+   536	    pub fn check_ident(&mut self, ident: &str) -> bool {
+   537	        self.check_str(ident) && !self.check_ident_other_char(ident.len())
+   538	    }
+   539	
+   540	    fn check_ident_other_char(&self, index: usize) -> bool {
+   541	        self.src()[index..]
+   542	            .chars()
+   543	            .next()
+   544	            .map_or(false, is_xid_continue)
+   545	    }
+   546	
+   547	    /// Check which type of struct we are currently parsing. The parsing state
+   548	    ///  is only changed in case of an error, to provide a better position.
+   549	    ///
+   550	    /// [`NewtypeMode::NoParensMeanUnit`] detects (tuple) structs by a leading
+   551	    ///  opening bracket and reports a unit struct otherwise.
+   552	    /// [`NewtypeMode::InsideNewtype`] skips an initial check for unit structs,
+   553	    ///  and means that any leading opening bracket is not considered to open
+   554	    ///  a (tuple) struct but to be part of the structs inner contents.
+   555	    ///
+   556	    /// [`TupleMode::ImpreciseTupleOrNewtype`] only performs a cheap, O(1),
+   557	    ///  single-identifier lookahead check to distinguish tuple structs from
+   558	    ///  non-tuple structs.
+   559	    /// [`TupleMode::DifferentiateNewtype`] performs an expensive, O(N), look-
+   560	    ///  ahead over the entire next value tree, which can span the entirety of
+   561	    ///  the remaining document in the worst case.
+   562	    pub fn check_struct_type(
+   563	        &mut self,
+   564	        newtype: NewtypeMode,
+   565	        tuple: TupleMode,
+   566	    ) -> Result<StructType> {
+   567	        fn check_struct_type_inner(
+   568	            parser: &mut Parser,
+   569	            newtype: NewtypeMode,
+   570	            tuple: TupleMode,
+   571	        ) -> Result<StructType> {
+   572	            if matches!(newtype, NewtypeMode::NoParensMeanUnit) && !parser.consume_char('(') {
+   573	                return Ok(StructType::Unit);
+   574	            }
+   575	
+   576	            parser.skip_ws()?;
+   577	
+   578	            // Check for `Ident()`, which could be
+   579	            // - a zero-field struct or tuple (variant)
+   580	            // - an unwrapped newtype around a unit
+   581	            if matches!(newtype, NewtypeMode::NoParensMeanUnit) && parser.check_char(')') {
+   582	                return Ok(StructType::EmptyTuple);
+   583	            }
+   584	
+   585	            if parser.skip_identifier().is_some() {
+   586	                parser.skip_ws()?;
+   587	
+   588	                match parser.peek_char() {
+   589	                    // Definitely a struct with named fields
+   590	                    Some(':') => return Ok(StructType::Named),
+   591	                    // Definitely a tuple-like struct with fields
+   592	                    Some(',') => {
+   593	                        parser.skip_next_char();
+   594	                        parser.skip_ws()?;
+   595	                        if parser.check_char(')') {
+   596	                            // A one-element tuple could be a newtype
+   597	                            return Ok(StructType::NewtypeTuple);
+   598	                        }
+   599	                        // Definitely a tuple struct with more than one field
+   600	                        return Ok(StructType::NonNewtypeTuple);
+   601	                    }
+   602	                    // Either a newtype or a tuple struct
+   603	                    Some(')') => return Ok(StructType::NewtypeTuple),
+   604	                    // Something else, let's investigate further
+   605	                    Some(_) | None => (),
+   606	                };
+   607	            }
+   608	
+   609	            if matches!(tuple, TupleMode::ImpreciseTupleOrNewtype) {
+   610	                return Ok(StructType::AnyTuple);
+   611	            }
+   612	
+   613	            let mut braces = 1_usize;
+   614	            let mut more_than_one = false;
+   615	
+   616	            // Skip ahead to see if the value is followed by another value
+   617	            while braces > 0 {
+   618	                // Skip spurious braces in comments, strings, and characters
+   619	                parser.skip_ws()?;
+   620	                let cursor_backup = parser.cursor;
+   621	                if parser.char().is_err() {
+   622	                    parser.set_cursor(cursor_backup);
+   623	                }
+   624	                let cursor_backup = parser.cursor;
+   625	                match parser.string() {
+   626	                    Ok(_) => (),
+   627	                    // prevent quadratic complexity backtracking for unterminated string
+   628	                    Err(err @ (Error::ExpectedStringEnd | Error::Eof)) => return Err(err),
+   629	                    Err(_) => parser.set_cursor(cursor_backup),
+   630	                }
+   631	                let cursor_backup = parser.cursor;
+   632	                // we have already checked for strings, which subsume base64 byte strings
+   633	                match parser.byte_string_no_base64() {
+   634	                    Ok(_) => (),
+   635	                    // prevent quadratic complexity backtracking for unterminated byte string
+   636	                    Err(err @ (Error::ExpectedStringEnd | Error::Eof)) => return Err(err),
+   637	                    Err(_) => parser.set_cursor(cursor_backup),
+   638	                }
+   639	
+   640	                let c = parser.next_char()?;
+   641	                if matches!(c, '(' | '[' | '{') {
+   642	                    braces += 1;
+   643	                } else if matches!(c, ')' | ']' | '}') {
+   644	                    braces -= 1;
+   645	                } else if c == ',' && braces == 1 {
+   646	                    parser.skip_ws()?;
+   647	                    more_than_one = !parser.check_char(')');
+   648	                    break;
+   649	                }
+   650	            }
+   651	
+   652	            if more_than_one {
+   653	                Ok(StructType::NonNewtypeTuple)
+   654	            } else {
+   655	                Ok(StructType::NewtypeTuple)
+   656	            }
+   657	        }
+   658	
+   659	        // Create a temporary working copy
+   660	        let backup_cursor = self.cursor;
+   661	
+   662	        let result = check_struct_type_inner(self, newtype, tuple);
+   663	
+   664	        if result.is_ok() {
+   665	            // Revert the parser to before the struct type check
+   666	            self.set_cursor(backup_cursor);
+   667	        }
+   668	
+   669	        result
+   670	    }
+   671	
+   672	    /// Only returns true if the char after `ident` cannot belong
+   673	    /// to an identifier.
+   674	    pub fn consume_ident(&mut self, ident: &str) -> bool {
+   675	        if self.check_ident(ident) {
+   676	            self.advance_bytes(ident.len());
+   677	
+   678	            true
+   679	        } else {
+   680	            false
+   681	        }
+   682	    }
+   683	
+   684	    pub fn consume_struct_name(&mut self, ident: &'static str) -> Result<bool> {
+   685	        if self.check_ident("") {
+   686	            if self.exts.contains(Extensions::EXPLICIT_STRUCT_NAMES) {
+   687	                return Err(Error::ExpectedStructName(ident.to_string()));
+   688	            }
+   689	
+   690	            return Ok(false);
+   691	        }
+   692	
+   693	        let found_ident = match self.identifier() {
+   694	            Ok(maybe_ident) => maybe_ident,
+   695	            Err(Error::SuggestRawIdentifier(found_ident)) if found_ident == ident => {
+   696	                return Err(Error::SuggestRawIdentifier(found_ident))
+   697	            }
+   698	            Err(_) => return Err(Error::ExpectedNamedStructLike(ident)),
+   699	        };
+   700	
+   701	        if ident.is_empty() {
+   702	            return Err(Error::ExpectedNamedStructLike(ident));
+   703	        }
+   704	
+   705	        if found_ident != ident {
+   706	            return Err(Error::ExpectedDifferentStructName {
+   707	                expected: ident,
+   708	                found: String::from(found_ident),
+   709	            });
+   710	        }
+   711	
+   712	        Ok(true)
+   713	    }
+   714	
+   715	    /// Returns the extensions bit mask.
+   716	    fn extensions(&mut self) -> Result<Extensions> {
+   717	        if !self.check_char('#') {
+   718	            return Ok(Extensions::empty());
+   719	        }
+   720	
+   721	        if !self.consume_all(&["#", "!", "[", "enable", "("])? {
+   722	            return Err(Error::ExpectedAttribute);
+   723	        }
+   724	
+   725	        self.skip_ws()?;
+   726	        let mut extensions = Extensions::empty();
+   727	
+   728	        loop {
+   729	            let ident = self.identifier()?;
+   730	            let extension = Extensions::from_ident(ident)
+   731	                .ok_or_else(|| Error::NoSuchExtension(ident.into()))?;
+   732	
+   733	            extensions |= extension;
+   734	
+   735	            let comma = self.comma()?;
+   736	
+   737	            // If we have no comma but another item, return an error
+   738	            if !comma && self.check_ident_other_char(0) {
+   739	                return Err(Error::ExpectedComma);
+   740	            }
+   741	
+   742	            // If there's no comma, assume the list ended.
+   743	            // If there is, it might be a trailing one, thus we only
+   744	            // continue the loop if we get an ident char.
+   745	            if !comma || !self.check_ident_other_char(0) {
+   746	                break;
+   747	            }
+   748	        }
+   749	
+   750	        self.skip_ws()?;
+   751	
+   752	        if self.consume_all(&[")", "]"])? {
+   753	            Ok(extensions)
+   754	        } else {
+   755	            Err(Error::ExpectedAttributeEnd)
+   756	        }
+   757	    }
+   758	
+   759	    pub fn float<T: Float>(&mut self) -> Result<T> {
+   760	        const F32_SUFFIX: &str = "f32";
+   761	        const F64_SUFFIX: &str = "f64";
+   762	
+   763	        for (literal, value_f32, value_f64) in &[
+   764	            ("inf", f32::INFINITY, f64::INFINITY),
+   765	            ("+inf", f32::INFINITY, f64::INFINITY),
+   766	            ("-inf", f32::NEG_INFINITY, f64::NEG_INFINITY),
+   767	            ("NaN", f32::NAN, f64::NAN),
+   768	            ("+NaN", f32::NAN, f64::NAN),
+   769	            ("-NaN", -f32::NAN, -f64::NAN),
+   770	        ] {
+   771	            if self.consume_ident(literal) {
+   772	                return T::parse(literal);
+   773	            }
+   774	
+   775	            if let Some(suffix) = self.src().strip_prefix(literal) {
+   776	                if let Some(post_suffix) = suffix.strip_prefix(F32_SUFFIX) {
+   777	                    if !post_suffix.chars().next().map_or(false, is_xid_continue) {
+   778	                        let float_ron = &self.src()[..literal.len() + F32_SUFFIX.len()];
+   779	                        self.advance_bytes(literal.len() + F32_SUFFIX.len());
+   780	                        return T::try_from_parsed_float(ParsedFloat::F32(*value_f32), float_ron);
+   781	                    }
+   782	                }
+   783	
+   784	                if let Some(post_suffix) = suffix.strip_prefix(F64_SUFFIX) {
+   785	                    if !post_suffix.chars().next().map_or(false, is_xid_continue) {
+   786	                        let float_ron = &self.src()[..literal.len() + F64_SUFFIX.len()];
+   787	                        self.advance_bytes(literal.len() + F64_SUFFIX.len());
+   788	                        return T::try_from_parsed_float(ParsedFloat::F64(*value_f64), float_ron);
+   789	                    }
+   790	                }
+   791	            }
+   792	        }
+   793	
+   794	        let num_bytes = self.next_chars_while_len(is_float_char);
+   795	
+   796	        if num_bytes == 0 {
+   797	            return Err(Error::ExpectedFloat);
+   798	        }
+   799	
+   800	        if self.check_char('_') {
+   801	            return Err(Error::UnderscoreAtBeginning);
+   802	        }
+   803	
+   804	        let mut f = String::with_capacity(num_bytes);
+   805	        let mut allow_underscore = false;
+   806	
+   807	        for (i, c) in self.src()[..num_bytes].char_indices() {
+   808	            match c {
+   809	                '_' if allow_underscore => continue,
+   810	                '_' => {
+   811	                    self.advance_bytes(i);
+   812	                    return Err(Error::FloatUnderscore);
+   813	                }
+   814	                '0'..='9' | 'e' | 'E' => allow_underscore = true,
+   815	                '.' => allow_underscore = false,
+   816	                _ => (),
+   817	            }
+   818	
+   819	            // we know that the byte is an ASCII character here
+   820	            f.push(c);
+   821	        }
+   822	
+   823	        if self.src()[num_bytes..].starts_with('f') {
+   824	            let backup_cursor = self.cursor;
+   825	            self.advance_bytes(num_bytes);
+   826	
+   827	            #[allow(clippy::never_loop)]
+   828	            loop {
+   829	                let res = if self.consume_ident(F32_SUFFIX) {
+   830	                    f32::from_str(&f).map(ParsedFloat::F32)
+   831	                } else if self.consume_ident(F64_SUFFIX) {
+   832	                    f64::from_str(&f).map(ParsedFloat::F64)
+   833	                } else {
+   834	                    break;
+   835	                };
+   836	
+   837	                let parsed = if let Ok(parsed) = res {
+   838	                    parsed
+   839	                } else {
+   840	                    self.set_cursor(backup_cursor);
+   841	                    return Err(Error::ExpectedFloat);
+   842	                };
+   843	
+   844	                let float_ron = &self.src[backup_cursor.cursor..self.cursor.cursor];
+   845	
+   846	                return T::try_from_parsed_float(parsed, float_ron);
+   847	            }
+   848	
+   849	            self.set_cursor(backup_cursor);
+   850	        }
+   851	
+   852	        let value = T::parse(&f)?;
+   853	
+   854	        self.advance_bytes(num_bytes);
+   855	
+   856	        Ok(value)
+   857	    }
+   858	
+   859	    pub fn skip_identifier(&mut self) -> Option<&'a str> {
+   860	        #[allow(clippy::nonminimal_bool)]
+   861	        if self.check_str("b\"") // byte string
+   862	            || self.check_str("b'") // byte literal
+   863	            || self.check_str("br#") // raw byte string
+   864	            || self.check_str("br\"") // raw byte string
+   865	            || self.check_str("r\"") // raw string
+   866	            || self.check_str("r#\"") // raw string
+   867	            || self.check_str("r##") // raw string
+   868	            || false
+   869	        {
+   870	            return None;
+   871	        }
+   872	
+   873	        if self.check_str("r#") {
+   874	            // maybe a raw identifier
+   875	            let len = self.next_chars_while_from_len(2, is_ident_raw_char);
+   876	            if len > 0 {
+   877	                let ident = &self.src()[2..2 + len];
+   878	                self.advance_bytes(2 + len);
+   879	                return Some(ident);
+   880	            }
+   881	            return None;
+   882	        }
+   883	
+   884	        if let Some(c) = self.peek_char() {
+   885	            // maybe a normal identifier
+   886	            if is_ident_first_char(c) {
+   887	                let len =
+   888	                    c.len_utf8() + self.next_chars_while_from_len(c.len_utf8(), is_xid_continue);
+   889	                let ident = &self.src()[..len];
+   890	                self.advance_bytes(len);
+   891	                return Some(ident);
+   892	            }
+   893	        }
+   894	
+   895	        None
+   896	    }
+   897	
+   898	    pub fn identifier(&mut self) -> Result<&'a str> {
+   899	        let first = self.peek_char_or_eof()?;
+   900	        if !is_ident_first_char(first) {
+   901	            if is_ident_raw_char(first) {
+   902	                let ident_bytes = self.next_chars_while_len(is_ident_raw_char);
+   903	                return Err(Error::SuggestRawIdentifier(
+   904	                    self.src()[..ident_bytes].into(),
+   905	                ));
+   906	            }
+   907	
+   908	            return Err(Error::ExpectedIdentifier);
+   909	        }
+   910	
+   911	        // If the next 2-3 bytes signify the start of a (raw) (byte) string
+   912	        //  literal, return an error.
+   913	        #[allow(clippy::nonminimal_bool)]
+   914	        if self.check_str("b\"") // byte string
+   915	            || self.check_str("b'") // byte literal
+   916	            || self.check_str("br#") // raw byte string
+   917	            || self.check_str("br\"") // raw byte string
+   918	            || self.check_str("r\"") // raw string
+   919	            || self.check_str("r#\"") // raw string
+   920	            || self.check_str("r##") // raw string
+   921	            || false
+   922	        {
+   923	            return Err(Error::ExpectedIdentifier);
+   924	        }
+   925	
+   926	        let length = if self.check_str("r#") {
+   927	            let cursor_backup = self.cursor;
+   928	
+   929	            self.advance_bytes(2);
+   930	
+   931	            // Note: it's important to check this before advancing forward, so that
+   932	            // the value-type deserializer can fall back to parsing it differently.
+   933	            if !matches!(self.peek_char(), Some(c) if is_ident_raw_char(c)) {
+   934	                self.set_cursor(cursor_backup);
+   935	                return Err(Error::ExpectedIdentifier);
+   936	            }
+   937	
+   938	            self.next_chars_while_len(is_ident_raw_char)
+   939	        } else if first == 'r' {
+   940	            let std_ident_length = self.next_chars_while_len(is_xid_continue);
+   941	            let raw_ident_length = self.next_chars_while_len(is_ident_raw_char);
+   942	
+   943	            if raw_ident_length > std_ident_length {
+   944	                return Err(Error::SuggestRawIdentifier(
+   945	                    self.src()[..raw_ident_length].into(),
+   946	                ));
+   947	            }
+   948	
+   949	            std_ident_length
+   950	        } else {

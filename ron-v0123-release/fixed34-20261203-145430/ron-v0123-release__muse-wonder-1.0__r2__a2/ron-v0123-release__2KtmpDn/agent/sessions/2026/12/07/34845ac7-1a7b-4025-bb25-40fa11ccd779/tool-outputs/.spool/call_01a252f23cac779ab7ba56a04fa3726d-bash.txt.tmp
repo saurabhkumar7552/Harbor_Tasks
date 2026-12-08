@@ -1,0 +1,147 @@
+src/ser/mod.rs:646:        self.extensions()
+src/ser/mod.rs:828:        let implicit_some = self.extensions().contains(Extensions::IMPLICIT_SOME);
+src/ser/mod.rs:833:                .extensions()
+src/ser/mod.rs:900:        if self.extensions().contains(Extensions::UNWRAP_NEWTYPES) || self.newtype_variant {
+src/ser/mod.rs:938:            .extensions()
+src/de/mod.rs:573:            if self.parser.has_unclosed_line_comment() {
+src/parse.rs:113:            let attribute = parser.extensions().map_err(|e| parser.span_error(e))?;
+src/parse.rs:1014:    pub fn has_unclosed_line_comment(&self) -> bool {
+src/value/raw.rs:103:        if !deserializer.extensions().is_empty() {
+use serde_derive::{Deserialize, Serialize};
+
+// GRCOV_EXCL_START
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct Extensions: usize {
+        const UNWRAP_NEWTYPES = 0x1;
+        const IMPLICIT_SOME = 0x2;
+        const UNWRAP_VARIANT_NEWTYPES = 0x4;
+        /// During serialization, this extension emits struct names. See also [`PrettyConfig::struct_names`](crate::ser::PrettyConfig::struct_names) for the [`PrettyConfig`](crate::ser::PrettyConfig) equivalent.
+        ///
+        /// During deserialization, this extension requires that structs' names are stated explicitly.
+        const EXPLICIT_STRUCT_NAMES = 0x8;
+    }
+}
+// GRCOV_EXCL_STOP
+
+impl Extensions {
+    /// Creates an extension flag from an ident.
+    #[must_use]
+    pub fn from_ident(ident: &str) -> Option<Extensions> {
+        for (name, extension) in Extensions::all().iter_names() {
+            if ident == name.to_lowercase() {
+                return Some(extension);
+            }
+        }
+
+        None
+    }
+}
+
+// GRCOV_EXCL_START
+impl Default for Extensions {
+    fn default() -> Self {
+        Extensions::empty()
+    }
+}
+// GRCOV_EXCL_STOP
+
+#[cfg(test)]
+mod tests {
+    use super::Extensions;
+
+    fn roundtrip_extensions(ext: Extensions) {
+        let ron = crate::to_string(&ext).unwrap();
+        let ext2: Extensions = crate::from_str(&ron).unwrap();
+        assert_eq!(ext, ext2);
+    }
+
+    #[test]
+    fn test_extension_serde() {
+        // iterate over the powerset of all extensions (i.e. every possible combination of extensions)
+        for bits in Extensions::empty().bits()..=Extensions::all().bits() {
+            let extensions = Extensions::from_bits_retain(bits);
+            roundtrip_extensions(extensions);
+        }
+    }
+}
+use core::{
+    cmp::{Eq, Ordering},
+    hash::{Hash, Hasher},
+    iter::FromIterator,
+    ops::{Index, IndexMut},
+};
+
+use serde_derive::{Deserialize, Serialize};
+
+use super::Value;
+
+/// A [`Value`] to [`Value`] map.
+///
+/// This structure either uses a [`BTreeMap`](alloc::collections::BTreeMap) or the
+/// [`IndexMap`](indexmap::IndexMap) internally.
+/// The latter can be used by enabling the `indexmap` feature. This can be used
+/// to preserve the order of the parsed map.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Map(pub(crate) MapInner);
+
+#[cfg(not(feature = "indexmap"))]
+type MapInner = alloc::collections::BTreeMap<Value, Value>;
+#[cfg(feature = "indexmap")]
+type MapInner = indexmap::IndexMap<Value, Value, std::collections::hash_map::RandomState>;
+
+impl Map {
+    /// Creates a new, empty [`Map`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the number of elements in the map.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if `self.len() == 0`, `false` otherwise.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Immutably looks up an element by its `key`.
+    #[must_use]
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    /// Mutably looks up an element by its `key`.
+    pub fn get_mut(&mut self, key: &Value) -> Option<&mut Value> {
+        self.0.get_mut(key)
+    }
+
+    /// Inserts a new element, returning the previous element with this `key` if
+    /// there was any.
+    pub fn insert(&mut self, key: impl Into<Value>, value: impl Into<Value>) -> Option<Value> {
+        self.0.insert(key.into(), value.into())
+    }
+
+    /// Removes an element by its `key`.
+    pub fn remove(&mut self, key: &Value) -> Option<Value> {
+        #[cfg(feature = "indexmap")]
+        {
+            self.0.shift_remove(key)
+        }
+        #[cfg(not(feature = "indexmap"))]
+        {
+            self.0.remove(key)
+        }
+    }
+
+    /// Iterate all key-value pairs.
+    #[must_use]
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&Value, &Value)> {
+        self.0.iter()
+    }
+

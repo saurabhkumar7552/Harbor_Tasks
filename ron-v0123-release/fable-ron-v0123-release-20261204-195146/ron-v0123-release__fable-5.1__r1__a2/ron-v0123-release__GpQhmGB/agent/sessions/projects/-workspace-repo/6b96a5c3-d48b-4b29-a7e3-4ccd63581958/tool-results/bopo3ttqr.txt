@@ -1,0 +1,1171 @@
+use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
+use core::fmt;
+
+use serde::{
+    de::{Error, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer,
+};
+
+use crate::{
+    error::SpannedResult,
+    value::{Map, Number, Value},
+};
+
+impl core::str::FromStr for Value {
+    type Err = crate::error::SpannedError;
+
+    /// Creates a value from a string reference.
+    fn from_str(s: &str) -> SpannedResult<Self> {
+        let mut de = super::Deserializer::from_str(s)?;
+
+        let val = Value::deserialize(&mut de).map_err(|e| de.span_error(e))?;
+        de.end().map_err(|e| de.span_error(e))?;
+
+        Ok(val)
+    }
+}
+
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+struct ValueVisitor;
+
+impl<'de> Visitor<'de> for ValueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a RON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i8<E>(self, v: i8) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_i16<E>(self, v: i16) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_i32<E>(self, v: i32) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    #[cfg(feature = "integer128")]
+    fn visit_i128<E>(self, v: i128) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_u8<E>(self, v: u8) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_u16<E>(self, v: u16) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_u32<E>(self, v: u32) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    #[cfg(feature = "integer128")]
+    fn visit_u128<E>(self, v: u128) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_f32<E>(self, v: f32) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Number(Number::new(v)))
+    }
+
+    fn visit_char<E>(self, v: char) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Char(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        self.visit_string(v.to_owned())
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::String(v))
+    }
+
+    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        self.visit_byte_buf(v.to_vec())
+    }
+
+    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Bytes(v))
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Option(None))
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(Value::Option(Some(Box::new(
+            deserializer.deserialize_any(ValueVisitor)?,
+        ))))
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: Error,
+    {
+        Ok(Value::Unit)
+    }
+
+    fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(ValueVisitor)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut vec = Vec::new();
+        if let Some(cap) = seq.size_hint() {
+            vec.reserve_exact(cap);
+        }
+
+        while let Some(x) = seq.next_element()? {
+            vec.push(x);
+        }
+
+        Ok(Value::Seq(vec))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut res: Map = Map::new();
+
+        #[cfg(feature = "indexmap")]
+        if let Some(cap) = map.size_hint() {
+            res.0.reserve_exact(cap);
+        }
+
+        while let Some(entry) = map.next_entry::<Value, Value>()? {
+            res.insert(entry.0, entry.1);
+        }
+
+        Ok(Value::Map(res))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use core::str::FromStr;
+
+    use super::*;
+
+    fn eval(s: &str) -> Value {
+        s.parse().expect("Failed to parse")
+    }
+
+    #[test]
+    fn test_none() {
+        assert_eq!(eval("None"), Value::Option(None));
+    }
+
+    #[test]
+    fn test_some() {
+        assert_eq!(eval("Some(())"), Value::Option(Some(Box::new(Value::Unit))));
+        assert_eq!(
+            eval("Some  (  () )"),
+            Value::Option(Some(Box::new(Value::Unit)))
+        );
+    }
+
+    #[test]
+    fn test_tuples_basic() {
+        assert_eq!(
+            eval("(3, 4.0, 5.0)"),
+            Value::Seq(vec![
+                Value::Number(Number::U8(3)),
+                Value::Number(Number::F32(4.0.into())),
+                Value::Number(Number::F32(5.0.into())),
+            ],),
+        );
+    }
+
+    #[test]
+    fn test_tuples_ident() {
+        assert_eq!(
+            eval("(true, 3, 4, 5.0)"),
+            Value::Seq(vec![
+                Value::Bool(true),
+                Value::Number(Number::U8(3)),
+                Value::Number(Number::U8(4)),
+                Value::Number(Number::F32(5.0.into())),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_tuples_error() {
+        use crate::de::{Error, Position, Span, SpannedError};
+
+        assert_eq!(
+            Value::from_str("Foo:").unwrap_err(),
+            SpannedError {
+                code: Error::TrailingCharacters,
+                span: Span {
+                    start: Position { line: 1, col: 4 },
+                    end: Position { line: 1, col: 4 }
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn test_floats() {
+        assert_eq!(
+            eval("(inf, -inf, NaN)"),
+            Value::Seq(vec![
+                Value::Number(Number::new(core::f32::INFINITY)),
+                Value::Number(Number::new(core::f32::NEG_INFINITY)),
+                Value::Number(Number::new(core::f32::NAN)),
+            ]),
+        );
+    }
+
+    #[test]
+    fn test_complex() {
+        assert_eq!(
+            eval(
+                "Some([
+    Room ( width: 20, height: 5, name: \"The Room\" ),
+
+    (
+        width: 10.0,
+        height: 10.0,
+        name: \"Another room\",
+        enemy_levels: {
+            \"Enemy1\": 3,
+            \"Enemy2\": 5,
+            \"Enemy3\": 7,
+        },
+    ),
+])"
+            ),
+            Value::Option(Some(Box::new(Value::Seq(vec![
+                Value::Map(
+                    vec![
+                        (
+                            Value::String("width".to_owned()),
+                            Value::Number(Number::U8(20)),
+                        ),
+                        (
+                            Value::String("height".to_owned()),
+                            Value::Number(Number::U8(5)),
+                        ),
+                        (
+                            Value::String("name".to_owned()),
+                            Value::String("The Room".to_owned()),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                Value::Map(
+                    vec![
+                        (
+                            Value::String("width".to_owned()),
+                            Value::Number(Number::F32(10.0.into())),
+                        ),
+                        (
+                            Value::String("height".to_owned()),
+                            Value::Number(Number::F32(10.0.into())),
+                        ),
+                        (
+                            Value::String("name".to_owned()),
+                            Value::String("Another room".to_owned()),
+                        ),
+                        (
+                            Value::String("enemy_levels".to_owned()),
+                            Value::Map(
+                                vec![
+                                    (
+                                        Value::String("Enemy1".to_owned()),
+                                        Value::Number(Number::U8(3)),
+                                    ),
+                                    (
+                                        Value::String("Enemy2".to_owned()),
+                                        Value::Number(Number::U8(5)),
+                                    ),
+                                    (
+                                        Value::String("Enemy3".to_owned()),
+                                        Value::Number(Number::U8(7)),
+                                    ),
+                                ]
+                                .into_iter()
+                                .collect(),
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+            ]))))
+        );
+    }
+
+    #[test]
+    fn test_struct() {
+        assert_eq!(
+            eval("(a:42)"),
+            Value::Map(
+                [(
+                    Value::String(String::from("a")),
+                    Value::Number(Number::U8(42))
+                )]
+                .into_iter()
+                .collect()
+            ),
+        );
+        assert_eq!(
+            eval("(r#a:42)"),
+            Value::Map(
+                [(
+                    Value::String(String::from("a")),
+                    Value::Number(Number::U8(42))
+                )]
+                .into_iter()
+                .collect()
+            ),
+        );
+        assert_eq!(
+            "(r#:42)".parse::<Value>().unwrap_err(),
+            crate::error::SpannedError {
+                code: crate::Error::ExpectedString,
+                span: crate::error::Span {
+                    start: crate::error::Position { line: 1, col: 3 },
+                    end: crate::error::Position { line: 1, col: 4 },
+                }
+            },
+        );
+
+        // Check for a failure in Deserializer::check_struct_type
+        // - opening brace triggers the struct type check
+        // - unclosed block comment fails the whitespace skip
+        assert_eq!(
+            "( /*".parse::<Value>().unwrap_err(),
+            crate::error::SpannedError {
+                code: crate::Error::UnclosedBlockComment,
+                span: crate::error::Span {
+                    start: crate::error::Position { line: 1, col: 3 },
+                    end: crate::error::Position { line: 1, col: 5 },
+                }
+            },
+        );
+    }
+}
+// Inspired by David Tolnay's serde-rs
+// https://github.com/serde-rs/json/blob/master/src/raw.rs
+// Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String};
+use core::{fmt, ops::Range};
+
+use serde::{de, ser, Deserialize, Serialize};
+
+use crate::{
+    error::{Error, SpannedResult},
+    options::Options,
+};
+
+// NOTE: Keep synchronised with fuzz/arbitrary::typed_data::RAW_VALUE_TOKEN
+pub(crate) const RAW_VALUE_TOKEN: &str = "$ron::private::RawValue";
+
+#[allow(clippy::module_name_repetitions)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
+pub struct RawValue {
+    ron: str,
+}
+
+#[allow(unsafe_code)]
+impl RawValue {
+    fn from_borrowed_str(ron: &str) -> &Self {
+        // Safety: RawValue is a transparent newtype around str
+        unsafe { &*(ron as *const str as *const RawValue) }
+    }
+
+    fn from_boxed_str(ron: Box<str>) -> Box<Self> {
+        // Safety: RawValue is a transparent newtype around str
+        unsafe { core::mem::transmute::<Box<str>, Box<RawValue>>(ron) }
+    }
+
+    fn into_boxed_str(raw_value: Box<Self>) -> Box<str> {
+        // Safety: RawValue is a transparent newtype around str
+        unsafe { core::mem::transmute::<Box<RawValue>, Box<str>>(raw_value) }
+    }
+
+    #[allow(clippy::expect_used)]
+    fn trim_range(ron: &str) -> Range<usize> {
+        fn trim_range_inner(ron: &str) -> Result<Range<usize>, Error> {
+            let mut deserializer = crate::Deserializer::from_str(ron).map_err(Error::from)?;
+
+            deserializer.parser.skip_ws()?;
+            let start_offset = ron.len() - deserializer.parser.src().len();
+
+            let _ = serde::de::IgnoredAny::deserialize(&mut deserializer)?;
+
+            deserializer.parser.skip_ws()?;
+            let end_offset = deserializer.parser.pre_ws_src().len();
+
+            Ok(start_offset..(ron.len() - end_offset))
+        }
+
+        trim_range_inner(ron).expect("RawValue must contain valid ron")
+    }
+}
+
+impl Clone for Box<RawValue> {
+    fn clone(&self) -> Self {
+        (**self).to_owned()
+    }
+}
+
+impl ToOwned for RawValue {
+    type Owned = Box<RawValue>;
+
+    fn to_owned(&self) -> Self::Owned {
+        RawValue::from_boxed_str(self.ron.to_owned().into_boxed_str())
+    }
+}
+
+impl fmt::Debug for RawValue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_tuple("RawValue")
+            .field(&format_args!("{}", &self.ron))
+            .finish()
+    }
+}
+
+impl fmt::Display for RawValue {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.ron)
+    }
+}
+
+impl RawValue {
+    /// Get the inner raw RON string, which is guaranteed to contain valid RON.
+    #[must_use]
+    pub fn get_ron(&self) -> &str {
+        &self.ron
+    }
+
+    /// Helper function to validate a RON string and turn it into a
+    /// [`RawValue`].
+    pub fn from_ron(ron: &str) -> SpannedResult<&Self> {
+        let mut deserializer = crate::Deserializer::from_str(ron)?;
+
+        // raw values can be used everywhere but extensions cannot
+        if !deserializer.extensions().is_empty() {
+            return Err(deserializer.span_error(Error::Message(String::from(
+                "ron::value::RawValue cannot enable extensions",
+            ))));
+        }
+
+        let _ = <&Self>::deserialize(&mut deserializer).map_err(|e| deserializer.span_error(e))?;
+
+        deserializer.end().map_err(|e| deserializer.span_error(e))?;
+
+        Ok(Self::from_borrowed_str(ron))
+    }
+
+    /// Helper function to validate a RON string and turn it into a
+    /// [`RawValue`].
+    pub fn from_boxed_ron(ron: Box<str>) -> SpannedResult<Box<Self>> {
+        match Self::from_ron(&ron) {
+            Ok(_) => Ok(Self::from_boxed_str(ron)),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Helper function to deserialize the inner RON string into `T`.
+    pub fn into_rust<'de, T: Deserialize<'de>>(&'de self) -> SpannedResult<T> {
+        Options::default().from_str(&self.ron)
+    }
+
+    /// Helper function to serialize `value` into a RON string.
+    pub fn from_rust<T: Serialize>(value: &T) -> Result<Box<Self>, Error> {
+        let ron = Options::default().to_string(value)?;
+
+        Ok(RawValue::from_boxed_str(ron.into_boxed_str()))
+    }
+}
+
+impl RawValue {
+    #[must_use]
+    /// Trims any leadning and trailing whitespace off the raw RON string,
+    /// including whitespace characters and comments.
+    pub fn trim(&self) -> &Self {
+        Self::from_borrowed_str(&self.ron[RawValue::trim_range(&self.ron)])
+    }
+
+    #[must_use]
+    #[allow(unsafe_code)]
+    /// Trims any leadning and trailing whitespace off the boxed raw RON string,
+    /// including whitespace characters and comments.
+    pub fn trim_boxed(self: Box<Self>) -> Box<Self> {
+        let trim_range = RawValue::trim_range(&self.ron);
+        let mut boxed_ron = RawValue::into_boxed_str(self).into_string();
+        // SAFETY: ron[trim_range] is a valid str, so draining everything
+        //         before and after leaves a valid str
+        unsafe {
+            boxed_ron.as_mut_vec().drain(trim_range.end..);
+            boxed_ron.as_mut_vec().drain(0..trim_range.start);
+        }
+        RawValue::from_boxed_str(boxed_ron.into_boxed_str())
+    }
+}
+
+impl From<Box<RawValue>> for Box<str> {
+    fn from(raw_value: Box<RawValue>) -> Self {
+        RawValue::into_boxed_str(raw_value)
+    }
+}
+
+impl Serialize for RawValue {
+    fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_newtype_struct(RAW_VALUE_TOKEN, &self.ron)
+    }
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for &'a RawValue {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ReferenceVisitor;
+
+        impl<'de> de::Visitor<'de> for ReferenceVisitor {
+            type Value = &'de RawValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                // This error message only shows up with foreign Deserializers
+                write!(formatter, "any valid borrowed RON-value-string")
+            }
+
+            fn visit_borrowed_str<E: de::Error>(self, ron: &'de str) -> Result<Self::Value, E> {
+                match Options::default().from_str::<de::IgnoredAny>(ron) {
+                    Ok(_) => Ok(RawValue::from_borrowed_str(ron)),
+                    Err(err) => Err(de::Error::custom(format!("invalid RON value at {}", err))),
+                }
+            }
+
+            fn visit_newtype_struct<D: de::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_str(self)
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(RAW_VALUE_TOKEN, ReferenceVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Box<RawValue> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoxedVisitor;
+
+        impl<'de> de::Visitor<'de> for BoxedVisitor {
+            type Value = Box<RawValue>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                // This error message only shows up with foreign Deserializers
+                write!(formatter, "any valid RON-value-string")
+            }
+
+            fn visit_str<E: de::Error>(self, ron: &str) -> Result<Self::Value, E> {
+                match Options::default().from_str::<de::IgnoredAny>(ron) {
+                    Ok(_) => Ok(RawValue::from_boxed_str(ron.to_owned().into_boxed_str())),
+                    Err(err) => Err(de::Error::custom(format!("invalid RON value at {}", err))),
+                }
+            }
+
+            fn visit_string<E: de::Error>(self, ron: String) -> Result<Self::Value, E> {
+                match Options::default().from_str::<de::IgnoredAny>(&ron) {
+                    Ok(_) => Ok(RawValue::from_boxed_str(ron.into_boxed_str())),
+                    Err(err) => Err(de::Error::custom(format!("invalid RON value at {}", err))),
+                }
+            }
+
+            fn visit_newtype_struct<D: de::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                deserializer.deserialize_string(self)
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(RAW_VALUE_TOKEN, BoxedVisitor)
+    }
+}
+use core::fmt;
+
+use serde::{ser, Serialize};
+
+use super::{Error, Result};
+
+pub struct Serializer<'a, W: fmt::Write> {
+    ser: &'a mut super::Serializer<W>,
+}
+
+impl<'a, W: fmt::Write> Serializer<'a, W> {
+    pub fn new(ser: &'a mut super::Serializer<W>) -> Self {
+        Self { ser }
+    }
+}
+
+impl<'a, W: fmt::Write> ser::Serializer for Serializer<'a, W> {
+    type Error = Error;
+    type Ok = ();
+    type SerializeMap = ser::Impossible<(), Error>;
+    type SerializeSeq = ser::Impossible<(), Error>;
+    type SerializeStruct = ser::Impossible<(), Error>;
+    type SerializeStructVariant = ser::Impossible<(), Error>;
+    type SerializeTuple = ser::Impossible<(), Error>;
+    type SerializeTupleStruct = ser::Impossible<(), Error>;
+    type SerializeTupleVariant = ser::Impossible<(), Error>;
+
+    fn serialize_bool(self, _: bool) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_i8(self, _: i8) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_i16(self, _: i16) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_i32(self, _: i32) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_i64(self, _: i64) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    #[cfg(feature = "integer128")]
+    fn serialize_i128(self, _: i128) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_u8(self, _: u8) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_u16(self, _: u16) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_u32(self, _: u32) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_u64(self, _: u64) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    #[cfg(feature = "integer128")]
+    fn serialize_u128(self, _: u128) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_f32(self, _: f32) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_f64(self, _: f64) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_char(self, _: char) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_str(self, ron: &str) -> Result<()> {
+        self.ser.output.write_str(ron)?;
+        Ok(())
+    }
+
+    fn serialize_bytes(self, _: &[u8]) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_none(self) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_unit(self) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_unit_struct(self, _: &'static str) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _: &'static str, _: &T) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<()> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeStruct> {
+        Err(Error::ExpectedRawValue)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant> {
+        Err(Error::ExpectedRawValue)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    macro_rules! test_non_raw_value {
+        ($test_name:ident => $serialize_method:ident($($serialize_param:expr),*)) => {
+            #[test]
+            fn $test_name() {
+                use serde::{Serialize, Serializer};
+
+                struct Inner;
+
+                impl Serialize for Inner {
+                    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        serializer.$serialize_method($($serialize_param),*).map(|_| unreachable!())
+                    }
+                }
+
+                #[derive(Debug)]
+                struct Newtype;
+
+                impl Serialize for Newtype {
+                    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        serializer.serialize_newtype_struct(
+                            crate::value::raw::RAW_VALUE_TOKEN, &Inner,
+                        )
+                    }
+                }
+
+                assert_eq!(
+                    crate::to_string(&Newtype).unwrap_err(),
+                    crate::Error::ExpectedRawValue
+                )
+            }
+        };
+    }
+
+    test_non_raw_value! { test_bool => serialize_bool(false) }
+    test_non_raw_value! { test_i8 => serialize_i8(0) }
+    test_non_raw_value! { test_i16 => serialize_i16(0) }
+    test_non_raw_value! { test_i32 => serialize_i32(0) }
+    test_non_raw_value! { test_i64 => serialize_i64(0) }
+    #[cfg(feature = "integer128")]
+    test_non_raw_value! { test_i128 => serialize_i128(0) }
+    test_non_raw_value! { test_u8 => serialize_u8(0) }
+    test_non_raw_value! { test_u16 => serialize_u16(0) }
+    test_non_raw_value! { test_u32 => serialize_u32(0) }
+    test_non_raw_value! { test_u64 => serialize_u64(0) }
+    #[cfg(feature = "integer128")]
+    test_non_raw_value! { test_u128 => serialize_u128(0) }
+    test_non_raw_value! { test_f32 => serialize_f32(0.0) }
+    test_non_raw_value! { test_f64 => serialize_f64(0.0) }
+    test_non_raw_value! { test_char => serialize_char('\0') }
+    test_non_raw_value! { test_bytes => serialize_bytes(b"") }
+    test_non_raw_value! { test_none => serialize_none() }
+    test_non_raw_value! { test_some => serialize_some(&()) }
+    test_non_raw_value! { test_unit => serialize_unit() }
+    test_non_raw_value! { test_unit_struct => serialize_unit_struct("U") }
+    test_non_raw_value! { test_unit_variant => serialize_unit_variant("E", 0, "U") }
+    test_non_raw_value! { test_newtype_struct => serialize_newtype_struct("N", &()) }
+    test_non_raw_value! { test_newtype_variant => serialize_newtype_variant("E", 0, "N", &()) }
+    test_non_raw_value! { test_seq => serialize_seq(None) }
+    test_non_raw_value! { test_tuple => serialize_tuple(0) }
+    test_non_raw_value! { test_tuple_struct => serialize_tuple_struct("T", 0) }
+    test_non_raw_value! { test_tuple_variant => serialize_tuple_variant("E", 0, "T", 0) }
+    test_non_raw_value! { test_map => serialize_map(None) }
+    test_non_raw_value! { test_struct => serialize_struct("S", 0) }
+    test_non_raw_value! { test_struct_variant => serialize_struct_variant("E", 0, "S", 0) }
+}
+#![deny(clippy::correctness)]
+#![deny(clippy::suspicious)]
+#![deny(clippy::complexity)]
+#![deny(clippy::perf)]
+#![deny(clippy::style)]
+#![warn(clippy::pedantic)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![cfg_attr(not(test), deny(clippy::expect_used))]
+#![deny(clippy::panic)]
+#![warn(clippy::todo)]
+#![deny(clippy::unimplemented)]
+#![deny(clippy::unreachable)]
+#![deny(unsafe_code)]
+#![allow(clippy::missing_errors_doc)] // FIXME
+#![warn(clippy::alloc_instead_of_core)]
+#![warn(clippy::std_instead_of_alloc)]
+#![warn(clippy::std_instead_of_core)]
+#![doc = include_str!("../README.md")]
+#![doc(html_root_url = "https://docs.rs/ron/0.11.0")]
+#![no_std]
+
+#[cfg(feature = "std")]
+extern crate std;
+
+extern crate alloc;
+
+pub mod de;
+pub mod ser;
+
+pub mod error;
+pub mod value;
+
+pub mod extensions;
+
+pub mod options;
+pub mod util;
+
+pub use de::{from_str, Deserializer};
+pub use error::{Error, Result};
+pub use options::Options;
+pub use ser::{to_string, Serializer};
+pub use value::{Map, Number, Value};
+
+mod parse;
+use serde_derive::{Deserialize, Serialize};
+
+// GRCOV_EXCL_START
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub struct Extensions: usize {
+        const UNWRAP_NEWTYPES = 0x1;
+        const IMPLICIT_SOME = 0x2;
+        const UNWRAP_VARIANT_NEWTYPES = 0x4;
+        /// During serialization, this extension emits struct names. See also [`PrettyConfig::struct_names`](crate::ser::PrettyConfig::struct_names) for the [`PrettyConfig`](crate::ser::PrettyConfig) equivalent.
+        ///
+        /// During deserialization, this extension requires that structs' names are stated explicitly.
+        const EXPLICIT_STRUCT_NAMES = 0x8;
+    }
+}
+// GRCOV_EXCL_STOP
+
+impl Extensions {
+    /// Creates an extension flag from an ident.
+    #[must_use]
+    pub fn from_ident(ident: &str) -> Option<Extensions> {
+        for (name, extension) in Extensions::all().iter_names() {
+            if ident == name.to_lowercase() {
+                return Some(extension);
+            }
+        }
+
+        None
+    }
+}
+
+// GRCOV_EXCL_START
+impl Default for Extensions {
+    fn default() -> Self {
+        Extensions::empty()
+    }
+}
+// GRCOV_EXCL_STOP
+
+#[cfg(test)]
+mod tests {
+    use super::Extensions;
+
+    fn roundtrip_extensions(ext: Extensions) {
+        let ron = crate::to_string(&ext).unwrap();
+        let ext2: Extensions = crate::from_str(&ron).unwrap();
+        assert_eq!(ext, ext2);
+    }
+
+    #[test]
+    fn test_extension_serde() {
+        // iterate over the powerset of all extensions (i.e. every possible combination of extensions)
+        for bits in Extensions::empty().bits()..=Extensions::all().bits() {
+            let extensions = Extensions::from_bits_retain(bits);
+            roundtrip_extensions(extensions);
+        }
+    }
+}
+//! Roundtrip serde Options module.
+
+use alloc::string::String;
+use core::fmt;
+
+use serde::{de, ser};
+use serde_derive::{Deserialize, Serialize};
+
+use crate::{
+    de::Deserializer,
+    error::{Result, SpannedResult},
+    extensions::Extensions,
+    ser::{PrettyConfig, Serializer},
+};
+
+#[cfg(feature = "std")]
+use {
+    crate::error::{Position, Span, SpannedError},
+    alloc::vec::Vec,
+    std::io,
+};
+
+/// Roundtrip serde options.
+///
+/// # Examples
+///
+/// ```
+/// use ron::{Options, extensions::Extensions};
+///
+/// let ron = Options::default()
+///     .with_default_extension(Extensions::IMPLICIT_SOME);
+///
+/// let de: Option<i32> = ron.from_str("42").unwrap();
+/// let ser = ron.to_string(&de).unwrap();
+///
+/// assert_eq!(ser, "42");
+/// ```
+#[derive(Clone, Debug, Serialize, Deserialize)] // GRCOV_EXCL_LINE
+#[serde(default)]
+#[non_exhaustive]
+pub struct Options {
+    /// Extensions that are enabled by default during serialization and
+    ///  deserialization.
+    /// During serialization, these extensions do NOT have to be explicitly
+    ///  enabled in the parsed RON.
+    /// During deserialization, these extensions are used, but their explicit
+    ///  activation is NOT included in the output RON.
+    /// No extensions are enabled by default.
+    pub default_extensions: Extensions,
+    /// Default recursion limit that is checked during serialization and
+    ///  deserialization.
+    /// If set to `None`, infinite recursion is allowed and stack overflow
+    ///  errors can crash the serialization or deserialization process.
+    /// Defaults to `Some(128)`, i.e. 128 recursive calls are allowed.
+    pub recursion_limit: Option<usize>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            default_extensions: Extensions::empty(),
+            recursion_limit: Some(128),
+        }
+    }
+}
+
+impl Options {
+    #[must_use]
+    /// Enable `default_extension` by default during serialization and deserialization.
+    pub fn with_default_extension(mut self, default_extension: Extensions) -> Self {
+        self.default_extensions |= default_extension;
+        self
+    }
+
+    #[must_use]
+    /// Do NOT enable `default_extension` by default during serialization and deserialization.
+    pub fn without_default_extension(mut self, default_extension: Extensions) -> Self {
+        self.default_extensions &= !default_extension;
+        self
+    }
+
+    #[must_use]
+    /// Set a maximum recursion limit during serialization and deserialization.
+    pub fn with_recursion_limit(mut self, recursion_limit: usize) -> Self {
+        self.recursion_limit = Some(recursion_limit);
+        self
+    }
+
+    #[must_use]
+    /// Disable the recursion limit during serialization and deserialization.
+    ///
+    /// If you expect to handle highly recursive datastructures, consider wrapping
+    /// `ron` with [`serde_stacker`](https://docs.rs/serde_stacker/latest/serde_stacker/).
+    pub fn without_recursion_limit(mut self) -> Self {
+        self.recursion_limit = None;
+        self
+    }
+}
+
+impl Options {
+    /// A convenience function for building a deserializer
+    /// and deserializing a value of type `T` from a reader.
+    #[cfg(feature = "std")]
+    pub fn from_reader<R, T>(&self, rdr: R) -> SpannedResult<T>
+    where
+        R: io::Read,
+        T: de::DeserializeOwned,
+    {
+        self.from_reader_seed(rdr, core::marker::PhantomData)
+    }
+
+    /// A convenience function for building a deserializer
+    /// and deserializing a value of type `T` from a string.
+    pub fn from_str<'a, T>(&self, s: &'a str) -> SpannedResult<T>
+    where
+        T: de::Deserialize<'a>,
+    {
+        self.from_str_seed(s, core::marker::PhantomData)
+    }
+
+    /// A convenience function for building a deserializer
+    /// and deserializing a value of type `T` from bytes.
+    pub fn from_bytes<'a, T>(&self, s: &'a [u8]) -> SpannedResult<T>
+    where
+        T: de::Deserialize<'a>,
+    {
+        self.from_bytes_seed(s, core::marker::PhantomData)
+    }
+
+    /// A convenience function for building a deserializer
+    /// and deserializing a value of type `T` from a reader
+    /// and a seed.
+    // FIXME: panic is not actually possible, remove once utf8_chunks is stabilized
+    #[allow(clippy::missing_panics_doc)]
+    #[cfg(feature = "std")]
+    pub fn from_reader_seed<R, S, T>(&self, mut rdr: R, seed: S) -> SpannedResult<T>
+    where
+        R: io::Read,
+        S: for<'a> de::DeserializeSeed<'a, Value = T>,
+    {

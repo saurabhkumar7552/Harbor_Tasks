@@ -1,0 +1,883 @@
+   950	        } else {
+   951	            let std_ident_length = first.len_utf8()
+   952	                + self.next_chars_while_from_len(first.len_utf8(), is_xid_continue);
+   953	            let raw_ident_length = self.next_chars_while_len(is_ident_raw_char);
+   954	
+   955	            if raw_ident_length > std_ident_length {
+   956	                return Err(Error::SuggestRawIdentifier(
+   957	                    self.src()[..raw_ident_length].into(),
+   958	                ));
+   959	            }
+   960	
+   961	            std_ident_length
+   962	        };
+   963	
+   964	        let ident = &self.src()[..length];
+   965	        self.advance_bytes(length);
+   966	
+   967	        Ok(ident)
+   968	    }
+   969	
+   970	    pub fn next_bytes_is_float(&mut self) -> bool {
+   971	        if let Some(c) = self.peek_char() {
+   972	            let skip = match c {
+   973	                '+' | '-' => 1,
+   974	                _ => 0,
+   975	            };
+   976	            let valid_float_len = self.next_chars_while_from_len(skip, is_float_char);
+   977	            let valid_int_len = self.next_chars_while_from_len(skip, is_int_char);
+   978	            valid_float_len > valid_int_len
+   979	        } else {
+   980	            false
+   981	        }
+   982	    }
+   983	
+   984	    pub fn skip_ws(&mut self) -> Result<()> {
+   985	        if (self.cursor.last_ws_len != WS_CURSOR_UNCLOSED_LINE)
+   986	            && ((self.cursor.pre_ws_cursor + self.cursor.last_ws_len) < self.cursor.cursor)
+   987	        {
+   988	            // the last whitespace is disjoint from this one, we need to track a new one
+   989	            self.cursor.pre_ws_cursor = self.cursor.cursor;
+   990	        }
+   991	
+   992	        if self.src().is_empty() {
+   993	            return Ok(());
+   994	        }
+   995	
+   996	        loop {
+   997	            self.advance_bytes(self.next_chars_while_len(is_whitespace_char));
+   998	
+   999	            match self.skip_comment()? {
+  1000	                None => break,
+  1001	                Some(Comment::UnclosedLine) => {
+  1002	                    self.cursor.last_ws_len = WS_CURSOR_UNCLOSED_LINE;
+  1003	                    return Ok(());
+  1004	                }
+  1005	                Some(Comment::ClosedLine | Comment::Block) => continue,
+  1006	            }
+  1007	        }
+  1008	
+  1009	        self.cursor.last_ws_len = self.cursor.cursor - self.cursor.pre_ws_cursor;
+  1010	
+  1011	        Ok(())
+  1012	    }
+  1013	
+  1014	    pub fn has_unclosed_line_comment(&self) -> bool {
+  1015	        self.src().is_empty() && self.cursor.last_ws_len == WS_CURSOR_UNCLOSED_LINE
+  1016	    }
+  1017	
+  1018	    pub fn byte_string(&mut self) -> Result<ParsedByteStr<'a>> {
+  1019	        fn expected_byte_string_found_base64(
+  1020	            base64_str: &ParsedStr,
+  1021	            byte_str: &ParsedByteStr,
+  1022	        ) -> Error {
+  1023	            let byte_str = match &byte_str {
+  1024	                ParsedByteStr::Allocated(b) => b.as_slice(),
+  1025	                ParsedByteStr::Slice(b) => b,
+  1026	            }
+  1027	            .iter()
+  1028	            .flat_map(|c| core::ascii::escape_default(*c))
+  1029	            .map(char::from)
+  1030	            .collect::<String>();
+  1031	            let base64_str = match &base64_str {
+  1032	                ParsedStr::Allocated(s) => s.as_str(),
+  1033	                ParsedStr::Slice(s) => s,
+  1034	            };
+  1035	
+  1036	            Error::InvalidValueForType {
+  1037	                expected: format!("the Rusty byte string b\"{}\"", byte_str),
+  1038	                found: format!("the ambiguous base64 string {:?}", base64_str),
+  1039	            }
+  1040	        }
+  1041	
+  1042	        if self.consume_char('"') {
+  1043	            let base64_str = self.escaped_string()?;
+  1044	            let base64_result = ParsedByteStr::try_from_base64(&base64_str);
+  1045	
+  1046	            if cfg!(not(test)) {
+  1047	                // FIXME @juntyr: remove in v0.12
+  1048	                #[allow(deprecated)]
+  1049	                base64_result.map_err(Error::Base64Error)
+  1050	            } else {
+  1051	                match base64_result {
+  1052	                    // FIXME @juntyr: enable in v0.12
+  1053	                    Ok(byte_str) => Err(expected_byte_string_found_base64(&base64_str, &byte_str)),
+  1054	                    Err(_) => Err(Error::ExpectedByteString),
+  1055	                }
+  1056	            }
+  1057	        } else if self.consume_char('r') {
+  1058	            let base64_str = self.raw_string()?;
+  1059	            let base64_result = ParsedByteStr::try_from_base64(&base64_str);
+  1060	
+  1061	            if cfg!(not(test)) {
+  1062	                // FIXME @juntyr: remove in v0.12
+  1063	                #[allow(deprecated)]
+  1064	                base64_result.map_err(Error::Base64Error)
+  1065	            } else {
+  1066	                match base64_result {
+  1067	                    // FIXME @juntyr: enable in v0.12
+  1068	                    Ok(byte_str) => Err(expected_byte_string_found_base64(&base64_str, &byte_str)),
+  1069	                    Err(_) => Err(Error::ExpectedByteString),
+  1070	                }
+  1071	            }
+  1072	        } else {
+  1073	            self.byte_string_no_base64()
+  1074	        }
+  1075	    }
+  1076	
+  1077	    pub fn byte_string_no_base64(&mut self) -> Result<ParsedByteStr<'a>> {
+  1078	        if self.consume_str("b\"") {
+  1079	            self.escaped_byte_string()
+  1080	        } else if self.consume_str("br") {
+  1081	            self.raw_byte_string()
+  1082	        } else {
+  1083	            Err(Error::ExpectedByteString)
+  1084	        }
+  1085	    }
+  1086	
+  1087	    fn escaped_byte_string(&mut self) -> Result<ParsedByteStr<'a>> {
+  1088	        match self.escaped_byte_buf(EscapeEncoding::Binary) {
+  1089	            Ok((bytes, advance)) => {
+  1090	                self.advance_bytes(advance);
+  1091	                Ok(bytes)
+  1092	            }
+  1093	            Err(err) => Err(err),
+  1094	        }
+  1095	    }
+  1096	
+  1097	    fn raw_byte_string(&mut self) -> Result<ParsedByteStr<'a>> {
+  1098	        match self.raw_byte_buf() {
+  1099	            Ok((bytes, advance)) => {
+  1100	                self.advance_bytes(advance);
+  1101	                Ok(bytes)
+  1102	            }
+  1103	            Err(Error::ExpectedString) => Err(Error::ExpectedByteString),
+  1104	            Err(err) => Err(err),
+  1105	        }
+  1106	    }
+  1107	
+  1108	    pub fn string(&mut self) -> Result<ParsedStr<'a>> {
+  1109	        if self.consume_char('"') {
+  1110	            self.escaped_string()
+  1111	        } else if self.consume_char('r') {
+  1112	            self.raw_string()
+  1113	        } else {
+  1114	            Err(Error::ExpectedString)
+  1115	        }
+  1116	    }
+  1117	
+  1118	    fn escaped_string(&mut self) -> Result<ParsedStr<'a>> {
+  1119	        match self.escaped_byte_buf(EscapeEncoding::Utf8) {
+  1120	            Ok((bytes, advance)) => {
+  1121	                let string = ParsedStr::try_from_bytes(bytes).map_err(Error::from)?;
+  1122	                self.advance_bytes(advance);
+  1123	                Ok(string)
+  1124	            }
+  1125	            Err(err) => Err(err),
+  1126	        }
+  1127	    }
+  1128	
+  1129	    fn raw_string(&mut self) -> Result<ParsedStr<'a>> {
+  1130	        match self.raw_byte_buf() {
+  1131	            Ok((bytes, advance)) => {
+  1132	                let string = ParsedStr::try_from_bytes(bytes).map_err(Error::from)?;
+  1133	                self.advance_bytes(advance);
+  1134	                Ok(string)
+  1135	            }
+  1136	            Err(err) => Err(err),
+  1137	        }
+  1138	    }
+  1139	
+  1140	    fn escaped_byte_buf(&mut self, encoding: EscapeEncoding) -> Result<(ParsedByteStr<'a>, usize)> {
+  1141	        // Checking for '"' and '\\' separately is faster than searching for both at the same time
+  1142	        let str_end = self.src().find('"').ok_or(Error::ExpectedStringEnd)?;
+  1143	        let escape = self.src()[..str_end].find('\\');
+  1144	
+  1145	        if let Some(escape) = escape {
+  1146	            // Now check if escaping is used inside the string
+  1147	            let mut i = escape;
+  1148	            let mut s = self.src().as_bytes()[..i].to_vec();
+  1149	
+  1150	            loop {
+  1151	                self.advance_bytes(i + 1);
+  1152	
+  1153	                match self.parse_escape(encoding, false)? {
+  1154	                    EscapeCharacter::Ascii(c) => s.push(c),
+  1155	                    EscapeCharacter::Utf8(c) => match c.len_utf8() {
+  1156	                        1 => s.push(c as u8),
+  1157	                        len => {
+  1158	                            let start = s.len();
+  1159	                            s.extend(core::iter::repeat(0).take(len));
+  1160	                            c.encode_utf8(&mut s[start..]);
+  1161	                        }
+  1162	                    },
+  1163	                }
+  1164	
+  1165	                // Checking for '"' and '\\' separately is faster than searching for both at the same time
+  1166	                let new_str_end = self.src().find('"').ok_or(Error::ExpectedStringEnd)?;
+  1167	                let new_escape = self.src()[..new_str_end].find('\\');
+  1168	
+  1169	                if let Some(new_escape) = new_escape {
+  1170	                    s.extend_from_slice(&self.src().as_bytes()[..new_escape]);
+  1171	                    i = new_escape;
+  1172	                } else {
+  1173	                    s.extend_from_slice(&self.src().as_bytes()[..new_str_end]);
+  1174	                    // Advance to the end of the string + 1 for the `"`.
+  1175	                    break Ok((ParsedByteStr::Allocated(s), new_str_end + 1));
+  1176	                }
+  1177	            }
+  1178	        } else {
+  1179	            let s = &self.src().as_bytes()[..str_end];
+  1180	
+  1181	            // Advance by the number of bytes of the string + 1 for the `"`.
+  1182	            Ok((ParsedByteStr::Slice(s), str_end + 1))
+  1183	        }
+  1184	    }
+  1185	
+  1186	    fn raw_byte_buf(&mut self) -> Result<(ParsedByteStr<'a>, usize)> {
+  1187	        let num_hashes = self.next_chars_while_len(|c| c == '#');
+  1188	        let hashes = &self.src()[..num_hashes];
+  1189	        self.advance_bytes(num_hashes);
+  1190	
+  1191	        self.expect_char('"', Error::ExpectedString)?;
+  1192	
+  1193	        let ending = ["\"", hashes].concat();
+  1194	        let i = self.src().find(&ending).ok_or(Error::ExpectedStringEnd)?;
+  1195	
+  1196	        let s = &self.src().as_bytes()[..i];
+  1197	
+  1198	        // Advance by the number of bytes of the byte string
+  1199	        // + `num_hashes` + 1 for the `"`.
+  1200	        Ok((ParsedByteStr::Slice(s), i + num_hashes + 1))
+  1201	    }
+  1202	
+  1203	    fn decode_ascii_escape(&mut self) -> Result<u8> {
+  1204	        let mut n = 0;
+  1205	        for _ in 0..2 {
+  1206	            n <<= 4;
+  1207	            let byte = self.next_char()?;
+  1208	            let decoded = Self::decode_hex(byte)?;
+  1209	            n |= decoded;
+  1210	        }
+  1211	
+  1212	        Ok(n)
+  1213	    }
+  1214	
+  1215	    #[inline]
+  1216	    fn decode_hex(c: char) -> Result<u8> {
+  1217	        if !c.is_ascii() {
+  1218	            return Err(Error::InvalidEscape("Non-hex digit found"));
+  1219	        }
+  1220	
+  1221	        // c is an ASCII character that can be losslessly cast to u8
+  1222	        match c as u8 {
+  1223	            c @ b'0'..=b'9' => Ok(c - b'0'),
+  1224	            c @ b'a'..=b'f' => Ok(10 + c - b'a'),
+  1225	            c @ b'A'..=b'F' => Ok(10 + c - b'A'),
+  1226	            _ => Err(Error::InvalidEscape("Non-hex digit found")),
+  1227	        }
+  1228	    }
+  1229	
+  1230	    fn parse_escape(&mut self, encoding: EscapeEncoding, is_char: bool) -> Result<EscapeCharacter> {
+  1231	        let c = match self.next_char()? {
+  1232	            '\'' => EscapeCharacter::Ascii(b'\''),
+  1233	            '"' => EscapeCharacter::Ascii(b'"'),
+  1234	            '\\' => EscapeCharacter::Ascii(b'\\'),
+  1235	            'n' => EscapeCharacter::Ascii(b'\n'),
+  1236	            'r' => EscapeCharacter::Ascii(b'\r'),
+  1237	            't' => EscapeCharacter::Ascii(b'\t'),
+  1238	            '0' => EscapeCharacter::Ascii(b'\0'),
+  1239	            'x' => {
+  1240	                // Fast exit for ascii escape in byte string
+  1241	                let b: u8 = self.decode_ascii_escape()?;
+  1242	                if let EscapeEncoding::Binary = encoding {
+  1243	                    return Ok(EscapeCharacter::Ascii(b));
+  1244	                }
+  1245	
+  1246	                // Fast exit for ascii character in UTF-8 string
+  1247	                let mut bytes = [b, 0, 0, 0];
+  1248	                if let Ok(Some(c)) = from_utf8(&bytes[..=0]).map(|s| s.chars().next()) {
+  1249	                    return Ok(EscapeCharacter::Utf8(c));
+  1250	                }
+  1251	
+  1252	                if is_char {
+  1253	                    // Character literals are not allowed to use multiple byte
+  1254	                    //  escapes to build a unicode character
+  1255	                    return Err(Error::InvalidEscape(
+  1256	                        "Not a valid byte-escaped Unicode character",
+  1257	                    ));
+  1258	                }
+  1259	
+  1260	                // UTF-8 character needs up to four bytes and we have already
+  1261	                //  consumed one, so at most three to go
+  1262	                for i in 1..4 {
+  1263	                    if !self.consume_str(r"\x") {
+  1264	                        return Err(Error::InvalidEscape(
+  1265	                            "Not a valid byte-escaped Unicode character",
+  1266	                        ));
+  1267	                    }
+  1268	
+  1269	                    bytes[i] = self.decode_ascii_escape()?;
+  1270	
+  1271	                    // Check if we now have a valid UTF-8 character
+  1272	                    if let Ok(Some(c)) = from_utf8(&bytes[..=i]).map(|s| s.chars().next()) {
+  1273	                        return Ok(EscapeCharacter::Utf8(c));
+  1274	                    }
+  1275	                }
+  1276	
+  1277	                return Err(Error::InvalidEscape(
+  1278	                    "Not a valid byte-escaped Unicode character",
+  1279	                ));
+  1280	            }
+  1281	            'u' => {
+  1282	                self.expect_char('{', Error::InvalidEscape("Missing { in Unicode escape"))?;
+  1283	
+  1284	                let mut bytes: u32 = 0;
+  1285	                let mut num_digits = 0;
+  1286	
+  1287	                while num_digits < 6 {
+  1288	                    let byte = self.peek_char_or_eof()?;
+  1289	
+  1290	                    if byte == '}' {
+  1291	                        break;
+  1292	                    }
+  1293	
+  1294	                    self.skip_next_char();
+  1295	                    num_digits += 1;
+  1296	
+  1297	                    let byte = Self::decode_hex(byte)?;
+  1298	                    bytes <<= 4;
+  1299	                    bytes |= u32::from(byte);
+  1300	                }
+  1301	
+  1302	                if num_digits == 0 {
+  1303	                    return Err(Error::InvalidEscape(
+  1304	                        "Expected 1-6 digits, got 0 digits in Unicode escape",
+  1305	                    ));
+  1306	                }
+  1307	
+  1308	                self.expect_char(
+  1309	                    '}',
+  1310	                    Error::InvalidEscape("No } at the end of Unicode escape"),
+  1311	                )?;
+  1312	                let c = char_from_u32(bytes).ok_or(Error::InvalidEscape(
+  1313	                    "Not a valid Unicode-escaped character",
+  1314	                ))?;
+  1315	
+  1316	                EscapeCharacter::Utf8(c)
+  1317	            }
+  1318	            _ => return Err(Error::InvalidEscape("Unknown escape character")),
+  1319	        };
+  1320	
+  1321	        Ok(c)
+  1322	    }
+  1323	
+  1324	    fn skip_comment(&mut self) -> Result<Option<Comment>> {
+  1325	        if self.consume_char('/') {
+  1326	            match self.next_char()? {
+  1327	                '/' => {
+  1328	                    let bytes = self.next_chars_while_len(|c| c != '\n');
+  1329	
+  1330	                    self.advance_bytes(bytes);
+  1331	
+  1332	                    if self.src().is_empty() {
+  1333	                        Ok(Some(Comment::UnclosedLine))
+  1334	                    } else {
+  1335	                        Ok(Some(Comment::ClosedLine))
+  1336	                    }
+  1337	                }
+  1338	                '*' => {
+  1339	                    let mut level = 1;
+  1340	
+  1341	                    while level > 0 {
+  1342	                        let bytes = self.next_chars_while_len(|c| !matches!(c, '/' | '*'));
+  1343	
+  1344	                        if self.src().is_empty() {
+  1345	                            return Err(Error::UnclosedBlockComment);
+  1346	                        }
+  1347	
+  1348	                        self.advance_bytes(bytes);
+  1349	
+  1350	                        // check whether / or * and take action
+  1351	                        if self.consume_str("/*") {
+  1352	                            level += 1;
+  1353	                        } else if self.consume_str("*/") {
+  1354	                            level -= 1;
+  1355	                        } else {
+  1356	                            self.next_char().map_err(|_| Error::UnclosedBlockComment)?;
+  1357	                        }
+  1358	                    }
+  1359	
+  1360	                    Ok(Some(Comment::Block))
+  1361	                }
+  1362	                c => Err(Error::UnexpectedChar(c)),
+  1363	            }
+  1364	        } else {
+  1365	            Ok(None)
+  1366	        }
+  1367	    }
+  1368	}
+  1369	
+  1370	enum Comment {
+  1371	    ClosedLine,
+  1372	    UnclosedLine,
+  1373	    Block,
+  1374	}
+  1375	
+  1376	pub trait Num {
+  1377	    fn from_u8(x: u8) -> Self;
+  1378	
+  1379	    /// Returns `true` on overflow
+  1380	    fn checked_mul_ext(&mut self, x: u8) -> bool;
+  1381	
+  1382	    /// Returns `true` on overflow
+  1383	    fn checked_add_ext(&mut self, x: u8) -> bool;
+  1384	
+  1385	    /// Returns `true` on overflow
+  1386	    fn checked_sub_ext(&mut self, x: u8) -> bool;
+  1387	}
+  1388	
+  1389	macro_rules! impl_num {
+  1390	    ($ty:ty) => {
+  1391	        impl Num for $ty {
+  1392	            fn from_u8(x: u8) -> Self {
+  1393	                x as $ty
+  1394	            }
+  1395	
+  1396	            fn checked_mul_ext(&mut self, x: u8) -> bool {
+  1397	                match self.checked_mul(Self::from_u8(x)) {
+  1398	                    Some(n) => {
+  1399	                        *self = n;
+  1400	                        false
+  1401	                    }
+  1402	                    None => true,
+  1403	                }
+  1404	            }
+  1405	
+  1406	            fn checked_add_ext(&mut self, x: u8) -> bool {
+  1407	                match self.checked_add(Self::from_u8(x)) {
+  1408	                    Some(n) => {
+  1409	                        *self = n;
+  1410	                        false
+  1411	                    }
+  1412	                    None => true,
+  1413	                }
+  1414	            }
+  1415	
+  1416	            fn checked_sub_ext(&mut self, x: u8) -> bool {
+  1417	                match self.checked_sub(Self::from_u8(x)) {
+  1418	                    Some(n) => {
+  1419	                        *self = n;
+  1420	                        false
+  1421	                    }
+  1422	                    None => true,
+  1423	                }
+  1424	            }
+  1425	        }
+  1426	    };
+  1427	    ($($tys:ty)*) => {
+  1428	        $( impl_num!($tys); )*
+  1429	    };
+  1430	}
+  1431	
+  1432	impl_num! { i8 i16 i32 i64 u8 u16 u32 u64 }
+  1433	
+  1434	#[cfg(feature = "integer128")]
+  1435	impl_num! { i128 u128 }
+  1436	
+  1437	pub trait Integer: Sized {
+  1438	    fn parse(parser: &mut Parser, sign: i8) -> Result<Self>;
+  1439	
+  1440	    fn try_from_parsed_integer(parsed: ParsedInteger, ron: &str) -> Result<Self>;
+  1441	}
+  1442	
+  1443	macro_rules! impl_integer {
+  1444	    ($wrap:ident($ty:ty)) => {
+  1445	        impl Integer for $ty {
+  1446	            fn parse(parser: &mut Parser, sign: i8) -> Result<Self> {
+  1447	                parser.parse_integer(sign)
+  1448	            }
+  1449	
+  1450	            fn try_from_parsed_integer(parsed: ParsedInteger, ron: &str) -> Result<Self> {
+  1451	                match parsed {
+  1452	                    ParsedInteger::$wrap(v) => Ok(v),
+  1453	                    _ => Err(Error::InvalidValueForType {
+  1454	                        expected: format!(
+  1455	                            "a{} {}-bit {}signed integer",
+  1456	                            if <$ty>::BITS == 8 { "n" } else { "n" },
+  1457	                            <$ty>::BITS,
+  1458	                            if <$ty>::MIN == 0 { "un" } else { "" },
+  1459	                        ),
+  1460	                        found: String::from(ron),
+  1461	                    }),
+  1462	                }
+  1463	            }
+  1464	        }
+  1465	    };
+  1466	    ($($wraps:ident($tys:ty))*) => {
+  1467	        $( impl_integer!($wraps($tys)); )*
+  1468	    };
+  1469	}
+  1470	
+  1471	impl_integer! {
+  1472	    I8(i8) I16(i16) I32(i32) I64(i64)
+  1473	    U8(u8) U16(u16) U32(u32) U64(u64)
+  1474	}
+  1475	
+  1476	#[cfg(feature = "integer128")]
+  1477	impl_integer! { I128(i128) U128(u128) }
+  1478	
+  1479	pub enum ParsedInteger {
+  1480	    I8(i8),
+  1481	    I16(i16),
+  1482	    I32(i32),
+  1483	    I64(i64),
+  1484	    #[cfg(feature = "integer128")]
+  1485	    I128(i128),
+  1486	    U8(u8),
+  1487	    U16(u16),
+  1488	    U32(u32),
+  1489	    U64(u64),
+  1490	    #[cfg(feature = "integer128")]
+  1491	    U128(u128),
+  1492	}
+  1493	
+  1494	impl Integer for ParsedInteger {
+  1495	    fn parse(parser: &mut Parser, sign: i8) -> Result<Self> {
+  1496	        if sign < 0 {
+  1497	            let signed = parser.parse_integer::<LargeSInt>(-1)?;
+  1498	
+  1499	            return if let Ok(x) = i8::try_from(signed) {
+  1500	                Ok(ParsedInteger::I8(x))
+  1501	            } else if let Ok(x) = i16::try_from(signed) {
+  1502	                Ok(ParsedInteger::I16(x))
+  1503	            } else if let Ok(x) = i32::try_from(signed) {
+  1504	                Ok(ParsedInteger::I32(x))
+  1505	            } else {
+  1506	                #[cfg(not(feature = "integer128"))]
+  1507	                {
+  1508	                    Ok(ParsedInteger::I64(signed))
+  1509	                }
+  1510	                #[cfg(feature = "integer128")]
+  1511	                if let Ok(x) = i64::try_from(signed) {
+  1512	                    Ok(ParsedInteger::I64(x))
+  1513	                } else {
+  1514	                    Ok(ParsedInteger::I128(signed))
+  1515	                }
+  1516	            };
+  1517	        }
+  1518	
+  1519	        let unsigned = parser.parse_integer::<LargeUInt>(1)?;
+  1520	
+  1521	        if let Ok(x) = u8::try_from(unsigned) {
+  1522	            Ok(ParsedInteger::U8(x))
+  1523	        } else if let Ok(x) = u16::try_from(unsigned) {
+  1524	            Ok(ParsedInteger::U16(x))
+  1525	        } else if let Ok(x) = u32::try_from(unsigned) {
+  1526	            Ok(ParsedInteger::U32(x))
+  1527	        } else {
+  1528	            #[cfg(not(feature = "integer128"))]
+  1529	            {
+  1530	                Ok(ParsedInteger::U64(unsigned))
+  1531	            }
+  1532	            #[cfg(feature = "integer128")]
+  1533	            if let Ok(x) = u64::try_from(unsigned) {
+  1534	                Ok(ParsedInteger::U64(x))
+  1535	            } else {
+  1536	                Ok(ParsedInteger::U128(unsigned))
+  1537	            }
+  1538	        }
+  1539	    }
+  1540	
+  1541	    fn try_from_parsed_integer(parsed: ParsedInteger, _ron: &str) -> Result<Self> {
+  1542	        Ok(parsed)
+  1543	    }
+  1544	}
+  1545	
+  1546	pub trait Float: Sized {
+  1547	    fn parse(float: &str) -> Result<Self>;
+  1548	
+  1549	    fn try_from_parsed_float(parsed: ParsedFloat, ron: &str) -> Result<Self>;
+  1550	}
+  1551	
+  1552	macro_rules! impl_float {
+  1553	    ($wrap:ident($ty:ty: $bits:expr)) => {
+  1554	        impl Float for $ty {
+  1555	            fn parse(float: &str) -> Result<Self> {
+  1556	                <$ty>::from_str(float).map_err(|_| Error::ExpectedFloat)
+  1557	            }
+  1558	
+  1559	            fn try_from_parsed_float(parsed: ParsedFloat, ron: &str) -> Result<Self> {
+  1560	                match parsed {
+  1561	                    ParsedFloat::$wrap(v) => Ok(v),
+  1562	                    _ => Err(Error::InvalidValueForType {
+  1563	                        expected: format!(
+  1564	                            "a {}-bit floating point number", $bits,
+  1565	                        ),
+  1566	                        found: String::from(ron),
+  1567	                    }),
+  1568	                }
+  1569	            }
+  1570	        }
+  1571	    };
+  1572	    ($($wraps:ident($tys:ty: $bits:expr))*) => {
+  1573	        $( impl_float!($wraps($tys: $bits)); )*
+  1574	    };
+  1575	}
+  1576	
+  1577	impl_float! { F32(f32: 32) F64(f64: 64) }
+  1578	
+  1579	pub enum ParsedFloat {
+  1580	    F32(f32),
+  1581	    F64(f64),
+  1582	}
+  1583	
+  1584	impl Float for ParsedFloat {
+  1585	    fn parse(float: &str) -> Result<Self> {
+  1586	        let value = f64::from_str(float).map_err(|_| Error::ExpectedFloat)?;
+  1587	
+  1588	        #[allow(clippy::cast_possible_truncation)]
+  1589	        if value.total_cmp(&f64::from(value as f32)).is_eq() {
+  1590	            Ok(ParsedFloat::F32(value as f32))
+  1591	        } else {
+  1592	            Ok(ParsedFloat::F64(value))
+  1593	        }
+  1594	    }
+  1595	
+  1596	    fn try_from_parsed_float(parsed: ParsedFloat, _ron: &str) -> Result<Self> {
+  1597	        Ok(parsed)
+  1598	    }
+  1599	}
+  1600	
+  1601	pub enum StructType {
+  1602	    AnyTuple,
+  1603	    EmptyTuple,
+  1604	    NewtypeTuple,
+  1605	    NonNewtypeTuple,
+  1606	    Named,
+  1607	    Unit,
+  1608	}
+  1609	
+  1610	#[derive(Copy, Clone)] // GRCOV_EXCL_LINE
+  1611	pub enum NewtypeMode {
+  1612	    NoParensMeanUnit,
+  1613	    InsideNewtype,
+  1614	}
+  1615	
+  1616	#[derive(Copy, Clone)] // GRCOV_EXCL_LINE
+  1617	pub enum TupleMode {
+  1618	    ImpreciseTupleOrNewtype,
+  1619	    DifferentiateNewtype,
+  1620	}
+  1621	
+  1622	pub enum ParsedStr<'a> {
+  1623	    Allocated(String),
+  1624	    Slice(&'a str),
+  1625	}
+  1626	
+  1627	pub enum ParsedByteStr<'a> {
+  1628	    Allocated(Vec<u8>),
+  1629	    Slice(&'a [u8]),
+  1630	}
+  1631	
+  1632	impl<'a> ParsedStr<'a> {
+  1633	    pub fn try_from_bytes(bytes: ParsedByteStr<'a>) -> Result<Self, Utf8Error> {
+  1634	        match bytes {
+  1635	            ParsedByteStr::Allocated(byte_buf) => Ok(ParsedStr::Allocated(
+  1636	                String::from_utf8(byte_buf).map_err(|e| e.utf8_error())?,
+  1637	            )),
+  1638	            ParsedByteStr::Slice(bytes) => Ok(ParsedStr::Slice(from_utf8(bytes)?)),
+  1639	        }
+  1640	    }
+  1641	}
+  1642	
+  1643	impl<'a> ParsedByteStr<'a> {
+  1644	    pub fn try_from_base64(str: &ParsedStr<'a>) -> Result<Self, base64::DecodeError> {
+  1645	        let base64_str = match str {
+  1646	            ParsedStr::Allocated(string) => string.as_str(),
+  1647	            ParsedStr::Slice(str) => str,
+  1648	        };
+  1649	
+  1650	        base64::engine::Engine::decode(&base64::engine::general_purpose::STANDARD, base64_str)
+  1651	            .map(ParsedByteStr::Allocated)
+  1652	    }
+  1653	}
+  1654	
+  1655	#[derive(Copy, Clone)] // GRCOV_EXCL_LINE
+  1656	enum EscapeEncoding {
+  1657	    Binary,
+  1658	    Utf8,
+  1659	}
+  1660	
+  1661	enum EscapeCharacter {
+  1662	    Ascii(u8),
+  1663	    Utf8(char),
+  1664	}
+  1665	
+  1666	#[cfg(test)]
+  1667	mod tests {
+  1668	    use super::*;
+  1669	
+  1670	    #[test]
+  1671	    fn decode_x10() {
+  1672	        let mut bytes = Parser::new("10").unwrap();
+  1673	        assert_eq!(bytes.decode_ascii_escape(), Ok(b'\x10'));
+  1674	    }
+  1675	
+  1676	    #[test]
+  1677	    fn track_prior_ws() {
+  1678	        const SOURCE: &str = "   /*hey*/ 42       /*bye*/ 24  ";
+  1679	        let mut bytes = Parser::new(SOURCE).unwrap();
+  1680	
+  1681	        assert_eq!(bytes.src(), "42       /*bye*/ 24  ");
+  1682	        assert_eq!(bytes.pre_ws_src(), SOURCE);
+  1683	
+  1684	        bytes.skip_ws().unwrap();
+  1685	
+  1686	        assert_eq!(bytes.src(), "42       /*bye*/ 24  ");
+  1687	        assert_eq!(bytes.pre_ws_src(), SOURCE);
+  1688	
+  1689	        assert_eq!(bytes.integer::<u8>().unwrap(), 42);
+  1690	
+  1691	        assert_eq!(bytes.src(), "       /*bye*/ 24  ");
+  1692	        assert_eq!(bytes.pre_ws_src(), SOURCE);
+  1693	
+  1694	        bytes.skip_ws().unwrap();
+  1695	        bytes.skip_ws().unwrap();
+  1696	
+  1697	        assert_eq!(bytes.src(), "24  ");
+  1698	        assert_eq!(bytes.pre_ws_src(), "       /*bye*/ 24  ");
+  1699	
+  1700	        let mut bytes = Parser::new("42").unwrap();
+  1701	        bytes.skip_ws().unwrap();
+  1702	        bytes.skip_ws().unwrap();
+  1703	        assert_eq!(bytes.src(), "42");
+  1704	        assert_eq!(bytes.pre_ws_src(), "42");
+  1705	        assert_eq!(bytes.integer::<u8>().unwrap(), 42);
+  1706	        bytes.skip_ws().unwrap();
+  1707	        bytes.skip_ws().unwrap();
+  1708	        assert_eq!(bytes.src(), "");
+  1709	        assert_eq!(bytes.pre_ws_src(), "");
+  1710	
+  1711	        let mut bytes = Parser::new("  42  ").unwrap();
+  1712	        bytes.skip_ws().unwrap();
+  1713	        bytes.skip_ws().unwrap();
+  1714	        assert_eq!(bytes.src(), "42  ");
+  1715	        assert_eq!(bytes.pre_ws_src(), "  42  ");
+  1716	        assert_eq!(bytes.integer::<u8>().unwrap(), 42);
+  1717	        bytes.skip_ws().unwrap();
+  1718	        bytes.skip_ws().unwrap();
+  1719	        assert_eq!(bytes.src(), "");
+  1720	        assert_eq!(bytes.pre_ws_src(), "  ");
+  1721	
+  1722	        let mut bytes = Parser::new("  42  //").unwrap();
+  1723	        bytes.skip_ws().unwrap();
+  1724	        bytes.skip_ws().unwrap();
+  1725	        assert_eq!(bytes.src(), "42  //");
+  1726	        assert_eq!(bytes.pre_ws_src(), "  42  //");
+  1727	        assert_eq!(bytes.integer::<u8>().unwrap(), 42);
+  1728	        bytes.skip_ws().unwrap();
+  1729	        bytes.skip_ws().unwrap();
+  1730	        assert_eq!(bytes.src(), "");
+  1731	        assert_eq!(bytes.pre_ws_src(), "  //");
+  1732	    }
+  1733	
+  1734	    #[test]
+  1735	    fn parser_cursor_eq_cmp() {
+  1736	        assert!(
+  1737	            ParserCursor {
+  1738	                cursor: 42,
+  1739	                pre_ws_cursor: 42,
+  1740	                last_ws_len: 42
+  1741	            } == ParserCursor {
+  1742	                cursor: 42,
+  1743	                pre_ws_cursor: 24,
+  1744	                last_ws_len: 24
+  1745	            }
+  1746	        );
+  1747	        assert!(
+  1748	            ParserCursor {
+  1749	                cursor: 42,
+  1750	                pre_ws_cursor: 42,
+  1751	                last_ws_len: 42
+  1752	            } != ParserCursor {
+  1753	                cursor: 24,
+  1754	                pre_ws_cursor: 42,
+  1755	                last_ws_len: 42
+  1756	            }
+  1757	        );
+  1758	
+  1759	        assert!(
+  1760	            ParserCursor {
+  1761	                cursor: 42,
+  1762	                pre_ws_cursor: 42,
+  1763	                last_ws_len: 42
+  1764	            } < ParserCursor {
+  1765	                cursor: 43,
+  1766	                pre_ws_cursor: 24,
+  1767	                last_ws_len: 24
+  1768	            }
+  1769	        );
+  1770	        assert!(
+  1771	            ParserCursor {
+  1772	                cursor: 42,
+  1773	                pre_ws_cursor: 42,
+  1774	                last_ws_len: 42
+  1775	            } > ParserCursor {
+  1776	                cursor: 41,
+  1777	                pre_ws_cursor: 24,
+  1778	                last_ws_len: 24
+  1779	            }
+  1780	        );
+  1781	    }
+  1782	
+  1783	    #[test]
+  1784	    fn empty_src_is_not_a_float() {
+  1785	        assert!(!Parser::new("").unwrap().next_bytes_is_float());
+  1786	    }
+  1787	
+  1788	    #[test]
+  1789	    fn v0_10_base64_deprecation_error() {
+  1790	        let err = crate::from_str::<bytes::Bytes>("\"SGVsbG8gcm9uIQ==\"").unwrap_err();
+  1791	
+  1792	        assert_eq!(
+  1793	            err,
+  1794	            SpannedError {
+  1795	                code: Error::InvalidValueForType {
+  1796	                    expected: String::from("the Rusty byte string b\"Hello ron!\""),
+  1797	                    found: String::from("the ambiguous base64 string \"SGVsbG8gcm9uIQ==\"")
+  1798	                },
+  1799	                span: Span {
+  1800	                    start: Position { line: 1, col: 2 },
+  1801	                    end: Position { line: 1, col: 19 },
+  1802	                }
+  1803	            }
+  1804	        );
+  1805	
+  1806	        let err = crate::from_str::<bytes::Bytes>("r\"SGVsbG8gcm9uIQ==\"").unwrap_err();
+  1807	
+  1808	        assert_eq!(format!("{}", err.code), "Expected the Rusty byte string b\"Hello ron!\" but found the ambiguous base64 string \"SGVsbG8gcm9uIQ==\" instead");
+  1809	
+  1810	        assert_eq!(
+  1811	            crate::from_str::<bytes::Bytes>("\"invalid=\"").unwrap_err(),
+  1812	            SpannedError {
+  1813	                code: Error::ExpectedByteString,
+  1814	                span: Span {
+  1815	                    start: Position { line: 1, col: 2 },
+  1816	                    end: Position { line: 1, col: 11 },
+  1817	                }
+  1818	            }
+  1819	        );
+  1820	
+  1821	        assert_eq!(
+  1822	            crate::from_str::<bytes::Bytes>("r\"invalid=\"").unwrap_err(),
+  1823	            SpannedError {
+  1824	                code: Error::ExpectedByteString,
+  1825	                span: Span {
+  1826	                    start: Position { line: 1, col: 3 },
+  1827	                    end: Position { line: 1, col: 12 },
+  1828	                }
+  1829	            }
+  1830	        );
+  1831	    }
+  1832	}

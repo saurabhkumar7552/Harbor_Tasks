@@ -1,0 +1,90 @@
+src/de/mod.rs:38:    serde_content_newtype: bool,
+src/de/mod.rs:58:            serde_content_newtype: false,
+src/de/mod.rs:179:        let is_serde_content =
+src/de/mod.rs:180:            is_serde_content::<V::Value>() || is_serde_tag_or_content::<V::Value>();
+src/de/mod.rs:182:        let old_serde_content_newtype = self.serde_content_newtype;
+src/de/mod.rs:183:        self.serde_content_newtype = false;
+src/de/mod.rs:188:                if old_serde_content_newtype {
+src/de/mod.rs:196:            (StructType::Unit, Some(ident)) if is_serde_content => {
+src/de/mod.rs:197:                // serde's Content type needs the ident for unit variants
+src/de/mod.rs:201:            (_, Some(ident)) if is_serde_content => {
+src/de/mod.rs:202:                // serde's Content type uses a singleton map encoding for enums
+src/de/mod.rs:203:                visitor.visit_map(SerdeEnumContent {
+src/de/mod.rs:212:            (StructType::NewtypeTuple, _) if old_serde_content_newtype => {
+src/de/mod.rs:857:            self.inside_internally_tagged_enum = is_serde_tag_or_content::<K::Value>();
+src/de/mod.rs:882:            let res = if self.inside_internally_tagged_enum && !is_serde_content::<V::Value>() {
+src/de/mod.rs:1017:struct SerdeEnumContent<'a, 'de: 'a> {
+src/de/mod.rs:1022:impl<'de, 'a> de::MapAccess<'de> for SerdeEnumContent<'a, 'de> {
+src/de/mod.rs:1041:        let old_serde_content_newtype = self.de.serde_content_newtype;
+src/de/mod.rs:1042:        self.de.serde_content_newtype = true;
+src/de/mod.rs:1044:        self.de.serde_content_newtype = old_serde_content_newtype;
+src/de/mod.rs:1051:fn is_serde_content<T>() -> bool {
+src/de/mod.rs:1054:        "serde::__private::de::content::Content" | "serde::__private::de::content::Content<'_>"
+src/de/mod.rs:1058:fn is_serde_tag_or_content<T>() -> bool {
+src/de/mod.rs:1061:        "serde::__private::de::content::TagOrContent"
+src/de/mod.rs:1062:            | "serde::__private::de::content::TagOrContent<'_>"
+        } => Error::NoSuchStructField {
+            expected,
+            found,
+            outer: name.map(ToOwned::to_owned),
+        },
+        Error::MissingStructField { field, outer: None } => Error::MissingStructField {
+            field,
+            outer: name.map(ToOwned::to_owned),
+        },
+        Error::DuplicateStructField { field, outer: None } => Error::DuplicateStructField {
+            field,
+            outer: name.map(ToOwned::to_owned),
+        },
+        e => e,
+    }
+}
+
+struct SerdeEnumContent<'a, 'de: 'a> {
+    de: &'a mut Deserializer<'de>,
+    ident: Option<&'a str>,
+}
+
+impl<'de, 'a> de::MapAccess<'de> for SerdeEnumContent<'a, 'de> {
+    type Error = Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        self.ident
+            .take()
+            .map(|ident| seed.deserialize(serde::de::value::StrDeserializer::new(ident)))
+            .transpose()
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        self.de.parser.skip_ws()?;
+
+        let old_serde_content_newtype = self.de.serde_content_newtype;
+        self.de.serde_content_newtype = true;
+        let result = seed.deserialize(&mut *self.de);
+        self.de.serde_content_newtype = old_serde_content_newtype;
+
+        result
+    }
+}
+
+// ensure that these are the same as in the 449_tagged_enum test
+fn is_serde_content<T>() -> bool {
+    matches!(
+        core::any::type_name::<T>(),
+        "serde::__private::de::content::Content" | "serde::__private::de::content::Content<'_>"
+    )
+}
+
+fn is_serde_tag_or_content<T>() -> bool {
+    matches!(
+        core::any::type_name::<T>(),
+        "serde::__private::de::content::TagOrContent"
+            | "serde::__private::de::content::TagOrContent<'_>"
+    )
+}

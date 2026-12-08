@@ -1,0 +1,250 @@
+diff --git a/src/parse.rs b/src/parse.rs
+index 455ea7c..76a5ae0 100755
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -65,6 +65,10 @@ pub struct Parser<'a> {
+     src: &'a str,
+     cursor: ParserCursor,
+     prev_cursor: ParserCursor,
++    /// Whether a `#![type = "..."]` or `#![schema = "..."]` attribute was
++    ///  parsed and ignored, which e.g. [`RawValue`][crate::value::RawValue]
++    ///  rejects
++    pub(crate) has_type_schema_attr: bool,
+ }
+ 
+ #[derive(Copy, Clone)] // GRCOV_EXCL_LINE
+@@ -104,15 +108,17 @@ impl<'a> Parser<'a> {
+                 pre_ws_cursor: 0,
+                 last_ws_len: 0,
+             },
++            has_type_schema_attr: false,
+         };
+ 
+         parser.skip_ws().map_err(|e| parser.span_error(e))?;
+ 
+-        // Loop over all extensions attributes
++        // Loop over all extensions and type or schema attributes
+         loop {
++            let cursor_before = parser.cursor.cursor;
+             let attribute = parser.extensions().map_err(|e| parser.span_error(e))?;
+ 
+-            if attribute.is_empty() {
++            if attribute.is_empty() && parser.cursor.cursor == cursor_before {
+                 break;
+             }
+ 
+@@ -314,12 +320,16 @@ impl<'a> Parser<'a> {
+                 let byte = match self.next_char()? {
+                     '\\' => match self.parse_escape(EscapeEncoding::Binary, true)? {
+                         // we know that this byte is an ASCII character
+-                        EscapeCharacter::Ascii(b) => b,
+-                        EscapeCharacter::Utf8(_) => {
++                        Some(EscapeCharacter::Ascii(b)) => b,
++                        Some(EscapeCharacter::Utf8(_)) => {
+                             return Err(Error::InvalidEscape(
+                                 "Unexpected Unicode escape in byte literal",
+                             ))
+                         }
++                        // string continuation escapes are not supported in byte literals
++                        None => {
++                            return Err(Error::InvalidEscape("Unknown escape character"));
++                        }
+                     },
+                     b if b.is_ascii() => b as u8,
+                     _ => return Err(Error::ExpectedByteLiteral),
+@@ -337,11 +347,24 @@ impl<'a> Parser<'a> {
+         };
+         let sign = if is_negative { -1 } else { 1 };
+ 
+-        let num_bytes = self.next_chars_while_len(is_int_char);
++        let backup_cursor = self.cursor;
+ 
+-        if self.src()[num_bytes..].starts_with(['i', 'u']) {
+-            let int_cursor = self.cursor;
+-            self.advance_bytes(num_bytes);
++        // Measure the digits after an optional non-decimal base prefix,
++        //  so that integer suffixes are recognised after any base prefix
++        let prefix_len =
++            if self.check_str("0b") || self.check_str("0o") || self.check_str("0x") {
++                2
++            } else {
++                0
++            };
++        let num_bytes = self.next_chars_while_from_len(prefix_len, is_int_char);
++
++        if num_bytes > 0 && self.src()[prefix_len + num_bytes..].starts_with(['i', 'u']) {
++            self.advance_bytes(prefix_len + num_bytes);
++
++            let int_cursor = backup_cursor;
++            // The suffix starts here, remember it for the error span below
++            let suffix_cursor = self.cursor;
+ 
+             #[allow(clippy::never_loop)]
+             loop {
+@@ -432,6 +455,13 @@ impl<'a> Parser<'a> {
+                 ) {
+                     // Advance past the number suffix
+                     self.skip_identifier();
++                } else if matches!(&res, Err(Error::UnderscoreAtBeginning)) {
++                    // An underscore right after a non-decimal base prefix
++                    //  reports an error span which starts at the first
++                    //  character of the type suffix and ends at that
++                    //  underscore, i.e. the end of the span lies before
++                    //  its start
++                    self.prev_cursor = suffix_cursor;
+                 }
+ 
+                 let integer_ron = &src_backup[..src_backup.len() - suffix_bytes.len()];
+@@ -445,6 +475,98 @@ impl<'a> Parser<'a> {
+         T::parse(self, sign)
+     }
+ 
++    /// Tries to parse a compact number range at the cursor.
++    ///
++    /// Returns `Ok(None)` without consuming any input if the cursor is not
++    ///  at a compact number range.
++    pub fn parse_range(&mut self) -> Result<Option<ParsedRange>> {
++        let backup_cursor = self.cursor;
++
++        // A range starting with `..`, i.e. `..b`, `..=b`, or `..`
++        if self.consume_str("..") {
++            let after_dots_cursor = self.cursor;
++            let inclusive = self.consume_char('=');
++
++            let end = match self.any_number() {
++                Ok(end) => Some(end),
++                Err(err) => {
++                    if inclusive {
++                        // `..=` always requires an end bound
++                        return Err(err);
++                    }
++
++                    // `..` on its own is the full range
++                    self.set_cursor(after_dots_cursor);
++                    None
++                }
++            };
++
++            return Ok(Some(ParsedRange {
++                start: None,
++                inclusive,
++                end,
++            }));
++        }
++
++        // A range starting with a number, i.e. `a..b`, `a..=b`, or `a..`
++        let start = match self.any_number() {
++            Ok(start) => start,
++            Err(_) => {
++                self.set_cursor(backup_cursor);
++                return Ok(None);
++            }
++        };
++
++        if !self.consume_str("..") {
++            self.set_cursor(backup_cursor);
++            return Ok(None);
++        }
++
++        let after_dots_cursor = self.cursor;
++        let inclusive = self.consume_char('=');
++
++        let end = match self.any_number() {
++            Ok(end) => Some(end),
++            Err(_) => {
++                // `a..` on its own is the range starting at `a`
++                self.set_cursor(after_dots_cursor);
++                None
++            }
++        };
++
++        Ok(Some(ParsedRange {
++            start: Some(start),
++            inclusive,
++            end,
++        }))
++    }
++
++    /// Checks whether the cursor is at the struct form of a range, i.e. an
++    ///  opening parenthesis, optionally preceded by the given struct name.
++    /// Does not consume any input.
++    pub fn check_range_struct_form(&mut self, name: &str) -> Result<bool> {
++        self.skip_ws()?;
++
++        if self.check_char('(') {
++            return Ok(true);
++        }
++
++        let backup_cursor = self.cursor;
++
++        let is_struct_form = match self.skip_identifier() {
++            Some(ident) => {
++                let is_range_name = ident == name;
++                self.skip_ws()?;
++                is_range_name && self.check_char('(')
++            }
++            None => false,
++        };
++
++        self.set_cursor(backup_cursor);
++
++        Ok(is_struct_form)
++    }
++
+     pub fn any_number(&mut self) -> Result<Number> {
+         if self.next_bytes_is_float() {
+             return match self.float::<ParsedFloat>()? {
+@@ -507,8 +629,10 @@ impl<'a> Parser<'a> {
+         let c = if c == '\\' {
+             match self.parse_escape(EscapeEncoding::Utf8, true)? {
+                 // we know that this byte is an ASCII character
+-                EscapeCharacter::Ascii(b) => char::from(b),
+-                EscapeCharacter::Utf8(c) => c,
++                Some(EscapeCharacter::Ascii(b)) => char::from(b),
++                Some(EscapeCharacter::Utf8(c)) => c,
++                // string continuation escapes are not supported in chars
++                None => return Err(Error::InvalidEscape("Unknown escape character")),
+             }
+         } else {
+             c
+@@ -620,22 +744,27 @@ impl<'a> Parser<'a> {
+                 let cursor_backup = parser.cursor;
+                 if parser.char().is_err() {
+                     parser.set_cursor(cursor_backup);
++                } else {
++                    // Skip whitespace after a char, so that a comment
++                    //  directly after it is not read as code below
++                    parser.skip_ws()?;
+                 }
+                 let cursor_backup = parser.cursor;
+                 match parser.string() {
+                     Ok(_) => (),
+-                    // prevent quadratic complexity backtracking for unterminated string
+-                    Err(err @ (Error::ExpectedStringEnd | Error::Eof)) => return Err(err),
+-                    Err(_) => parser.set_cursor(cursor_backup),
++                    // prevent quadratic complexity backtracking for malformed strings
++                    Err(Error::ExpectedString) => parser.set_cursor(cursor_backup),
++                    Err(err) => return Err(err),
+                 }
++                parser.skip_ws()?;
+                 let cursor_backup = parser.cursor;
+-                // we have already checked for strings, which subsume base64 byte strings
+-                match parser.byte_string_no_base64() {
++                match parser.byte_string() {
+                     Ok(_) => (),
+-                    // prevent quadratic complexity backtracking for unterminated byte string
+-                    Err(err @ (Error::ExpectedStringEnd | Error::Eof)) => return Err(err),
+-                    Err(_) => parser.set_cursor(cursor_backup),
++                    // prevent quadratic complexity backtracking for malformed byte strings
++                    Err(Error::ExpectedByteString) => parser.set_cursor(cursor_backup),
++                    Err(err) => return Err(err),
+                 }
++                parser.skip_ws()?;
+ 
+                 let c = parser.next_char()?;
+                 if matches!(c, '(' | '[' | '{') {
+@@ -712,12 +841,48 @@ impl<'a> Parser<'a> {
+         Ok(true)
+     }
+ 
++    /// Tries to consume a `#![type = "..."]` or `#![schema = "..."]`

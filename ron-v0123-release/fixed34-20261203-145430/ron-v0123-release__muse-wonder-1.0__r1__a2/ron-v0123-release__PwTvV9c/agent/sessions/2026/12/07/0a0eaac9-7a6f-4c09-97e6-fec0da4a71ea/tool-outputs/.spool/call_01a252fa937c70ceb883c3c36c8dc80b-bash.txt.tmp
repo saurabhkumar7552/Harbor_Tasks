@@ -1,0 +1,42 @@
+724:        if name == crate::value::raw::RAW_VALUE_TOKEN {
+    fn deserialize_newtype_struct<V>(self, name: &'static str, visitor: V) -> Result<V::Value>
+    where
+        V: Visitor<'de>,
+    {
+        if name == crate::value::raw::RAW_VALUE_TOKEN {
+            let src_before = self.parser.pre_ws_src();
+            self.parser.skip_ws()?;
+            let _ignored = self.deserialize_ignored_any(serde::de::IgnoredAny)?;
+            self.parser.skip_ws()?;
+            let src_after = self.parser.src();
+
+            if self.parser.has_unclosed_line_comment() {
+                return Err(Error::UnclosedLineComment);
+            }
+
+            let ron_str = &src_before[..src_before.len() - src_after.len()];
+
+            return visitor
+                .visit_borrowed_str::<Error>(ron_str)
+                .map_err(|_| Error::ExpectedRawValue);
+        }
+
+        if self.parser.exts.contains(Extensions::UNWRAP_NEWTYPES) || self.newtype_variant {
+            self.newtype_variant = false;
+
+            return guard_recursion! { self => visitor.visit_newtype_struct(&mut *self) };
+        }
+
+        self.parser.consume_struct_name(name)?;
+
+        self.parser.skip_ws()?;
+
+        if self.parser.consume_char('(') {
+            self.parser.skip_ws()?;
+            let value = guard_recursion! { self => visitor.visit_newtype_struct(&mut *self)? };
+            self.parser.comma()?;
+
+            if self.parser.consume_char(')') {
+                Ok(value)
+            } else {
+                Err(Error::ExpectedStructLikeEnd)

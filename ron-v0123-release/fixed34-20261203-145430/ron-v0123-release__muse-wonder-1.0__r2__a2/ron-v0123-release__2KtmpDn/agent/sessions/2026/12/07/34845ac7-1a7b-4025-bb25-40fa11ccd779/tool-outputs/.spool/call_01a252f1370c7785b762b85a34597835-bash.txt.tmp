@@ -1,0 +1,143 @@
+use ron::{
+    de::from_str,
+    ser::{to_string, to_string_pretty, PrettyConfig},
+};
+
+#[test]
+fn test_inf_and_nan() {
+    assert_eq!(from_str("inf"), Ok(std::f64::INFINITY));
+    assert_eq!(from_str("-inf"), Ok(std::f64::NEG_INFINITY));
+    assert_eq!(from_str::<f64>("NaN").map(|n| n.is_nan()), Ok(true))
+}
+
+#[test]
+fn decimal_floats() {
+    let non_pretty = to_string(&1.0).unwrap();
+    assert_eq!(non_pretty, "1.0");
+
+    let with_pretty = to_string_pretty(&1.0, PrettyConfig::new()).unwrap();
+    assert_eq!(with_pretty, "1.0");
+
+    let tiny_pretty = to_string_pretty(&0.00000000000000005, PrettyConfig::new()).unwrap();
+    assert_eq!(tiny_pretty, "0.00000000000000005");
+}
+use ron::{
+    de::from_bytes,
+    error::{Error, Position, Span, SpannedError},
+    from_str, to_string,
+    value::RawValue,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug)]
+struct WithRawValue {
+    a: bool,
+    b: Box<RawValue>,
+}
+
+#[test]
+fn test_raw_value_simple() {
+    let raw: &RawValue = from_str("true").unwrap();
+    assert_eq!(raw.get_ron(), "true");
+    let ser = to_string(raw).unwrap();
+    assert_eq!(ser, "true");
+}
+
+#[test]
+fn test_raw_value_inner() {
+    let raw: WithRawValue = from_str("(a: false, b: [1, /* lol */ 2, 3])").unwrap();
+    assert_eq!(raw.b.get_ron(), " [1, /* lol */ 2, 3]");
+    let ser = to_string(&raw).unwrap();
+    assert_eq!(ser, "(a:false,b: [1, /* lol */ 2, 3])");
+}
+
+#[test]
+fn test_raw_value_comment() {
+    let raw: WithRawValue = from_str("(a: false, b: /* yeah */ 4)").unwrap();
+    assert_eq!(raw.b.get_ron(), " /* yeah */ 4");
+
+    let raw: WithRawValue = from_str("(a: false, b: 4 /* yes */)").unwrap();
+    assert_eq!(raw.b.get_ron(), " 4 /* yes */");
+
+    let raw: WithRawValue = from_str("(a: false, b: (/* this */ 4 /* too */))").unwrap();
+    assert_eq!(raw.b.get_ron(), " (/* this */ 4 /* too */)");
+}
+
+#[test]
+fn test_raw_value_invalid() {
+    let err = from_str::<&RawValue>("4.d").unwrap_err();
+    assert_eq!(
+        err,
+        SpannedError {
+            code: Error::TrailingCharacters,
+            span: Span {
+                start: Position { line: 1, col: 3 },
+                end: Position { line: 1, col: 3 }
+            }
+        }
+    );
+
+    let err = from_bytes::<&RawValue>(b"\0").unwrap_err();
+    assert_eq!(
+        err,
+        SpannedError {
+            code: Error::UnexpectedChar('\0'),
+            span: Span {
+                start: Position { line: 1, col: 1 },
+                end: Position { line: 1, col: 1 }
+            }
+        }
+    )
+}
+
+#[test]
+fn test_raw_value_from_ron() {
+    let raw = RawValue::from_ron("/* hi */ (None, 4.2) /* bye */").unwrap();
+    assert_eq!(raw.get_ron(), "/* hi */ (None, 4.2) /* bye */");
+
+    let err = RawValue::from_ron("4.d").unwrap_err();
+    assert_eq!(
+        err,
+        SpannedError {
+            code: Error::TrailingCharacters,
+            span: Span {
+                start: Position { line: 1, col: 3 },
+                end: Position { line: 1, col: 3 }
+            }
+        }
+    );
+
+    let raw =
+        RawValue::from_boxed_ron(String::from("/* hi */ (None, 4.2) /* bye */").into_boxed_str())
+            .unwrap();
+    assert_eq!(raw.get_ron(), "/* hi */ (None, 4.2) /* bye */");
+
+    let err = RawValue::from_boxed_ron(String::from("(").into_boxed_str()).unwrap_err();
+    assert_eq!(
+        err,
+        SpannedError {
+            code: Error::Eof,
+            span: Span {
+                start: Position { line: 1, col: 1 },
+                end: Position { line: 1, col: 2 },
+            }
+        }
+    );
+}
+
+#[test]
+fn test_raw_value_into_rust() {
+    let raw = RawValue::from_ron("/* hi */ (a: false, b: None) /* bye */").unwrap();
+
+    let with: WithRawValue = raw.into_rust().unwrap();
+    assert_eq!(
+        with,
+        WithRawValue {
+            a: false,
+            b: from_str(" None").unwrap(),
+        }
+    );
+
+    let err = raw.into_rust::<i32>().unwrap_err();
+    assert_eq!(
+        err,

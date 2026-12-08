@@ -1,0 +1,110 @@
+use std::{cmp::PartialEq, fmt::Debug};
+
+use ron::{de::from_str, ser::to_string};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Unit;
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Tuple(u8, u8);
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Inner {
+    Foo,
+    Bar,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum EnumStructExternally {
+    VariantA {
+        foo: u32,
+        bar: Unit,
+        #[serde(with = "ByteStr")]
+        baz: Vec<u8>,
+        different: Tuple,
+    },
+    VariantB {
+        foo: u32,
+        bar: Unit,
+        #[serde(with = "ByteStr")]
+        baz: Vec<u8>,
+    },
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+enum EnumStructInternally {
+    VariantA { foo: u32, bar: u32, different: u32 },
+    VariantB { foo: u32, bar: u32 },
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content")]
+enum EnumStructAdjacently {
+    VariantA { foo: f64, bar: (), different: Inner },
+    VariantB { foo: f64, bar: () },
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum EnumStructUntagged {
+    VariantA { foo: u32, bar: u32, different: u32 },
+    VariantB { foo: u32, bar: u32 },
+}
+
+fn test_ser<T: Serialize>(value: &T, expected: &str) {
+    let actual = to_string(value).expect("Failed to serialize");
+    assert_eq!(actual, expected);
+}
+
+fn test_de<T>(s: &str, expected: T)
+where
+    T: for<'a> Deserialize<'a> + Debug + PartialEq,
+{
+    let actual: Result<T, _> = from_str(s);
+    assert_eq!(actual, Ok(expected));
+}
+
+fn test_roundtrip<T>(value: T)
+where
+    T: Serialize + for<'a> Deserialize<'a> + Debug + PartialEq,
+{
+    let s = to_string(&value).expect("Failed to serialize");
+    let actual: Result<T, _> = from_str(&s);
+    assert_eq!(actual, Ok(value));
+}
+
+#[test]
+fn test_externally_a_ser() {
+    let v = EnumStructExternally::VariantA {
+        foo: 1,
+        bar: Unit,
+        baz: vec![b'a'],
+        different: Tuple(2, 3),
+    };
+    let e = "VariantA(foo:1,bar:(),baz:b\"a\",different:(2,3))";
+    test_ser(&v, e);
+}
+
+#[test]
+fn test_externally_b_ser() {
+    let v = EnumStructExternally::VariantB {
+        foo: 1,
+        bar: Unit,
+        baz: vec![b'a'],
+    };
+    let e = "VariantB(foo:1,bar:(),baz:b\"a\")";
+    test_ser(&v, e);
+}
+
+#[test]
+fn test_internally_a_ser() {
+    let v = EnumStructInternally::VariantA {
+        foo: 1,
+        bar: 2,
+        different: 3,
+    };
+    let e = "(type:\"VariantA\",foo:1,bar:2,different:3)";
+    test_ser(&v, e);
+}

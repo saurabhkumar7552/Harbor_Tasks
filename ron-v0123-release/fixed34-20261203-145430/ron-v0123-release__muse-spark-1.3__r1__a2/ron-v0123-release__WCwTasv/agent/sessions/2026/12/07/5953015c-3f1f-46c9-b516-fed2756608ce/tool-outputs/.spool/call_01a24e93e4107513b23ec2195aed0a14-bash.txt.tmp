@@ -1,0 +1,101 @@
+===
+diff --git a/src/value/raw.rs b/src/value/raw.rs
+index 5bf716f..9917f13 100755
+--- a/src/value/raw.rs
++++ b/src/value/raw.rs
+@@ -106,18 +106,31 @@ impl RawValue {
+             ))));
+         }
+ 
+-        let _ = <&Self>::deserialize(&mut deserializer).map_err(|e| deserializer.span_error(e))?;
++        // `#![type = "..."]` and `#![schema = "..."]` attributes are not
++        //  part of the value and would produce invalid RON when the raw
++        //  value is serialised inside another value
++        if deserializer.parser.has_type_schema_attr() {
++            return Err(deserializer.span_error(Error::Message(String::from(
++                "ron::value::RawValue cannot contain attributes",
++            ))));
++        }
++
++        let raw_value = <&Self>::deserialize(&mut deserializer)
++            .map_err(|e| deserializer.span_error(e))?;
+ 
+         deserializer.end().map_err(|e| deserializer.span_error(e))?;
+ 
+-        Ok(Self::from_borrowed_str(ron))
++        Ok(raw_value)
+     }
+ 
+     /// Helper function to validate a RON string and turn it into a
+     /// [`RawValue`].
+     pub fn from_boxed_ron(ron: Box<str>) -> SpannedResult<Box<Self>> {
+         match Self::from_ron(&ron) {
+-            Ok(_) => Ok(Self::from_boxed_str(ron)),
++            // `from_ron` may trim non-comment whitespace around the value
++            Ok(raw_value) => Ok(Self::from_boxed_str(
++                raw_value.get_ron().to_owned().into_boxed_str(),
++            )),
+             Err(err) => Err(err),
+         }
+     }
+@@ -144,22 +157,53 @@ impl RawValue {
+     }
+ 
+     #[must_use]
+-    #[allow(unsafe_code)]
+     /// Trims any leadning and trailing whitespace off the boxed raw RON string,
+     /// including whitespace characters and comments.
+     pub fn trim_boxed(self: Box<Self>) -> Box<Self> {
+         let trim_range = RawValue::trim_range(&self.ron);
+         let mut boxed_ron = RawValue::into_boxed_str(self).into_string();
+-        // SAFETY: ron[trim_range] is a valid str, so draining everything
+-        //         before and after leaves a valid str
+-        unsafe {
+-            boxed_ron.as_mut_vec().drain(trim_range.end..);
+-            boxed_ron.as_mut_vec().drain(0..trim_range.start);
+-        }
++        boxed_ron.drain(trim_range.end..);
++        boxed_ron.drain(..trim_range.start);
+         RawValue::from_boxed_str(boxed_ron.into_boxed_str())
+     }
+ }
+ 
++/// Validate that `ron` holds a single RON value which is fit to be stored
++/// in a [`RawValue`]. In particular, extensions, attributes, and unclosed
++/// line comments are rejected, as they would produce invalid RON when the
++/// raw value is serialised inside another value.
++fn validate_ron_value(ron: &str) -> Result<(), String> {
++    let mut deserializer =
++        crate::Deserializer::from_str(ron).map_err(|err| format!("invalid RON value at {}", err))?;
++
++    if !deserializer.extensions().is_empty() {
++        return Err(String::from(
++            "ron::value::RawValue cannot enable extensions",
++        ));
++    }
++
++    if deserializer.parser.has_type_schema_attr() {
++        return Err(String::from(
++            "ron::value::RawValue cannot contain attributes",
++        ));
++    }
++
++    serde::de::IgnoredAny::deserialize(&mut deserializer)
++        .map_err(|err| format!("invalid RON value at {}", deserializer.span_error(err)))?;
++    deserializer
++        .end()
++        .map_err(|err| format!("invalid RON value at {}", deserializer.span_error(err)))?;
++
++    if deserializer.parser.has_unclosed_line_comment() {
++        return Err(format!(
++            "invalid RON value at {}",
++            deserializer.span_error(Error::UnclosedLineComment)
++        ));
++    }
++
++    Ok(())
++}
++
+ impl From<Box<RawValue>> for Box<str> {
+     fn from(raw_value: Box<RawValue>) -> Self {
+         RawValue::into_boxed_str(raw_value)

@@ -1,0 +1,150 @@
+diff --git a/src/ser/mod.rs b/src/ser/mod.rs
+index 67ba48f..40c111d 100755
+--- a/src/ser/mod.rs
++++ b/src/ser/mod.rs
+@@ -1,4 +1,4 @@
+-use alloc::{borrow::Cow, string::String};
++use alloc::{borrow::Cow, string::String, vec::Vec};
+ use core::fmt;
+ 
+ use serde::{ser, ser::Serialize};
+@@ -110,6 +110,9 @@ pub struct PrettyConfig {
+     /// Enable compact maps, which do not insert new lines and indentation
+     ///  between the entries of a struct
+     pub compact_maps: bool,
++    /// Enable compact ranges, which are written in their compact form
++    ///  like `1..5` instead of their struct form like `(start: 1, end: 5)`
++    pub compact_ranges: bool,
+     /// Enable explicit number type suffixes like `1u16`
+     pub number_suffixes: bool,
+     /// Additional path-based field metadata to serialize
+@@ -311,6 +314,31 @@ impl PrettyConfig {
+         self
+     }
+ 
++    /// Configures whether ranges should be written in their compact form
++    /// (`true`) or in their struct form (`false`).
++    ///
++    /// When `false`, the range `1..5` will serialize to
++    /// ```ignore
++    /// (start: 1, end: 5)
++    /// # ;
++    /// ```
++    /// When `true`, the range `1..5` will instead serialize to
++    /// ```ignore
++    /// 1..5
++    /// # ;
++    /// ```
++    ///
++    /// Ranges with non-numeric bounds cannot be written in the compact
++    ///  form and are always written in their struct form.
++    ///
++    /// Default: `false`
++    #[must_use]
++    pub fn compact_ranges(mut self, compact_ranges: bool) -> Self {
++        self.compact_ranges = compact_ranges;
++
++        self
++    }
++
+     /// Configures whether numbers should be printed without (`false`) or
+     /// with (`true`) their explicit type suffixes.
+     ///
+@@ -363,6 +391,7 @@ impl Default for PrettyConfig {
+             escape_strings: true,
+             compact_structs: false,
+             compact_maps: false,
++            compact_ranges: false,
+             number_suffixes: false,
+             path_meta: None,
+         }
+@@ -470,6 +499,12 @@ impl<W: fmt::Write> Serializer<W> {
+             .map_or(false, |(ref config, _)| config.compact_maps)
+     }
+ 
++    fn compact_ranges(&self) -> bool {
++        self.pretty
++            .as_ref()
++            .map_or(false, |(ref config, _)| config.compact_ranges)
++    }
++
+     fn number_suffixes(&self) -> bool {
+         self.pretty
+             .as_ref()
+@@ -650,6 +685,95 @@ impl<W: fmt::Write> Serializer<W> {
+                 .as_ref()
+                 .map_or(false, |(pc, _)| pc.struct_names)
+     }
++
++    /// Returns the inner writer of this [`Serializer`].
++    #[must_use]
++    pub fn into_inner(self) -> W {
++        self.output
++    }
++
++    fn serialize_struct_inner(
++        &mut self,
++        name: &'static str,
++        len: usize,
++    ) -> Result<Compound<'_, W>> {
++        let old_newtype_variant = self.newtype_variant;
++        self.newtype_variant = false;
++        self.implicit_some_depth = 0;
++
++        if old_newtype_variant {
++            self.validate_identifier(name)?;
++        } else {
++            if self.struct_names() {
++                self.write_identifier(name)?;
++            } else {
++                self.validate_identifier(name)?;
++            }
++            self.output.write_char('(')?;
++        }
++
++        if !self.compact_structs() {
++            self.is_empty = Some(len == 0);
++            self.start_indent()?;
++        }
++
++        Ok(Compound::new(self, old_newtype_variant))
++    }
++
++    /// Writes out a buffered range, either in its compact form if all of
++    ///  its bounds are numeric or in its struct form otherwise.
++    fn serialize_range_end(&mut self, range: RangeState) -> Result<()> {
++        let start = range
++            .fields
++            .iter()
++            .find(|(key, _)| *key == "start")
++            .map(|(_, bound)| bound);
++        let end = range
++            .fields
++            .iter()
++            .find(|(key, _)| *key == "end")
++            .map(|(_, bound)| bound);
++        // the range must consist of exactly its expected bounds
++        let shape_valid = range.fields.len()
++            == usize::from(start.is_some()) + usize::from(end.is_some())
++            && match range.name {
++                "Range" | "RangeInclusive" => start.is_some() && end.is_some(),
++                "RangeFrom" => start.is_some() && end.is_none(),
++                "RangeTo" | "RangeToInclusive" => start.is_none() && end.is_some(),
++                _ => false,
++            };
++        let bounds_numeric = start.map_or(true, |bound| is_compact_range_bound(bound))
++            && end.map_or(true, |bound| is_compact_range_bound(bound));
++
++        if shape_valid && bounds_numeric {
++            if let Some(start) = start {
++                self.output.write_str(start)?;
++            }
++            self.output.write_str(match range.name {
++                "RangeInclusive" | "RangeToInclusive" => "..=",
++                _ => "..",
++            })?;
++            if let Some(end) = end {
++                self.output.write_str(end)?;
++            }
++
++            return Ok(());

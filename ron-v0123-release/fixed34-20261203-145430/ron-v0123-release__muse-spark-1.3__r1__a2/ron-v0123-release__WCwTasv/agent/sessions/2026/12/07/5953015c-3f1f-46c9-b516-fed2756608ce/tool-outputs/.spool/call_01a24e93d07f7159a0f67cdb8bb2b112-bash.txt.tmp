@@ -1,0 +1,150 @@
+diff --git a/src/parse.rs b/src/parse.rs
+index 455ea7c..2650b54 100755
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -50,6 +50,13 @@ pub const fn is_whitespace_char(c: char) -> bool {
+     )
+ }
+ 
++/// Whitespace skipped by a Rust-style string continuation escape:
++/// a backslash before a newline skips the newline and all following
++/// spaces, tabs, carriage returns, and line feeds.
++const fn is_string_continuation_ws(c: char) -> bool {
++    matches!(c, '\t' | '\n' | '\r' | ' ')
++}
++
+ #[cfg(feature = "integer128")]
+ pub(crate) type LargeUInt = u128;
+ #[cfg(not(feature = "integer128"))]
+@@ -62,6 +69,9 @@ pub(crate) type LargeSInt = i64;
+ pub struct Parser<'a> {
+     /// Bits set according to the [`Extensions`] enum.
+     pub exts: Extensions,
++    /// Whether `#![type = "..."]` or `#![schema = "..."]` attributes were seen.
++    /// They are parsed and ignored, but rejected inside [`crate::value::RawValue`].
++    type_schema_attr: bool,
+     src: &'a str,
+     cursor: ParserCursor,
+     prev_cursor: ParserCursor,
+@@ -93,6 +103,7 @@ impl<'a> Parser<'a> {
+     pub fn new(src: &'a str) -> SpannedResult<Self> {
+         let mut parser = Parser {
+             exts: Extensions::empty(),
++            type_schema_attr: false,
+             src,
+             cursor: ParserCursor {
+                 cursor: 0,
+@@ -108,11 +119,16 @@ impl<'a> Parser<'a> {
+ 
+         parser.skip_ws().map_err(|e| parser.span_error(e))?;
+ 
+-        // Loop over all extensions attributes
++        // Loop over all extensions and compatibility attributes
+         loop {
+-            let attribute = parser.extensions().map_err(|e| parser.span_error(e))?;
+-
+-            if attribute.is_empty() {
++            let cursor_before = parser.cursor;
++            let attribute = parser
++                .extensions()
++                .map_err(|e| parser.span_error(e))?;
++
++            // `#![type = "..."]` and `#![schema = "..."]` attributes carry
++            //  no extensions but still advance the cursor
++            if attribute.is_empty() && parser.cursor == cursor_before {
+                 break;
+             }
+ 
+@@ -123,6 +139,11 @@ impl<'a> Parser<'a> {
+         Ok(parser)
+     }
+ 
++    /// Whether `#![type = "..."]` or `#![schema = "..."]` attributes were seen.
++    pub fn has_type_schema_attr(&self) -> bool {
++        self.type_schema_attr
++    }
++
+     fn set_cursor(&mut self, cursor: ParserCursor) {
+         self.cursor = cursor;
+     }
+@@ -277,6 +298,10 @@ impl<'a> Parser<'a> {
+             () => 10,
+         };
+ 
++        self.parse_integer_with_base(sign, base)
++    }
++
++    fn parse_integer_with_base<T: Num>(&mut self, sign: i8, base: u8) -> Result<T> {
+         let num_bytes = self.next_chars_while_len(is_int_char);
+ 
+         if num_bytes == 0 {
+@@ -296,6 +321,40 @@ impl<'a> Parser<'a> {
+         }
+     }
+ 
++    /// Length of the `0b`, `0o`, or `0x` prefix at the start of [`Self::src`],
++    /// or zero if there is no non-decimal prefix.
++    fn non_decimal_prefix_len(&self) -> usize {
++        if self.check_str("0b") || self.check_str("0o") || self.check_str("0x") {
++            2
++        } else {
++            0
++        }
++    }
++
++    /// Parse an integer with a type suffix after [`Self::set_cursor`].
++    /// A non-decimal base prefix is skipped without updating the previous
++    /// cursor position, so that a leading-underscore error keeps the span
++    /// which starts at the type suffix and ends at the underscore.
++    fn parse_integer_suffix<T: Num>(&mut self, sign: i8) -> Result<T> {
++        let base = if self.check_str("0b") {
++            2
++        } else if self.check_str("0o") {
++            8
++        } else if self.check_str("0x") {
++            16
++        } else {
++            10
++        };
++
++        if base != 10 {
++            // Intentionally bypass `advance_bytes`, so that `prev_cursor`
++            //  keeps pointing at the start of the type suffix
++            self.cursor.cursor += 2;
++        }
++
++        self.parse_integer_with_base(sign, base)
++    }
++
+     #[allow(clippy::too_many_lines)]
+     pub fn integer<T: Integer>(&mut self) -> Result<T> {
+         let src_backup = self.src();
+@@ -337,7 +396,11 @@ impl<'a> Parser<'a> {
+         };
+         let sign = if is_negative { -1 } else { 1 };
+ 
+-        let num_bytes = self.next_chars_while_len(is_int_char);
++        // Look past a non-decimal base prefix when searching for a type
++        //  suffix, so that suffixes on binary, octal, and hexadecimal
++        //  numbers are recognised as well
++        let prefix_len = self.non_decimal_prefix_len();
++        let num_bytes = prefix_len + self.next_chars_while_from_len(prefix_len, is_int_char);
+ 
+         if self.src()[num_bytes..].starts_with(['i', 'u']) {
+             let int_cursor = self.cursor;
+@@ -349,56 +412,56 @@ impl<'a> Parser<'a> {
+                     let suffix_bytes = self.src();
+                     self.set_cursor(int_cursor);
+                     (
+-                        self.parse_integer::<i8>(sign).map(ParsedInteger::I8),
++                        self.parse_integer_suffix::<i8>(sign).map(ParsedInteger::I8),
+                         suffix_bytes,
+                     )
+                 } else if self.consume_ident("i16") {
+                     let suffix_bytes = self.src();
+                     self.set_cursor(int_cursor);
+                     (
+-                        self.parse_integer::<i16>(sign).map(ParsedInteger::I16),
++                        self.parse_integer_suffix::<i16>(sign).map(ParsedInteger::I16),
+                         suffix_bytes,
+                     )

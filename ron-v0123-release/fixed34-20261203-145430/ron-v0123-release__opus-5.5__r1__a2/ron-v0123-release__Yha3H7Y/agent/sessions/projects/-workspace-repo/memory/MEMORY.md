@@ -1,0 +1,1 @@
+- [ron toolchain env](ron-toolchain-env.md) — no clippy/rustfmt, offline, serde 1.0.229 breaks serde::__private tests
