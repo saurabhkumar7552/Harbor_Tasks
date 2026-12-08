@@ -1,0 +1,570 @@
+===== source/Handlebars/ObjectDescriptors/ObjectDescriptorProvider.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Iterators;
+using HandlebarsDotNet.MemberAccessors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class ObjectDescriptorProvider : IObjectDescriptorProvider
+    {
+        private readonly LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>> _membersCache = new LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+        private readonly ReflectionMemberAccessor _reflectionMemberAccessor;
+
+        public ObjectDescriptorProvider(IReadOnlyList<IMemberAliasProvider> aliasProviders)
+        {
+            _reflectionMemberAccessor = new ReflectionMemberAccessor(aliasProviders);
+        }
+        
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            value = new ObjectDescriptor(
+                type,
+                _reflectionMemberAccessor,
+                GetProperties,
+                self => new ObjectIterator(self),
+                dependencies: _membersCache
+            );
+
+            return true;
+        }
+        
+        private static readonly Func<ObjectDescriptor, object, IEnumerable<object>> GetProperties = (descriptor, o) =>
+        {
+            var cache = (LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>>) descriptor.Dependencies[0];
+            return cache.GetOrAdd(descriptor.DescribedType, DescriptorValueFactory).Value;
+        };
+        
+        private static readonly Func<Type, DeferredValue<Type, ChainSegment[]>> DescriptorValueFactory =
+            key =>
+            {
+                return new DeferredValue<Type, ChainSegment[]>(key, type =>
+                {
+                    var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                        .Where(o => o.CanRead && o.GetIndexParameters().Length == 0);
+                    
+                    var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                    return properties
+                        .Cast<MemberInfo>()
+                        .Concat(fields)
+                        .Select(o => o.Name)
+                        .Select(o => ChainSegment.Create(o))
+                        .ToArray();
+                });
+            };
+    }
+}===== source/Handlebars/ObjectDescriptors/ObjectDescriptorFactory.cs
+using System;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public class ObjectDescriptorFactory : IObjectDescriptorProvider, IObserver<ObservableEvent<IObjectDescriptorProvider>>
+    {
+        private readonly ObservableList<IObjectDescriptorProvider> _providers;
+        private readonly LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>> _descriptorsCache = new LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+
+        private static readonly Func<Type, ObservableList<IObjectDescriptorProvider>, DeferredValue<Type, ObjectDescriptor>> ValueFactory = (key, providers) => new DeferredValue<Type, ObjectDescriptor>(key, t =>
+        {
+            for (var index = providers.Count - 1; index >= 0; index--)
+            {
+                if (!providers[index].TryGetDescriptor(t, out var descriptor)) continue;
+
+                return descriptor;
+            }
+
+            return ObjectDescriptor.Empty;
+        });
+
+        private readonly IObserver<ObservableEvent<IObjectDescriptorProvider>> _observer;
+
+        public static ObjectDescriptorFactory Current => AmbientContext.Current?.ObjectDescriptorFactory;
+        
+        public ObjectDescriptorFactory(ObservableList<IObjectDescriptorProvider> providers = null)
+        {
+            _providers = new ObservableList<IObjectDescriptorProvider>();
+             
+            if (providers != null) Append(providers);
+            
+            _observer = ObserverBuilder<ObservableEvent<IObjectDescriptorProvider>>.Create(_descriptorsCache)
+                .OnEvent<AddedObservableEvent<IObjectDescriptorProvider>>((@event, state) => state.Clear())
+                .Build();
+            
+            _providers.Subscribe(this);
+        }
+
+        public ObjectDescriptorFactory Append(ObservableList<IObjectDescriptorProvider> providers)
+        {
+            _providers.AddMany(providers);
+            providers.Subscribe(_providers);
+
+            return this;
+        }
+        
+        public ObjectDescriptorFactory Append(ObjectDescriptorFactory factory)
+        {
+            _providers.AddMany(factory._providers);
+            factory._providers.Subscribe(_providers);
+            
+            return this;
+        }
+        
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            value = _descriptorsCache.GetOrAdd(type, ValueFactory, _providers).Value;
+            return !ReferenceEquals(value, ObjectDescriptor.Empty);
+        }
+
+        public void OnCompleted() => _observer.OnCompleted();
+
+        public void OnError(Exception error) => _observer.OnError(error);
+
+        public void OnNext(ObservableEvent<IObjectDescriptorProvider> value) => _observer.OnNext(value);
+    }
+}===== source/Handlebars/ObjectDescriptors/DictionaryObjectDescriptor.cs
+using System;
+using System.Collections;
+using System.Reflection;
+using HandlebarsDotNet.Iterators;
+using HandlebarsDotNet.MemberAccessors;
+using HandlebarsDotNet.Polyfills;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class DictionaryObjectDescriptor : IObjectDescriptorProvider
+    {
+        private static readonly Type Type = typeof(IDictionary);
+        private static readonly MethodInfo Factory = typeof(DictionaryObjectDescriptor)
+            .GetMethod(nameof(ObjectDescriptorFactory), BindingFlags.Static | BindingFlags.NonPublic);
+        
+        private static readonly DictionaryMemberAccessor DictionaryMemberAccessor = new DictionaryMemberAccessor();
+        
+        private static readonly Func<ObjectDescriptor, object, IEnumerable> GetProperties = (descriptor, arg) => ((IDictionary) arg).Keys;
+
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            if (!Type.IsAssignableFrom(type))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            
+            value = (ObjectDescriptor) Factory.MakeGenericMethod(type).Invoke(null, ArrayEx.Empty<object>());
+            return true;
+        }
+
+        private static ObjectDescriptor ObjectDescriptorFactory<T>()
+            where T : class, IDictionary
+        {
+            return new ObjectDescriptor(typeof(T), DictionaryMemberAccessor, GetProperties, self => new DictionaryIterator<T>());
+        }
+    }
+}===== source/Handlebars/ObjectDescriptors/EnumerableObjectDescriptor.cs
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using HandlebarsDotNet.Iterators;
+using HandlebarsDotNet.MemberAccessors;
+using HandlebarsDotNet.MemberAccessors.EnumerableAccessors;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class EnumerableObjectDescriptor : IObjectDescriptorProvider
+    {
+        private static readonly Type Type = typeof(IEnumerable);
+        private static readonly Type StringType = typeof(string);
+        private static readonly Type EnumerableObjectDescriptorType = typeof(EnumerableObjectDescriptor);
+        private static readonly BindingFlags BindingFlags = BindingFlags.NonPublic | BindingFlags.Static;
+
+        private static readonly MethodInfo ArrayObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ArrayObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo ListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ListObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo ReadOnlyListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ReadOnlyListObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo NonGenericListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericListObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo CollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(CollectionObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo ReadOnlyCollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ReadOnlyCollectionObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo NonGenericCollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericCollectionObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo EnumerableObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(EnumerableObjectDescriptorFactory), BindingFlags);
+        
+        private static readonly MethodInfo NonGenericEnumerableObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericEnumerableObjectDescriptorFactory), BindingFlags);
+
+        private readonly ObjectDescriptorProvider _descriptorProvider;
+
+        public EnumerableObjectDescriptor(ObjectDescriptorProvider descriptorProvider)
+        {
+            _descriptorProvider = descriptorProvider;
+        }
+        
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            if (!(type != StringType && Type.IsAssignableFrom(type)))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            
+            if (!_descriptorProvider.TryGetDescriptor(type, out value))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            
+            var enumerableMemberAccessor = EnumerableMemberAccessor.Create(type);
+            var mergedMemberAccessor = new MergedMemberAccessor(enumerableMemberAccessor, value.MemberAccessor);
+
+            var parameters = new object[]{ mergedMemberAccessor, value };
+            return TryCreateArrayDescriptor(type, parameters, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IList<>), parameters, ListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IReadOnlyList<>), parameters, ReadOnlyListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(ICollection<>), parameters, CollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IReadOnlyCollection<>), parameters, ReadOnlyCollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IEnumerable<>), parameters, EnumerableObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(IList), parameters, NonGenericListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(ICollection), parameters, NonGenericCollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(IEnumerable), parameters, NonGenericEnumerableObjectDescriptorFactoryMethodInfo, out value);
+        }
+
+        private static bool TryCreateArrayDescriptor(Type type, object[] parameters, out ObjectDescriptor value)
+        {
+            if (type.IsArray)
+            {
+                value = (ObjectDescriptor) ArrayObjectDescriptorFactoryMethodInfo
+                    .MakeGenericMethod(type.GetElementType())
+                    .Invoke(null, parameters);
+
+                return true;
+            }
+
+            value = ObjectDescriptor.Empty;
+            return false;
+        }
+
+        private static bool TryCreateDescriptorFromOpenGeneric(Type type, Type openGenericType, object[] parameters, MethodInfo method, out ObjectDescriptor descriptor)
+        {
+            if (type.IsAssignableToGenericType(openGenericType, out var genericType))
+            {
+                descriptor = (ObjectDescriptor) method
+                    .MakeGenericMethod(type, genericType.GenericTypeArguments[0])
+                    .Invoke(null, parameters);
+
+                return true;
+            }
+
+            descriptor = ObjectDescriptor.Empty;
+            return false;
+        }
+        
+        private static bool TryCreateDescriptor(Type type, Type targetType, object[] parameters, MethodInfo method, out ObjectDescriptor descriptor)
+        {
+            if (targetType.IsAssignableFrom(type))
+            {
+                descriptor = (ObjectDescriptor) method
+                    .MakeGenericMethod(type)
+                    .Invoke(null, parameters);
+
+                return true;
+            }
+
+            descriptor = ObjectDescriptor.Empty;
+            return false;
+        }
+
+        private static ObjectDescriptor ArrayObjectDescriptorFactory<TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor)
+        {
+            return new ObjectDescriptor(typeof(TValue[]), accessor, descriptor.GetProperties, self => new ArrayIterator<TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor ListObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IList<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ListIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor ReadOnlyListObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IReadOnlyList<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ReadOnlyListIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor NonGenericListObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IList
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ListIterator<T>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor CollectionObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : ICollection<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new CollectionIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor ReadOnlyCollectionObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IReadOnlyCollection<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ReadOnlyCollectionIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor NonGenericCollectionObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : ICollection
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new CollectionIterator<T>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor EnumerableObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IEnumerable<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new EnumerableIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        
+        private static ObjectDescriptor NonGenericEnumerableObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IEnumerable
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new EnumerableIterator<T>(), descriptor.Dependencies);
+        }
+    }
+}===== source/Handlebars/Compiler/Translation/Expression/BoolishConverter.cs
+using System.Linq.Expressions;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BoolishConverter : HandlebarsExpressionVisitor
+    {
+        private readonly CompilationContext _compilationContext;
+
+        public BoolishConverter(CompilationContext compilationContext)
+        {
+            _compilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitBoolishExpression(BoolishExpression bex)
+        {
+            var condition = Visit(bex.Condition);
+            condition = FunctionBuilder.Reduce(condition, _compilationContext, out _);
+            var @object = Arg<object>(condition);
+            return Call(() => HandlebarsUtils.IsTruthyOrNonEmpty(@object));
+        }
+    }
+}
+
+===== source/Handlebars/Helpers/BlockHelpers/DelegateBlockHelperDescriptor.cs
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers.BlockHelpers
+{
+    public sealed class DelegateBlockHelperDescriptor : IHelperDescriptor<BlockHelperOptions>
+    {
+        private readonly HandlebarsBlockHelper _helper;
+
+        public DelegateBlockHelperDescriptor(string name, HandlebarsBlockHelper helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+
+        public PathInfo Name { get; }
+
+        public object Invoke(in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            _helper(output, options, context, arguments);
+        }
+    }
+}===== source/Handlebars/Helpers/BlockHelpers/DelegateReturnBlockHelperDescriptor.cs
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers.BlockHelpers
+{
+    public sealed class DelegateReturnBlockHelperDescriptor : IHelperDescriptor<BlockHelperOptions>
+    {
+        private readonly HandlebarsReturnBlockHelper _helper;
+
+        public DelegateReturnBlockHelperDescriptor(string name, HandlebarsReturnBlockHelper helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+        
+        public PathInfo Name { get; }
+
+        public object Invoke(in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            return _helper(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            output.Write(_helper(options, context, arguments));
+        }
+    }
+}===== source/Handlebars/Helpers/BlockHelpers/LateBindBlockHelperDescriptor.cs
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers.BlockHelpers
+{
+    public sealed class LateBindBlockHelperDescriptor : IHelperDescriptor<BlockHelperOptions>
+    {
+        public LateBindBlockHelperDescriptor(string name) => Name = name;
+
+        public PathInfo Name { get; }
+
+        public object Invoke(in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            if(options.Frame.BlockHelpers.TryGetValue(Name, out var contextHelper))
+            {
+                contextHelper.Invoke(options, context, arguments);
+                return;
+            }
+            
+            // TODO: add cache
+            var configuration = options.Frame.Configuration;
+            var helperResolvers = (ObservableList<IHelperResolver>) configuration.HelperResolvers;
+            if(helperResolvers.Count != 0)
+            {
+                for (var index = 0; index < helperResolvers.Count; index++)
+                {
+                    if (!helperResolvers[index].TryResolveBlockHelper(Name, out var descriptor)) continue;
+
+                    descriptor.Invoke(output, options, context, arguments);
+                    return;
+                }
+            }
+
+            configuration.BlockHelpers["blockHelperMissing"].Value
+                .Invoke(output, options, context, arguments);
+        }
+    }
+}===== source/Handlebars/Helpers/BlockHelpers/MissingBlockHelperDescriptor.cs
+using System.Collections;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+
+namespace HandlebarsDotNet.Helpers.BlockHelpers
+{
+    public sealed class MissingBlockHelperDescriptor : IHelperDescriptor<BlockHelperOptions>
+    {
+        private static readonly ChainSegment[] BlockParamsVariables = ArrayEx.Empty<ChainSegment>();
+    
+        public PathInfo Name { get; } = "missingBlockHelper";
+
+        public object Invoke(in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            if(arguments.Length > 0) throw new HandlebarsRuntimeException($"Template references a helper that cannot be resolved. BlockHelper '{options.Name}'");
+            
+            var bindingContext = options.Frame;
+            var value = PathResolver.ResolvePath(bindingContext, options.Name);
+            RenderSection(value, bindingContext, output, options.OriginalTemplate, options.OriginalInverse);
+        }
+
+        private static void RenderSection(object value,
+            BindingContext context,
+            EncodedTextWriter writer,
+            TemplateDelegate body,
+            TemplateDelegate inversion)
+        {
+            switch (value)
+            {
+                case bool boolValue when boolValue:
+                    body(writer, context);
+                    return;
+                
+                case null:
+                case object _ when HandlebarsUtils.IsFalsyOrEmpty(value):
+                    inversion(writer, context);
+                    return;
+
+                case string _:
+                {
+                    using var frame = context.CreateFrame(value);
+                    body(writer, frame);
+                    return;
+                }
+                
+                case IEnumerable enumerable:
+                    Iterator.Iterate(context, writer, BlockParamsVariables, enumerable, body, inversion);
+                    break;
+                
+                default:
+                {
+                    using var frame = context.CreateFrame(value);
+                    body(writer, frame);
+                    break;
+                }
+            }
+        }
+    }
+}===== source/Handlebars/Helpers/BlockHelpers/WithBlockHelperDescriptor.cs
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers.BlockHelpers
+{
+    public sealed class WithBlockHelperDescriptor : IHelperDescriptor<BlockHelperOptions>
+    {
+        public PathInfo Name { get; } = "with";
+    
+        public object Invoke(in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in BlockHelperOptions options, in Context context, in Arguments arguments)
+        {
+            if (arguments.Length != 1)
+            {
+                throw new HandlebarsException("{{with}} helper must have exactly one argument");
+            }
+
+            if (!HandlebarsUtils.IsTruthyOrNonEmpty(arguments[0]))
+            {
+                options.Inverse(output, context);
+                return;
+            }
+
+            using var frame = options.CreateFrame(arguments[0]);
+            var blockParamsValues = frame.BlockParams(options.BlockVariables);
+            blockParamsValues[0] = arguments[0];
+
+            options.Template(output, frame);
+        }
+    }
+}

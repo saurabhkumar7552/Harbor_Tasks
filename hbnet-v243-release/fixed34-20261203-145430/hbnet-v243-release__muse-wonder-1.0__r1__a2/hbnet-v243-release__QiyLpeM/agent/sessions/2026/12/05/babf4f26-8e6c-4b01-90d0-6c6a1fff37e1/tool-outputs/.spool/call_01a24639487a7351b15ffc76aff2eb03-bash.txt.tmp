@@ -1,0 +1,151 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using HandlebarsDotNet.Compiler.Lexer;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class LiteralConverter : TokenConverter
+    {
+        private static readonly LiteralConverter Converter = new LiteralConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private LiteralConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                var result = item;
+
+                switch (item)
+                {
+                    case LiteralExpressionToken literalExpression:
+                        {
+                            result = Expression.Convert(Expression.Constant(literalExpression.Value), typeof(object));
+                            if (!literalExpression.IsDelimitedLiteral)
+                            {
+                                if (int.TryParse(literalExpression.Value, out var intValue))
+                                {
+                                    result = Expression.Convert(Expression.Constant(intValue), typeof(object));
+                                }
+                                else if (long.TryParse(literalExpression.Value, out var longValue))
+                                {
+                                    result = Expression.Convert(Expression.Constant(longValue), typeof(object));
+                                }
+                            }
+
+                            break;
+                        }
+
+                    case WordExpressionToken wordExpression when bool.TryParse(wordExpression.Value, out var boolValue):
+                        result = Expression.Convert(Expression.Constant(boolValue), typeof(object));
+                        break;
+                }
+
+                yield return result;
+            }
+        }
+    }
+}﻿namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class PartialParser : Parser
+    {
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            PartialToken token = null;
+            if ((char)reader.Peek() == '>')
+            {
+                token = Token.Partial(reader.GetContext());
+            }
+            return token;
+        }
+    }
+}
+
+﻿using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using HandlebarsDotNet.Compiler.Lexer;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialConverter : TokenConverter
+    {
+        private static readonly PartialConverter Converter = new PartialConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private PartialConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+                if (!(item is PartialToken))
+                {
+                    yield return item;
+                    continue;
+                }
+
+                var arguments = AccumulateArguments(enumerator);
+                if (arguments.Count == 0) throw new HandlebarsCompilerException("A partial must have a name");
+
+                var partialName = arguments[0];
+
+                if (partialName is PathExpression expression)
+                {
+                    partialName = Expression.Constant(expression.Path);
+                }
+
+                switch (arguments.Count)
+                {
+                    case 1:
+                        yield return HandlebarsExpression.Partial(partialName);
+                        break;
+                    case 2:
+                        yield return HandlebarsExpression.Partial(partialName, arguments[1]);
+                        break;
+                    default:
+                        throw new HandlebarsCompilerException("A partial can only accept 0 or 1 arguments");
+                }
+
+                yield return enumerator.Current;
+            }
+        }
+
+        private static List<Expression> AccumulateArguments(IEnumerator<object> enumerator)
+        {
+            var item = GetNext(enumerator);
+            var helperArguments = new List<Expression>();
+            while (!(item is EndExpressionToken))
+            {
+                if (!(item is Expression)) throw new HandlebarsCompilerException($"Token '{item}' could not be converted to an expression");
+                
+                helperArguments.Add((Expression)item);
+                item = GetNext(enumerator);
+            }
+            return helperArguments;
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+

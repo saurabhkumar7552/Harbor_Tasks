@@ -1,0 +1,189 @@
+                    options.Inverse(output, context);
+                }
+            });
+
+            var template = handlebars.Compile(source);
+    
+            Assert.Equal("empty", template(null));
+            Assert.Equal("empty", template(new { otherInput = 1 }));
+            Assert.Equal("not empty", template(new { input = 1 }));
+        }
+
+        // Issue: https://github.com/Handlebars-Net/Handlebars.Net/issues/383
+        [Fact]
+        public void TestNestedPartials()
+        {
+            var innerPartial = @"{{#>outer-partial}}<br />
+        Begin inner partial<br />
+            Begin inner partial block<br />
+                {{>@partial-block}}
+            End  inner partial block<br />
+        End inner partial<br />
+        {{/outer-partial}}";
+
+            var outerPartial = @"Begin outer partial<br />
+            Begin outer partial block
+                {{>@partial-block}}
+            End outer partial block<br />
+        End outer partial";
+
+            var view = @"{{#>inner-partial}}
+          View<br />
+        {{/inner-partial}}";
+
+            var handlebars = Handlebars.Create();
+            handlebars.RegisterTemplate("outer-partial", outerPartial);
+            handlebars.RegisterTemplate("inner-partial", innerPartial);
+
+            var callback = handlebars.Compile(view);
+            string result = callback(new object());
+
+            const string expected = @"Begin outer partial<br />
+            Begin outer partial block
+<br />
+        Begin inner partial<br />
+            Begin inner partial block<br />
+          View<br />
+            End  inner partial block<br />
+        End inner partial<br />
+            End outer partial block<br />
+        End outer partial";
+            
+            Assert.Equal(expected, result);
+        }
+        
+        // issue: https://github.com/Handlebars-Net/Handlebars.Net/issues/515
+        [Fact]
+        public void ValidContextInNestedPartialBlock()
+        {
+            const string template = @"{{#> [a/b] c=this }}{{c.value}}{{/ [a/b] }}";
+            const string partial = "{{c.value}} {{> @partial-block }}";
+
+            var handlebars = Handlebars.Create();
+            handlebars.RegisterTemplate("a/b", @partial);
+
+            var callback = handlebars.Compile(template);
+            var result = callback(new { value = 42 });
+
+            const string expected = @"42 42";
+            Assert.Equal(expected, result);
+        }
+        
+        // issue: https://github.com/Handlebars-Net/Handlebars.Net/issues/395
+        [Fact]
+        public void RenderingWithUnusedPartial()
+        {
+            var handlebars = Handlebars.Create();
+﻿using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Decorators
+{
+    internal sealed class InlineBlockDecoratorDescriptor : IDecoratorDescriptor<BlockDecoratorOptions>
+    {
+        public TemplateDelegate Invoke(in TemplateDelegate function, in BlockDecoratorOptions options, in Context context, in Arguments arguments)
+        {
+            if (arguments.Length != 1)
+            {
+                throw new HandlebarsRuntimeException("{{*inline}} helper must have exactly one argument");
+            }
+
+            var bindingContext = options.Frame;
+            
+            if(arguments[0] is not string key) throw new HandlebarsRuntimeException("Inline argument is not valid");
+            
+            //Inline partials cannot use the Handlebars.RegisterTemplate method
+            //because it is static and therefore app-wide. To prevent collisions
+            //this helper will add the compiled partial to a dicionary
+            //that is passed around in the context without fear of collisions.
+            var template = options.OriginalTemplate;
+            bindingContext.InlinePartialTemplates.AddOrReplace(key, (writer, c) =>
+            {
+                template(writer, c);
+            });
+
+            return function;
+        }
+
+        public PathInfo Name { get; } = "*inline";
+    }
+}﻿using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using HandlebarsDotNet.Compiler.Lexer;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialConverter : TokenConverter
+    {
+        private static readonly PartialConverter Converter = new PartialConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private PartialConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+                if (!(item is PartialToken))
+                {
+                    yield return item;
+                    continue;
+                }
+
+                var arguments = AccumulateArguments(enumerator);
+                if (arguments.Count == 0) throw new HandlebarsCompilerException("A partial must have a name");
+
+                var partialName = arguments[0];
+
+                if (partialName is PathExpression expression)
+                {
+                    partialName = Expression.Constant(expression.Path);
+                }
+
+                switch (arguments.Count)
+                {
+                    case 1:
+                        yield return HandlebarsExpression.Partial(partialName);
+                        break;
+                    case 2:
+                        yield return HandlebarsExpression.Partial(partialName, arguments[1]);
+                        break;
+                    default:
+                        throw new HandlebarsCompilerException("A partial can only accept 0 or 1 arguments");
+                }
+
+                yield return enumerator.Current;
+            }
+        }
+
+        private static List<Expression> AccumulateArguments(IEnumerator<object> enumerator)
+        {
+            var item = GetNext(enumerator);
+            var helperArguments = new List<Expression>();
+            while (!(item is EndExpressionToken))
+            {
+                if (!(item is Expression)) throw new HandlebarsCompilerException($"Token '{item}' could not be converted to an expression");
+                
+                helperArguments.Add((Expression)item);
+                item = GetNext(enumerator);
+            }
+            return helperArguments;
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+

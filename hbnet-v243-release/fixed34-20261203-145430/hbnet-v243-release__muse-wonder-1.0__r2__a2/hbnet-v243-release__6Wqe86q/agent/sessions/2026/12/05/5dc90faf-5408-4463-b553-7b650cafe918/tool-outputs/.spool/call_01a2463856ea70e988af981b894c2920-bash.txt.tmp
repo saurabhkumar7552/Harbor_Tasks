@@ -1,0 +1,300 @@
+﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Contains properties accessible withing <see cref="HandlebarsBlockHelper"/> function 
+    /// </summary>
+    public readonly struct BlockHelperOptions : IHelperOptions
+    {
+        internal readonly TemplateDelegate OriginalTemplate;
+        internal readonly TemplateDelegate OriginalInverse;
+        
+        public BindingContext Frame { get; }
+        
+        public readonly ChainSegment[] BlockVariables;
+
+        internal BlockHelperOptions(
+            PathInfo name,
+            TemplateDelegate template,
+            TemplateDelegate inverse,
+            ChainSegment[] blockParamsValues,
+            BindingContext frame
+        )
+        {
+            Name = name;
+            OriginalTemplate = template;
+            OriginalInverse = inverse;
+            Frame = frame;
+            BlockVariables = blockParamsValues;
+        }
+        
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Template()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalTemplate(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalTemplate(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalTemplate(writer, frame);
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, in Context context) => Template(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, BindingContext context) => OriginalTemplate(writer, context);
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Inverse()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalInverse(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalInverse(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalInverse(writer, frame);
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, in Context context) => Inverse(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, BindingContext context) => OriginalInverse(writer, context);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+    }
+}
+
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct HelperOptions : IHelperOptions
+    {
+        public BindingContext Frame { get; }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public HelperOptions(PathInfo name, BindingContext frame)
+        {
+            Frame = frame;
+            Name = name;
+        }
+
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+    }
+}using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct Context
+    {
+        private readonly DeferredValue<BindingContext, ObjectDescriptor> _descriptor;
+        
+        public readonly object Value;
+
+        public Context(BindingContext context)
+        {
+            Value = context.Value;
+            _descriptor = context.Descriptor;
+        }
+        
+        public Context(BindingContext context, object value)
+        {
+            Value = value;
+            _descriptor = context.Descriptor;
+        }
+
+        public IEnumerable<ChainSegment> Properties => 
+            _descriptor.Value
+                .GetProperties(_descriptor.Value, Value)
+                .OfType<object>()
+                .Select(o => ChainSegment.Create(o));
+
+        public object this[ChainSegment segment] =>
+            _descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var value) 
+                ? value 
+                : null;
+
+        public T GetValue<T>(ChainSegment segment)
+        {
+            if (!_descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var obj)) return default;
+            if (obj is T value) return value;
+
+            var converter = TypeDescriptor.GetConverter(obj.GetType());
+            return (T) converter.ConvertTo(obj, typeof(T));
+        }
+    }
+}using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics.Contracts;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Mimics <see cref="Array"/> behavior however in most cases does not require memory allocation. 
+    /// </summary>
+    public readonly struct Arguments : IEquatable<Arguments>, IEnumerable<object>
+    {
+        private readonly object[] _array;
+        private readonly bool _useArray;
+
+        private readonly object _element0;
+        private readonly object _element1;
+        private readonly object _element2;
+        private readonly object _element3;
+        private readonly object _element4;
+        private readonly object _element5;
+        
+        public readonly int Length;
+
+        /// <summary>
+        /// Ctor used to bypass struct limitations
+        /// </summary>
+        /// <param name="dummy">Should always by 0</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Arguments(int dummy = 0) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = null;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = dummy;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 1;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 2;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 3;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3, object arg4) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = arg4;
+            _element4 = null;
+            _element5 = null;
+            Length = 4;
+        }

@@ -1,0 +1,1020 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal static class ExpressionBuilder
+    {
+        public static IEnumerable<Expression> ConvertTokensToExpressions(IEnumerable<object> tokens, ICompiledHandlebarsConfiguration configuration)
+        {
+            tokens = HelperConverter.Convert(tokens, configuration);
+            tokens = RawHelperAccumulator.Accumulate(tokens);
+            tokens = CommentAndLayoutConverter.Convert(tokens);
+            tokens = LiteralConverter.Convert(tokens);
+            tokens = HashParameterConverter.Convert(tokens);
+            tokens = PathConverter.Convert(tokens);
+            tokens = BlockParamsConverter.Convert(tokens);
+            tokens = SubExpressionConverter.Convert(tokens);
+            tokens = HashParametersAccumulator.Accumulate(tokens);
+            tokens = PartialConverter.Convert(tokens);
+            tokens = HelperArgumentAccumulator.Accumulate(tokens);
+            tokens = ExpressionScopeConverter.Convert(tokens);
+            tokens = WhitespaceRemover.Remove(tokens);
+            tokens = StaticConverter.Convert(tokens);
+            tokens = BlockAccumulator.Accumulate(tokens, configuration);
+            return tokens.Cast<Expression>();
+        }
+    }
+}
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal static class FunctionBuilder
+    {
+        private static readonly TemplateDelegate EmptyTemplateLambda = 
+            (in EncodedTextWriter writer, BindingContext context) => { };
+
+        public static Expression Reduce(Expression expression, CompilationContext context, out IReadOnlyList<DecoratorDefinition> decorators)
+        {
+            var _decorators = new List<DecoratorDefinition>();
+            decorators = _decorators;
+            
+            expression = new CommentVisitor().Visit(expression);
+            expression = new UnencodedStatementVisitor(context).Visit(expression);
+            expression = new PartialBinder(context).Visit(expression);
+            expression = new StaticReplacer(context).Visit(expression);
+            expression = new IteratorBinder(context).Visit(expression);
+            expression = new BlockHelperFunctionBinder(context, _decorators).Visit(expression);
+            expression = new HelperFunctionBinder(context, _decorators).Visit(expression);
+            expression = new BoolishConverter(context).Visit(expression);
+            expression = new PathBinder(context).Visit(expression);
+            expression = new SubExpressionVisitor(context).Visit(expression);
+            expression = new HashParameterBinder().Visit(expression);
+
+            return expression;
+        }
+
+        public static ExpressionContainer<TemplateDelegate> CreateExpression(IEnumerable<Expression> expressions, CompilationContext compilationContext, out IReadOnlyList<DecoratorDefinition> decorators)
+        {
+            try
+            {
+                decorators = ArrayEx.Empty<DecoratorDefinition>();
+                var enumerable = expressions as Expression[] ?? expressions.ToArray();
+                if (!enumerable.Any() || enumerable.IsOneOf<Expression, DefaultExpression>())
+                {
+                    return Arg(EmptyTemplateLambda);
+                }
+
+                var expression = (Expression) Expression.Block(enumerable);
+                expression = Reduce(expression, compilationContext, out decorators);
+
+                return Arg(ContextBinder.Bind(compilationContext, expression));
+            }
+            catch (Exception ex)
+            {
+                throw new HandlebarsCompilerException("An unhandled exception occurred while trying to compile the template", ex);
+            }
+        }
+
+        public static TemplateDelegate Compile(IEnumerable<Expression> expressions, CompilationContext compilationContext, out IReadOnlyList<DecoratorDefinition> decorators)
+        {
+            try
+            {
+                var expression = CreateExpression(expressions, compilationContext, out decorators);
+                if (expression.Expression is ConstantExpression constantExpression)
+                {
+                    return (TemplateDelegate) constantExpression.Value;
+                }
+
+                var lambda = (Expression<TemplateDelegate>) expression.Expression;
+                return compilationContext.Configuration.ExpressionCompiler.Compile(lambda);
+            }
+            catch (Exception ex)
+            {
+                throw new HandlebarsCompilerException("An unhandled exception occurred while trying to compile the template", ex);
+            }
+        }
+    }
+}
+
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Text.RegularExpressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class WhitespaceRemover : TokenConverter
+    {
+        private static readonly Regex MatchLastStartsWithWhitespace = new Regex(@"^[ \t]*(\r?\n|$)", RegexOptions.Compiled);
+        private static readonly Regex MatchStartsWithWhitespace = new Regex(@"^[ \t]*\r?\n", RegexOptions.Compiled);
+        private static readonly Regex TrimStartRegex = new Regex(@"^[ \t]*\r?\n?", RegexOptions.Compiled);
+        private static readonly Regex MatchFirstEndsWithWhitespace = new Regex(@"(^|\r?\n)\s*?$", RegexOptions.Compiled);
+        private static readonly Regex MatchEndsWithWhitespace = new Regex(@"\r?\n\s*?$");
+        private static readonly Regex TrimEndRegex = new Regex(@"[ \t]+\z", RegexOptions.Compiled);
+        
+        private static readonly WhitespaceRemover Remover = new WhitespaceRemover();
+
+        public static IEnumerable<object> Remove(IEnumerable<object> sequence)
+        {
+            return Remover.ConvertTokens(sequence);
+        }
+
+        private WhitespaceRemover()
+        {
+        }
+
+        private static IList<object> ToList(IEnumerable<object> sequence)
+        {
+            //it's already IList<object> but let's pretend we don't know.
+            return sequence as IList<object> ?? sequence.ToArray();
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var list = ToList(sequence);
+
+            ProcessTokens(list);
+
+            return list;
+        }
+
+        private static void ProcessTokens(IList<object> list)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                var statement = list[i] as StatementExpression;
+                if (statement == null) continue;
+
+                if (statement.TrimBefore)
+                {
+                    TrimBefore(list, i, true);
+                }
+                if (statement.TrimAfter)
+                {
+                    TrimAfter(list, i, true);
+                }
+
+                if (IsStandalone(statement) && IsNextWhitespace(list, i) && IsPrevWhitespace(list, i))
+                {
+                    if (!statement.TrimBefore)
+                    {
+                        TrimBefore(list, i, false);
+                    }
+                    if (!statement.TrimAfter)
+                    {
+                        TrimAfter(list, i, false);
+                    }
+                }
+            }
+        }
+
+        private static bool IsNextWhitespace(IList<object> list, int index)
+        {
+            if (index >= list.Count - 1)
+            {
+                return true;
+            }
+
+            var next = list[index + 1] as StaticToken;
+
+            if (next == null)
+            {
+                return false;
+            }
+
+            var nextIsLast = index == list.Count - 2;
+
+            var regex = nextIsLast ? MatchLastStartsWithWhitespace : MatchStartsWithWhitespace;
+
+            return regex.IsMatch(next.Original);
+        }
+
+        private static void TrimAfter(IList<object> list, int index, bool multipleLines)
+        {
+            if (index >= list.Count - 1)
+            {
+                return;
+            }
+
+            if (!(list[index + 1] is StaticToken next))
+            {
+                return;
+            }
+
+            list[index + 1] = TrimStart(next, multipleLines);
+        }
+
+        private static Token TrimStart(StaticToken token, bool multipleLines)
+        {
+            var value = multipleLines
+                ? token.Value.TrimStart()
+                : TrimStartRegex.Replace(token.Value, String.Empty);
+
+            return token.GetModifiedToken(value);
+        }
+
+        private static bool IsPrevWhitespace(IList<object> list, int index)
+        {
+            if (index < 1)
+            {
+                return true;
+            }
+
+            if (!(list[index - 1] is StaticToken prev))
+            {
+                return false;
+            }
+
+            var prevIsFirst = index == 1;
+
+            var regex = prevIsFirst ? MatchFirstEndsWithWhitespace : MatchEndsWithWhitespace;
+
+            return regex.IsMatch(prev.Original);
+        }
+
+        private static void TrimBefore(IList<object> list, int index, bool multipleLines)
+        {
+            if (index < 1)
+            {
+                return;
+            }
+
+            if (!(list[index - 1] is StaticToken prev))
+            {
+                return;
+            }
+
+            list[index - 1] = TrimEnd(prev, multipleLines);
+        }
+
+        private static Token TrimEnd(StaticToken token, bool multipleLines)
+        {
+            var value = multipleLines
+                ? token.Value.TrimEnd()
+                : TrimEndRegex.Replace(token.Value, String.Empty);
+
+            return token.GetModifiedToken(value);
+        }
+
+        private static bool IsStandalone(StatementExpression statement)
+        {
+            return statement.Body is CommentExpression ||
+                   statement.Body is PartialExpression ||
+                   IsBlockStatement(statement);
+        }
+
+        private static bool IsBlockStatement(StatementExpression statement)
+        {
+            return IsBlockHelperOrInversion(statement.Body as HelperExpression) ||
+                   IsSectionOrClosingNode(statement.Body as PathExpression);
+        }
+
+        private static bool IsSectionOrClosingNode(PathExpression pathExpression)
+        {
+            return (pathExpression != null) && pathExpression.Path.IndexOfAny(new[] {'#', '/', '^'}) == 0;
+        }
+
+        private static bool IsBlockHelperOrInversion(HelperExpression helperExpression)
+        {
+            if (helperExpression == null) return false;
+
+            return helperExpression.HelperName.StartsWith("#") || helperExpression.HelperName.StartsWith("^") || (helperExpression.HelperName == "else");
+        }
+    }
+}using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialBinder : HandlebarsExpressionVisitor
+    {
+        private static string SpecialPartialBlockName = "@partial-block";
+
+        private CompilationContext CompilationContext { get; }
+        
+        public PartialBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitBlockHelperExpression(BlockHelperExpression bhex) => bhex;
+
+        protected override Expression VisitStatementExpression(StatementExpression sex) => sex.Body is PartialExpression ? Visit(sex.Body) : sex;
+
+        protected override Expression VisitPartialExpression(PartialExpression pex)
+        {
+            IReadOnlyList<DecoratorDefinition> decorators = ArrayEx.Empty<DecoratorDefinition>();
+            var partialBlockTemplate = pex.Fallback != null 
+                ? FunctionBuilder.Compile(new[] { pex.Fallback }, CompilationContext, out decorators) 
+                : null;
+            
+            if (decorators.Count > 0)
+            {
+                var bindingContext = CompilationContext.Args.BindingContext;
+                var writer = CompilationContext.Args.EncodedWriter;
+            
+                var parentContext = bindingContext;
+                if (pex.Argument != null || partialBlockTemplate != null)
+                {
+                    var value = pex.Argument != null
+                        ? Arg<object>(FunctionBuilder.Reduce(pex.Argument, CompilationContext, out _))
+                        : bindingContext.Property(o => o.Value);
+                
+                    var partialTemplate = Arg(partialBlockTemplate);
+                    bindingContext = bindingContext.Call(o => o.CreateChildContext(value, partialTemplate));
+                }
+
+                var partialName = Cast<string>(pex.PartialName);
+                var configuration = Arg(CompilationContext.Configuration);
+                var templateDelegate = FunctionBuilder.Compile(
+                    new []
+                    {
+                        Call(() =>
+                            InvokePartialWithFallback(partialName, bindingContext, writer, (ICompiledHandlebarsConfiguration) configuration)
+                        ).Expression
+                    }, 
+                    CompilationContext, 
+                    out _
+                );
+
+                var decorator = decorators.Compile(CompilationContext);
+                return Call(() => decorator.Invoke(writer, parentContext, templateDelegate))
+                    .Call(f => f.Invoke(writer, parentContext));
+            }
+            else
+            {
+                var bindingContext = CompilationContext.Args.BindingContext;
+                var writer = CompilationContext.Args.EncodedWriter;
+            
+                if (pex.Argument != null || partialBlockTemplate != null)
+                {
+                    var value = pex.Argument != null
+                        ? Arg<object>(FunctionBuilder.Reduce(pex.Argument, CompilationContext, out _))
+                        : bindingContext.Property(o => o.Value);
+                
+                    var partialTemplate = Arg(partialBlockTemplate);
+                    bindingContext = bindingContext.Call(o => o.CreateChildContext(value, partialTemplate));
+                }
+
+                var partialName = Cast<string>(pex.PartialName);
+                var configuration = Arg(CompilationContext.Configuration);
+                
+                return Call(() =>
+                    InvokePartialWithFallback(partialName, bindingContext, writer, (ICompiledHandlebarsConfiguration) configuration)
+                );
+            }
+        }
+
+        private static void InvokePartialWithFallback(
+            string partialName,
+            BindingContext context,
+            EncodedTextWriter writer,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            partialName = partialName != null ? ChainSegment.Create(partialName).TrimmedValue : null;
+            if (InvokePartial(partialName, context, writer, configuration)) return;
+            if (context.PartialBlockTemplate == null)
+            {
+                if (configuration.MissingPartialTemplateHandler == null)
+                    throw new HandlebarsRuntimeException($"Referenced partial name {partialName} could not be resolved");
+                
+                configuration.MissingPartialTemplateHandler.Handle(configuration, partialName, writer);
+                return;
+            }
+
+            context.PartialBlockTemplate(writer, context);
+        }
+
+        private static bool InvokePartial(
+            string partialName,
+            BindingContext context,
+            EncodedTextWriter writer,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            if (partialName.Equals(SpecialPartialBlockName))
+            {
+                if (context.PartialBlockTemplate == null)
+                {
+                    return false;
+                }
+
+                var partialBlockTemplate = context.PartialBlockTemplate;
+                try
+                {
+                    context.PartialBlockTemplate = context.ParentContext.PartialBlockTemplate;
+                    partialBlockTemplate(writer, context);
+                }
+                finally
+                {
+                    context.PartialBlockTemplate = partialBlockTemplate;
+                }
+                return true;
+            }
+
+            void IncreaseDepth()
+            {
+                if (++context.PartialDepth > configuration.PartialRecursionDepthLimit)
+                    throw new HandlebarsRuntimeException($"Runtime error while rendering partial '{partialName}', exceeded recursion depth limit of {configuration.PartialRecursionDepthLimit}");
+            }
+
+            //if we have an inline partial, skip the file system and RegisteredTemplates collection
+            if (context.InlinePartialTemplates.TryGetValue(partialName, out var partial))
+            {
+                IncreaseDepth();
+                try
+                {
+                    partial(writer, context);
+                }
+                finally
+                {
+                    context.PartialDepth--;
+                }
+                return true;
+            }
+            
+            // Partial is not found, so call the resolver and attempt to load it.
+            if (!configuration.RegisteredTemplates.ContainsKey(partialName))
+            {
+                var handlebars = Handlebars.Create(configuration);
+                if (configuration.PartialTemplateResolver == null 
+                    || !configuration.PartialTemplateResolver.TryRegisterPartial(handlebars, partialName, (string) context.Extensions.Optional("templatePath")))
+                {
+                    // Template not found.
+                    return false;
+                }
+            }
+
+            IncreaseDepth();
+            try
+            {
+                using var textWriter = writer.CreateWrapper();
+                configuration.RegisteredTemplates[partialName](textWriter, context);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                throw new HandlebarsRuntimeException($"Runtime error while rendering partial '{partialName}', see inner exception for more information", exception);
+            }
+            finally
+            {
+                context.PartialDepth--;
+            }
+        }
+    }
+}
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.Helpers.BlockHelpers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using HandlebarsDotNet.Runtime;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal enum BlockHelperDirection { Direct, Inverse }
+    
+    internal class BlockHelperFunctionBinder : HandlebarsExpressionVisitor
+    {
+        private readonly List<DecoratorDefinition> _decorators;
+        
+        private CompilationContext CompilationContext { get; }
+
+        public BlockHelperFunctionBinder(CompilationContext compilationContext, List<DecoratorDefinition> decorators)
+        {
+            _decorators = decorators;
+            CompilationContext = compilationContext;
+        }
+
+        protected override Expression VisitStatementExpression(StatementExpression sex)
+        {
+            return sex.Body is BlockHelperExpression ? Visit(sex.Body) : sex;
+        }
+
+        protected override Expression VisitBlockHelperExpression(BlockHelperExpression bhex)
+        {
+            var pathInfo = PathInfoStore.Current.GetOrAdd(bhex.HelperName);
+            var bindingContext = CompilationContext.Args.BindingContext;
+
+            var direction = bhex.IsRaw || pathInfo.IsBlockHelper ? BlockHelperDirection.Direct : BlockHelperDirection.Inverse;
+            var isDecorator = direction switch
+            {
+                BlockHelperDirection.Direct => bhex.HelperName.StartsWith("#*"),
+                BlockHelperDirection.Inverse => bhex.HelperName.StartsWith("^*"),
+                _ => throw new ArgumentOutOfRangeException()
+            };
+
+            if (isDecorator)
+            { 
+                _decorators.AddRange(VisitDecoratorBlockExpression(bhex));
+                return Expression.Empty();
+            }
+            
+            var readerContext = bhex.Context;
+            var direct = Compile(bhex.Body, out var directDecorators);
+            var inverse = Compile(bhex.Inversion, out var inverseDecorators);
+            var args = FunctionBinderHelpers.CreateArguments(bhex.Arguments, CompilationContext);
+            
+            var context = bindingContext.Property(o => o.Value);
+            
+            var blockParams = CreateBlockParams();
+
+            var blockHelpers = CompilationContext.Configuration.BlockHelpers;
+
+            if (blockHelpers.TryGetValue(pathInfo, out var descriptor))
+            {
+                return BindByRef(pathInfo, descriptor);
+            }
+
+            var helperResolvers = CompilationContext.Configuration.HelperResolvers;
+            for (var index = 0; index < helperResolvers.Count; index++)
+            {
+                var resolver = helperResolvers[index];
+                if (!resolver.TryResolveBlockHelper(pathInfo, out var resolvedDescriptor)) continue;
+
+                descriptor = new Ref<IHelperDescriptor<BlockHelperOptions>>(resolvedDescriptor);
+                blockHelpers.AddOrReplace(pathInfo, descriptor);
+                
+                return BindByRef(pathInfo, descriptor);
+            }
+            
+            var lateBindBlockHelperDescriptor = new LateBindBlockHelperDescriptor(pathInfo);
+            var lateBindBlockHelperRef = new Ref<IHelperDescriptor<BlockHelperOptions>>(lateBindBlockHelperDescriptor);
+            blockHelpers.AddOrReplace(pathInfo, lateBindBlockHelperRef);
+
+            return BindByRef(pathInfo, lateBindBlockHelperRef);
+            
+            ExpressionContainer<ChainSegment[]> CreateBlockParams()
+            {
+                var parameters = bhex.BlockParams?.BlockParam?.Parameters;
+                parameters ??= ArrayEx.Empty<ChainSegment>();
+
+                return Arg(parameters);
+            }
+            
+            TemplateDelegate Compile(Expression expression, out IReadOnlyList<DecoratorDefinition> decorators)
+            {
+                var blockExpression = (BlockExpression) expression;
+                return FunctionBuilder.Compile(blockExpression.Expressions, CompilationContext, out decorators);
+            }
+
+            Expression BindByRef(PathInfo name, Ref<IHelperDescriptor<BlockHelperOptions>> helperBox)
+            {
+                switch (direction)
+                {
+                    case BlockHelperDirection.Direct when directDecorators.Count > 0:
+                    {
+                        var helperOptions = direction switch
+                        {
+                            BlockHelperDirection.Direct => New(() => new BlockHelperOptions(name, direct, inverse, blockParams, bindingContext)),
+                            BlockHelperDirection.Inverse => New(() => new BlockHelperOptions(name, inverse, direct, blockParams, bindingContext)),
+                            _ => throw new HandlebarsCompilerException("Helper referenced with unknown prefix", readerContext)
+                        };
+                        
+                        var callContext = New(() => new Context(bindingContext, context));
+                        
+                        var writer = CompilationContext.Args.EncodedWriter;
+                        var directDecorator = directDecorators.Compile(CompilationContext);
+                        var templateDelegate = FunctionBuilder.Compile(
+                            new []
+                            {
+                                Call(() => helperBox.Value.Invoke(writer, helperOptions, callContext, args)).Expression
+                            }, 
+                            CompilationContext, 
+                            out _
+                        );
+                        
+                        return Call(() => directDecorator.Invoke(writer, bindingContext, templateDelegate))
+                            .Call(f => f.Invoke(writer, bindingContext));
+                    }
+                    case BlockHelperDirection.Inverse when inverseDecorators.Count > 0:
+                    {
+                        var helperOptions = direction switch
+                        {
+                            BlockHelperDirection.Direct => New(() => new BlockHelperOptions(name, direct, inverse, blockParams, bindingContext)),
+                            BlockHelperDirection.Inverse => New(() => new BlockHelperOptions(name, inverse, direct, blockParams, bindingContext)),
+                            _ => throw new HandlebarsCompilerException("Helper referenced with unknown prefix", readerContext)
+                        };
+                
+                        var callContext = New(() => new Context(bindingContext, context));
+                        
+                        var writer = CompilationContext.Args.EncodedWriter;
+                        var inverseDecorator = inverseDecorators.Compile(CompilationContext);
+                        var templateDelegate = FunctionBuilder.Compile(
+                            new []
+                            {
+                                Call(() => helperBox.Value.Invoke(writer, helperOptions, callContext, args)).Expression
+                            }, 
+                            CompilationContext, 
+                            out _
+                        );
+                        
+                        return Call(() => inverseDecorator.Invoke(writer, bindingContext, templateDelegate))
+                            .Call(f => f.Invoke(writer, bindingContext));
+                    }
+                    default:
+                    {
+                        var helperOptions = direction switch
+                        {
+                            BlockHelperDirection.Direct => New(() => new BlockHelperOptions(name, direct, inverse, blockParams, bindingContext)),
+                            BlockHelperDirection.Inverse => New(() => new BlockHelperOptions(name, inverse, direct, blockParams, bindingContext)),
+                            _ => throw new HandlebarsCompilerException("Helper referenced with unknown prefix", readerContext)
+                        };
+                
+                        var callContext = New(() => new Context(bindingContext, context));
+                        var writer = CompilationContext.Args.EncodedWriter;
+                        return Call(() => helperBox.Value.Invoke(writer, helperOptions, callContext, args));
+                    }
+                }
+            }
+        }
+
+        private IEnumerable<DecoratorDefinition> VisitDecoratorBlockExpression(BlockHelperExpression bhex)
+        {
+            var pathInfo = PathInfoStore.Current.GetOrAdd(bhex.HelperName);
+            var bindingContext = CompilationContext.Args.BindingContext;
+
+            var direction = bhex.IsRaw || pathInfo.IsBlockHelper ? BlockHelperDirection.Direct : BlockHelperDirection.Inverse;
+            if (direction == BlockHelperDirection.Inverse)
+            {
+                throw new HandlebarsCompilerException("^ is not supported for decorators", bhex.Context);
+            }
+            
+            var direct = Compile(bhex.Body, out var decorators);
+            for (var index = 0; index < decorators.Count; index++)
+            {
+                yield return decorators[index];
+            }
+            
+            var args = FunctionBinderHelpers.CreateArguments(bhex.Arguments, CompilationContext);
+            
+            var context = bindingContext.Property(o => o.Value);
+            var blockParams = CreateBlockParams();
+
+            var blockDecorators = CompilationContext.Configuration.BlockDecorators;
+            if (blockDecorators.TryGetValue(pathInfo, out var descriptor))
+            {
+                var binding = BindDecoratorByRef(pathInfo, descriptor, out var f1);
+                yield return new DecoratorDefinition(binding, f1);
+                yield break;
+            }
+            
+            var emptyBlockDecorator = new EmptyBlockDecorator(pathInfo);
+            var emptyBlockDecoratorRef = new Ref<IDecoratorDescriptor<BlockDecoratorOptions>>(emptyBlockDecorator);
+            blockDecorators.AddOrReplace(pathInfo, emptyBlockDecoratorRef);
+
+            var emptyBinding = BindDecoratorByRef(pathInfo, emptyBlockDecoratorRef, out var f2);
+            yield return new DecoratorDefinition(emptyBinding, f2);
+            
+            ExpressionContainer<ChainSegment[]> CreateBlockParams()
+            {
+                var parameters = bhex.BlockParams?.BlockParam?.Parameters;
+                parameters ??= ArrayEx.Empty<ChainSegment>();
+
+                return Arg(parameters);
+            }
+            
+            TemplateDelegate Compile(Expression expression, out IReadOnlyList<DecoratorDefinition> decorators)
+            {
+                var blockExpression = (BlockExpression) expression;
+                return FunctionBuilder.Compile(blockExpression.Expressions, CompilationContext, out decorators);
+            }
+
+            Expression BindDecoratorByRef(PathInfo name, Ref<IDecoratorDescriptor<BlockDecoratorOptions>> helperBox, out ExpressionContainer<TemplateDelegate> function)
+            {
+                function = Parameter<TemplateDelegate>();
+                var f = function;
+                
+                var helperOptions = New(() => new BlockDecoratorOptions(name, direct, blockParams, bindingContext));
+                var callContext = New(() => new Context(bindingContext, context));
+                
+                return Call(() => helperBox.Value.Invoke(f, helperOptions, callContext, args));
+            }
+        }
+    }
+}using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.Helpers.BlockHelpers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HelperFunctionBinder : HandlebarsExpressionVisitor
+    {
+        private readonly List<DecoratorDefinition> _decorators;
+        private CompilationContext CompilationContext { get; }
+
+        public HelperFunctionBinder(CompilationContext compilationContext, List<DecoratorDefinition> decorators)
+        {
+            _decorators = decorators;
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitStatementExpression(StatementExpression sex)
+        {
+            return sex.Body is HelperExpression ? Visit(sex.Body) : sex;
+        }
+        
+        protected override Expression VisitHelperExpression(HelperExpression hex)
+        {
+            if (hex.HelperName.StartsWith("*"))
+            {
+                _decorators.Add(VisitDecoratorExpression(hex));
+                return Expression.Empty();
+            }
+            
+            var pathInfo = PathInfoStore.Current.GetOrAdd(hex.HelperName);
+            if(!pathInfo.IsValidHelperLiteral && !CompilationContext.Configuration.Compatibility.RelaxedHelperNaming) return Expression.Empty();
+            
+            var bindingContext = CompilationContext.Args.BindingContext;
+            var options = New(() => new HelperOptions(pathInfo, bindingContext));
+            var textWriter = CompilationContext.Args.EncodedWriter;
+
+            var contextValue = New(() => new Context(bindingContext));
+            var args = FunctionBinderHelpers.CreateArguments(hex.Arguments, CompilationContext);
+
+            var configuration = CompilationContext.Configuration;
+            if (configuration.Helpers.TryGetValue(pathInfo, out var helper))
+            {
+                return Call(() => helper.Value.Invoke(textWriter, options, contextValue, args));
+            }
+            
+            for (var index = 0; index < configuration.HelperResolvers.Count; index++)
+            {
+                var resolver = configuration.HelperResolvers[index];
+                if (resolver.TryResolveHelper(pathInfo, typeof(object), out var resolvedHelper))
+                {
+                    helper = new Ref<IHelperDescriptor<HelperOptions>>(resolvedHelper);
+                    configuration.Helpers.AddOrReplace(pathInfo, helper);
+                    return Call(() => resolvedHelper.Invoke(textWriter, options, contextValue, args));
+                }
+            }
+
+            var lateBindDescriptor = new Ref<IHelperDescriptor<HelperOptions>>(new LateBindHelperDescriptor(pathInfo));
+            configuration.Helpers.AddOrReplace(pathInfo, lateBindDescriptor);
+            
+            return Call(() => lateBindDescriptor.Value.Invoke(textWriter, options, contextValue, args));
+        }
+        
+        private DecoratorDefinition VisitDecoratorExpression(HelperExpression hex)
+        {
+            var pathInfo = PathInfoStore.Current.GetOrAdd(hex.HelperName);
+            if(!pathInfo.IsValidHelperLiteral && !CompilationContext.Configuration.Compatibility.RelaxedHelperNaming) return new DecoratorDefinition();
+            
+            var bindingContext = CompilationContext.Args.BindingContext;
+            var options = New(() => new DecoratorOptions(pathInfo, bindingContext));
+
+            var contextValue = New(() => new Context(bindingContext));
+            var args = FunctionBinderHelpers.CreateArguments(hex.Arguments, CompilationContext);
+
+            var parameter = Parameter<TemplateDelegate>();
+            var configuration = CompilationContext.Configuration;
+            if (configuration.Decorators.TryGetValue(pathInfo, out var helper))
+            {
+                return new DecoratorDefinition(
+                    Call(() => helper.Value.Invoke(parameter, options, contextValue, args)),
+                    parameter
+                );
+            }
+            
+            var emptyDecorator = new Ref<IDecoratorDescriptor<DecoratorOptions>>(new EmptyDecorator(pathInfo));
+            configuration.Decorators.AddOrReplace(pathInfo, emptyDecorator);
+            
+            return new DecoratorDefinition(
+                Call(() => emptyDecorator.Value.Invoke(parameter, options, contextValue, args)),
+                parameter
+            );
+        }
+    }
+}
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PathBinder : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+
+        public PathBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitStatementExpression(StatementExpression sex)
+        {
+            if (!(sex.Body is PathExpression)) return Visit(sex.Body);
+
+            var writer = CompilationContext.Args.EncodedWriter;
+            
+            var value = Arg<object>(Visit(sex.Body));
+            return writer.Call(o => o.Write<object>(value));
+        }
+
+        protected override Expression VisitPathExpression(PathExpression pex)
+        {
+            var bindingContext = CompilationContext.Args.BindingContext;
+            var configuration = CompilationContext.Configuration;
+            var pathInfo = PathInfoStore.Current.GetOrAdd(pex.Path);
+
+            var resolvePath = Call(() => PathResolver.ResolvePath(bindingContext, pathInfo));
+            
+            if (pex.Context == PathExpression.ResolutionContext.Parameter) return resolvePath;
+            if (pathInfo.IsVariable || pathInfo.IsThis) return resolvePath;
+            if (!pathInfo.IsValidHelperLiteral && !configuration.Compatibility.RelaxedHelperNaming) return resolvePath;
+
+            var pathInfoLight = new PathInfoLight(pathInfo);
+            if (!configuration.Helpers.TryGetValue(pathInfoLight, out var helper))
+            {
+                // TODO: use IHelperResolver here as well
+                var lateBindHelperDescriptor = new LateBindHelperDescriptor(pathInfo);
+                helper = new Ref<IHelperDescriptor<HelperOptions>>(lateBindHelperDescriptor);
+                configuration.Helpers.AddOrReplace(pathInfoLight, helper);
+            }
+            else if (configuration.Compatibility.RelaxedHelperNaming)
+            {
+                pathInfoLight = pathInfoLight.TagComparer();
+                if (!configuration.Helpers.ContainsKey(pathInfoLight))
+                {
+                    var lateBindHelperDescriptor = new LateBindHelperDescriptor(pathInfo);
+                    helper = new Ref<IHelperDescriptor<HelperOptions>>(lateBindHelperDescriptor);
+                    configuration.Helpers.AddOrReplace(pathInfoLight, helper);
+                }
+            }
+
+            var options = New(() => new HelperOptions(pathInfo, bindingContext));
+            var context = New(() => new Context(bindingContext));
+            var argumentsArg = New(() => new Arguments(0));
+            return Call(() => helper.Value.Invoke(options, context, argumentsArg));
+        }
+    }
+}
+
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class IteratorBinder : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+        
+        public IteratorBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitIteratorExpression(IteratorExpression iex)
+        {
+            var direction = iex.HelperName[0] switch
+            {
+                '#' => BlockHelperDirection.Direct,
+                '^' => BlockHelperDirection.Inverse,
+                _ => throw new HandlebarsCompilerException($"Tried to convert {iex.HelperName} expression to iterator block", iex.Context)
+            };
+            
+            var template = FunctionBuilder.Compile(new[] {iex.Template}, CompilationContext, out var directDecorators);
+            var ifEmpty = FunctionBuilder.Compile(new[] {iex.IfEmpty}, CompilationContext, out var inverseDecorators);
+
+            if (iex.Sequence is PathExpression pathExpression)
+            {
+                pathExpression.Context = PathExpression.ResolutionContext.Parameter;
+            }
+
+            switch (direction)
+            {
+                case BlockHelperDirection.Direct when directDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = directDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Inverse when inverseDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, ifEmpty, template)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = inverseDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Direct:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    return Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty));
+                }
+                case BlockHelperDirection.Inverse:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    return Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, ifEmpty, template));
+                }
+                default:
+                {
+                    throw new HandlebarsCompilerException($"Tried to convert {iex.HelperName} expression to iterator block", iex.Context);
+                }
+            }
+
+            ExpressionContainer<ChainSegment[]> CreateBlockParams()
+            {
+                var parameters = iex.BlockParams?.BlockParam?.Parameters;
+                if (parameters == null)
+                {
+                    parameters = ArrayEx.Empty<ChainSegment>();
+                }
+
+                return Arg(parameters);
+            }
+        }
+    }
+
+    internal static class Iterator
+    {
+        public static void Iterate(
+            BindingContext context,
+            EncodedTextWriter writer,
+            ChainSegment[] blockParamsVariables,
+            object target,
+            TemplateDelegate template,
+            TemplateDelegate ifEmpty)
+        {
+            if (!HandlebarsUtils.IsTruthy(target))
+            {
+                using var frame = context.CreateFrame(context.Value);
+                ifEmpty(writer, frame);
+                return;
+            }
+
+            if (!ObjectDescriptor.TryCreate(target, out var descriptor))
+            {
+                throw new HandlebarsRuntimeException($"Cannot create ObjectDescriptor for type {descriptor.DescribedType}");
+            }
+
+            if (descriptor.Iterator == null) throw new HandlebarsRuntimeException($"Type {descriptor.DescribedType} does not support iteration");
+            
+            descriptor.Iterator.Iterate(writer, context, blockParamsVariables, target, template, ifEmpty);
+        }
+    }
+}
+

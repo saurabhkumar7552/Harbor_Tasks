@@ -1,0 +1,238 @@
+﻿using System;
+using System.Linq.Expressions;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HelperExpression : HandlebarsExpression
+    {
+        public HelperExpression(string helperName, bool isBlock, IEnumerable<Expression> arguments, bool isRaw = false, IReaderContext context = null)
+            : this(helperName, isBlock, isRaw)
+        {
+            Arguments = arguments;
+            Context = context;
+            IsBlock = isBlock;
+        }
+
+        public HelperExpression(string helperName, bool isBlock, bool isRaw = false, IReaderContext context = null)
+        {
+            HelperName = helperName;
+            IsRaw = isRaw;
+            Arguments = Enumerable.Empty<Expression>();
+            Context = context;
+            IsBlock = isBlock;
+        }
+
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.HelperExpression;
+
+        public override Type Type => typeof(void);
+
+        public string HelperName { get; }
+
+        public bool IsRaw { get; }
+
+        public bool IsBlock { get; set; }
+
+        public IEnumerable<Expression> Arguments { get; }
+        public IReaderContext Context { get; }
+    }
+}
+
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HashParametersExpression : HandlebarsExpression
+    {
+        public Dictionary<string, Expression> Parameters { get; }
+
+        public HashParametersExpression(Dictionary<string, Expression> parameters)
+        {
+            Parameters = parameters;
+        }
+
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.HashParametersExpression;
+
+        public override Type Type => typeof(HashParameterDictionary);
+    }
+}
+
+using System.Collections.Generic;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HashParameterConverter : TokenConverter
+    {
+        private static readonly HashParameterConverter Converter = new HashParameterConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private HashParameterConverter() { }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+
+                while (item is WordExpressionToken word)
+                {
+                    item = GetNext(enumerator);
+                    if (item is AssignmentToken)
+                    {
+                        yield return HandlebarsExpression.HashParameterAssignmentExpression(word.Value);
+                        item = GetNext(enumerator);
+                    }
+                    else
+                    {
+                        yield return word;
+                    }
+                }
+
+                yield return item;
+            }
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Linq.Expressions;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HelperConverter : TokenConverter
+    {
+        private static readonly HashSet<string> BuiltInHelpers = new HashSet<string>
+        {
+            "else", "each"
+        };
+
+        public static IEnumerable<object> Convert(
+            IEnumerable<object> sequence,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            return new HelperConverter(configuration).ConvertTokens(sequence).ToList();
+        }
+
+        private readonly ICompiledHandlebarsConfiguration _configuration;
+
+        private HelperConverter(ICompiledHandlebarsConfiguration configuration)
+        {
+            _configuration = configuration;
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+                if (!(item is StartExpressionToken token))
+                {
+                    yield return item;
+                    continue;
+                }
+
+                var isRaw = token.IsRaw;
+                yield return token;
+                item = GetNext(enumerator);
+                switch (item)
+                {
+                    case Expression _:
+                        yield return item;
+                        continue;
+                    case WordExpressionToken word when IsRegisteredHelperName(word.Value):
+                        yield return HandlebarsExpression.Helper(word.Value, false, isRaw, word.Context);
+                        break;
+                    case WordExpressionToken word when IsRegisteredBlockHelperName(word.Value, isRaw):
+                    {
+                        yield return HandlebarsExpression.Helper(word.Value, true, isRaw, word.Context);
+                        break;
+                    }
+                    case WordExpressionToken word when IsUnregisteredBlockHelperName(word.Value, isRaw, sequence):
+                    {
+                        var expression = HandlebarsExpression.Helper(word.Value, true, isRaw, word.Context);
+                        expression.IsBlock = true;
+                        yield return expression;
+                        break;
+                    }
+                    default:
+                        yield return item;
+                        break;
+                }
+            }
+        }
+
+        private bool IsRegisteredHelperName(string name)
+        {
+            var pathInfo = PathInfo.Parse(name);
+            if (!pathInfo.IsValidHelperLiteral && !_configuration.Compatibility.RelaxedHelperNaming) return false;
+            if (pathInfo.IsBlockHelper || pathInfo.IsInversion || pathInfo.IsBlockClose || pathInfo.IsThis) return false;
+            name = pathInfo.TrimmedPath;
+            
+            return _configuration.Helpers.ContainsKey(pathInfo) || _configuration.Decorators.ContainsKey(pathInfo) || BuiltInHelpers.Contains(name);
+        }
+
+        private bool IsRegisteredBlockHelperName(string name, bool isRaw)
+        {
+            var pathInfo = PathInfo.Parse(name);
+            if (!pathInfo.IsValidHelperLiteral && !_configuration.Compatibility.RelaxedHelperNaming) return false;
+            if (!isRaw && !(pathInfo.IsBlockHelper || pathInfo.IsInversion)) return false;
+            if (pathInfo.IsBlockClose) return false;
+            if (pathInfo.IsThis) return false;
+
+            name = pathInfo.TrimmedPath;
+            
+            return _configuration.BlockHelpers.ContainsKey(pathInfo) || _configuration.BlockDecorators.ContainsKey(pathInfo) || BuiltInHelpers.Contains(name);
+        }
+        
+        private bool IsUnregisteredBlockHelperName(string name, bool isRaw, IEnumerable<object> sequence)
+        {
+            var pathInfo = PathInfo.Parse(name);
+            if (!pathInfo.IsValidHelperLiteral && !_configuration.Compatibility.RelaxedHelperNaming) return false;
+            
+            if (!isRaw && !(pathInfo.IsBlockHelper || pathInfo.IsInversion)) return false;
+            name = name.Substring(1);
+            if (name.StartsWith("*"))
+            {
+                name = name.Substring(1);
+            }
+
+            var expectedBlockName = $"/{name}";
+            return sequence.OfType<WordExpressionToken>().Any(o =>
+                string.Equals(o.Value, expectedBlockName, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+
+source/Handlebars/Compiler/Translation/Expression/HandlebarsExpressionVisitor.cs:27:                case HandlebarsExpressionType.HashParametersExpression:
+source/Handlebars/Compiler/Translation/Expression/HandlebarsExpressionVisitor.cs:28:                    return VisitHashParametersExpression((HashParametersExpression)exp);
+source/Handlebars/Compiler/Translation/Expression/HandlebarsExpressionVisitor.cs:132:        protected virtual Expression VisitHashParametersExpression(HashParametersExpression hpex)
+source/Handlebars/Compiler/Translation/Expression/HandlebarsExpressionVisitor.cs:147:                return HandlebarsExpression.HashParametersExpression(parameters);
+source/Handlebars/Compiler/Translation/Expression/HashParameterBinder.cs:10:        protected override Expression VisitHashParametersExpression(HashParametersExpression hpex)

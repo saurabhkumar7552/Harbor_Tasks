@@ -1,0 +1,152 @@
+using System;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public class ObjectDescriptorFactory : IObjectDescriptorProvider, IObserver<ObservableEvent<IObjectDescriptorProvider>>
+    {
+        private readonly ObservableList<IObjectDescriptorProvider> _providers;
+        private readonly LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>> _descriptorsCache = new LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+
+        private static readonly Func<Type, ObservableList<IObjectDescriptorProvider>, DeferredValue<Type, ObjectDescriptor>> ValueFactory = (key, providers) => new DeferredValue<Type, ObjectDescriptor>(key, t =>
+        {
+            for (var index = providers.Count - 1; index >= 0; index--)
+            {
+                if (!providers[index].TryGetDescriptor(t, out var descriptor)) continue;
+
+                return descriptor;
+            }
+
+            return ObjectDescriptor.Empty;
+        });
+
+        private readonly IObserver<ObservableEvent<IObjectDescriptorProvider>> _observer;
+
+        public static ObjectDescriptorFactory Current => AmbientContext.Current?.ObjectDescriptorFactory;
+        
+        public ObjectDescriptorFactory(ObservableList<IObjectDescriptorProvider> providers = null)
+        {
+            _providers = new ObservableList<IObjectDescriptorProvider>();
+             
+            if (providers != null) Append(providers);
+            
+            _observer = ObserverBuilder<ObservableEvent<IObjectDescriptorProvider>>.Create(_descriptorsCache)
+                .OnEvent<AddedObservableEvent<IObjectDescriptorProvider>>((@event, state) => state.Clear())
+                .Build();
+            
+            _providers.Subscribe(this);
+        }
+
+        public ObjectDescriptorFactory Append(ObservableList<IObjectDescriptorProvider> providers)
+        {
+            _providers.AddMany(providers);
+            providers.Subscribe(_providers);
+
+            return this;
+        }
+        
+        public ObjectDescriptorFactory Append(ObjectDescriptorFactory factory)
+        {
+            _providers.AddMany(factory._providers);
+            factory._providers.Subscribe(_providers);
+            
+            return this;
+        }
+        
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            value = _descriptorsCache.GetOrAdd(type, ValueFactory, _providers).Value;
+            return !ReferenceEquals(value, ObjectDescriptor.Empty);
+        }
+
+        public void OnCompleted() => _observer.OnCompleted();
+
+        public void OnError(Exception error) => _observer.OnError(error);
+
+        public void OnNext(ObservableEvent<IObjectDescriptorProvider> value) => _observer.OnNext(value);
+    }
+}﻿using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public delegate TemplateDelegate DecoratorDelegate(in EncodedTextWriter writer, BindingContext context, TemplateDelegate function);
+    
+    internal readonly struct DecoratorDefinition
+    {
+        public DecoratorDefinition(Expression decorator, ExpressionContainer<TemplateDelegate> function)
+        {
+            Decorator = decorator;
+            Function = function;
+        }
+
+        public Expression Decorator { get; }
+        
+        public ExpressionContainer<TemplateDelegate> Function { get; }
+        
+        public DecoratorDelegate Compile(CompilationContext context)
+        {
+            if (Function is null || Decorator is null) return (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => function;
+
+            var lambda = Expression.Lambda<DecoratorDelegate>(
+                Decorator, 
+                context.EncodedWriter, 
+                context.BindingContext,
+                Function.Expression as ParameterExpression
+            );
+            
+            return context.Configuration.ExpressionCompiler.Compile(lambda);
+        }
+    }
+
+    internal static class DecoratorDefinitionsExtensions
+    {
+        public static DecoratorDelegate Compile(
+            this IReadOnlyList<DecoratorDefinition> decoratorDefinitions,
+            CompilationContext context
+        )
+        {
+            var decorator = decoratorDefinitions[0].Compile(context);
+            
+            for (var index = 1; index < decoratorDefinitions.Count; index++)
+            {
+                var definition = decoratorDefinitions[index];
+                var f = definition.Compile(context);
+                var current = decorator;
+                decorator = (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => 
+                    f(writer, bindingContext, current(writer, bindingContext, function));
+            }
+
+            return decorator;
+        }
+    }
+}using System;
+
+namespace HandlebarsDotNet.IO
+{
+    public interface IFormatterProvider
+    {
+        bool TryCreateFormatter(Type type, out IFormatter formatter);
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    /// <summary>
+    /// Describes mechanism to access members of object
+    /// </summary>
+    public interface IMemberAccessor
+    {
+        /// <summary>
+        /// Describes mechanism to access members of an object. Returns <see langword="true"/> if operation is successful and <paramref name="value"/> contains data, otherwise returns <see langword="false"/> 
+        /// </summary>
+        /// <param name="instance"></param>
+        /// <param name="memberName"></param>
+        /// <param name="value"></param>
+        /// <returns></returns>
+        bool TryGetValue(object instance, ChainSegment memberName, out object value);
+    }
+}

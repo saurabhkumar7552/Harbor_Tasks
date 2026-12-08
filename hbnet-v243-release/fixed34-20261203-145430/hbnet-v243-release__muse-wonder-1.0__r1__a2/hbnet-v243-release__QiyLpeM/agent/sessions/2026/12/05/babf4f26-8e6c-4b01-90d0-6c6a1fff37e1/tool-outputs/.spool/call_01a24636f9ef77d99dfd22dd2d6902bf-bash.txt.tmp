@@ -1,0 +1,392 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Compiler.Lexer;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public delegate void TemplateDelegate(in EncodedTextWriter writer, BindingContext context);
+    
+    internal static class HandlebarsCompiler
+    {
+        public static TemplateDelegate Compile(ExtendedStringReader source, CompilationContext compilationContext)
+        {
+            var configuration = compilationContext.Configuration;
+            var createdFeatures = configuration.Features;
+            for (var index = 0; index < createdFeatures.Count; index++)
+            {
+                createdFeatures[index].OnCompiling(configuration);
+            }
+            
+            var tokens = Tokenizer.Tokenize(source).ToArray();
+            var expressions = ExpressionBuilder.ConvertTokensToExpressions(tokens, configuration);
+            var action = FunctionBuilder.Compile(expressions, compilationContext, out var decorators);
+
+            if (decorators.Count > 0)
+            {
+                var a1 = action;
+                var decorator = decorators.Compile(compilationContext);
+                action = (in EncodedTextWriter writer, BindingContext context) =>
+                {
+                    decorator(writer, context, a1)(writer, context);
+                };
+            }
+            
+            for (var index = 0; index < createdFeatures.Count; index++)
+            {
+                createdFeatures[index].CompilationCompleted();
+            }
+
+            return action;
+        }
+
+        internal static TemplateDelegate CompileView(ViewReaderFactory readerFactoryFactory, string templatePath, CompilationContext compilationContext)
+        {
+            var configuration = compilationContext.Configuration;
+            IEnumerable<object> tokens;
+            using (var sr = readerFactoryFactory(configuration, templatePath))
+            {
+                using (var reader = new ExtendedStringReader(sr))
+                {
+                    tokens = Tokenizer.Tokenize(reader).ToArray();
+                }
+            }
+
+            var layoutToken = tokens.OfType<LayoutToken>().SingleOrDefault();
+            
+            var expressions = ExpressionBuilder.ConvertTokensToExpressions(tokens, configuration);
+            var compiledView = FunctionBuilder.Compile(expressions, compilationContext, out var decorators);
+            if (decorators.Count > 0)
+            {
+                var a1 = compiledView;
+                var decorator = decorators.Compile(compilationContext);
+                compiledView = (in EncodedTextWriter writer, BindingContext context) =>
+                {
+                    decorator(writer, context, a1)(writer, context);
+                };
+            }
+            
+            if (layoutToken == null) return compiledView;
+
+            var fs = configuration.FileSystem;
+            var layoutPath = fs.Closest(templatePath, layoutToken.Value + ".hbs");
+            if (layoutPath == null)
+                throw new InvalidOperationException($"Cannot find layout '{layoutToken.Value}' for template '{templatePath}'");
+
+            var compiledLayout = CompileView(readerFactoryFactory, layoutPath, new CompilationContext(compilationContext));
+            
+            return (in EncodedTextWriter writer, BindingContext context) =>
+            {
+                var config = context.Configuration;
+                using var bindingContext = BindingContext.Create(config, null);
+                foreach (var pair in context.ContextDataObject)
+                {
+                    switch (pair.Key.WellKnownVariable)
+                    {
+                        case WellKnownVariable.Parent:
+                        case WellKnownVariable.Root:
+                            continue;
+                    }
+                    
+                    bindingContext.ContextDataObject[pair.Key] = pair.Value;
+                }
+                
+                using var innerWriter = ReusableStringWriter.Get(config.FormatProvider);
+                using var textWriter = new EncodedTextWriter(innerWriter, config.TextEncoder, FormatterProvider.Current, true);
+                compiledView(textWriter, context);
+                var inner = innerWriter.ToString();
+
+                var viewModel = new LayoutViewModel(inner, context.Value);
+                bindingContext.Value = viewModel;
+
+                compiledLayout(writer, bindingContext);
+            };
+        }
+    }
+}
+
+﻿using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public delegate TemplateDelegate DecoratorDelegate(in EncodedTextWriter writer, BindingContext context, TemplateDelegate function);
+    
+    internal readonly struct DecoratorDefinition
+    {
+        public DecoratorDefinition(Expression decorator, ExpressionContainer<TemplateDelegate> function)
+        {
+            Decorator = decorator;
+            Function = function;
+        }
+
+        public Expression Decorator { get; }
+        
+        public ExpressionContainer<TemplateDelegate> Function { get; }
+        
+        public DecoratorDelegate Compile(CompilationContext context)
+        {
+            if (Function is null || Decorator is null) return (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => function;
+
+            var lambda = Expression.Lambda<DecoratorDelegate>(
+                Decorator, 
+                context.EncodedWriter, 
+                context.BindingContext,
+                Function.Expression as ParameterExpression
+            );
+            
+            return context.Configuration.ExpressionCompiler.Compile(lambda);
+        }
+    }
+
+    internal static class DecoratorDefinitionsExtensions
+    {
+        public static DecoratorDelegate Compile(
+            this IReadOnlyList<DecoratorDefinition> decoratorDefinitions,
+            CompilationContext context
+        )
+        {
+            var decorator = decoratorDefinitions[0].Compile(context);
+            
+            for (var index = 1; index < decoratorDefinitions.Count; index++)
+            {
+                var definition = decoratorDefinitions[index];
+                var f = definition.Compile(context);
+                var current = decorator;
+                decorator = (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => 
+                    f(writer, bindingContext, current(writer, bindingContext, function));
+            }
+
+            return decorator;
+        }
+    }
+}﻿using System;
+using System.IO;
+
+namespace HandlebarsDotNet
+{
+    public static class HandlebarsExtensions
+    {
+        /// <summary>
+        /// Writes an encoded string using <see cref="ITextEncoder"/>
+        /// </summary>
+        /// <param name="writer"></param>
+        /// <param name="value"></param>
+        public static void WriteSafeString(this in EncodedTextWriter writer, string value)
+        {
+            writer.Write(value, false);
+        }
+
+        /// <summary>
+        /// Writes an encoded string using <see cref="ITextEncoder"/>
+        /// </summary>
+        /// <param name="writer"></param>
+        /// <param name="value"></param>
+        public static void WriteSafeString(this in EncodedTextWriter writer, object value)
+        {
+            if (value is string str)
+            {
+                writer.WriteSafeString(str);
+                return;
+            }
+
+            var current = writer.SuppressEncoding;
+            try
+            {
+                writer.SuppressEncoding = true;
+                writer.Write(value);
+            }
+            finally
+            {
+                writer.SuppressEncoding = current;
+            }
+        }
+        
+        /// <summary>
+        /// Allows configuration manipulations
+        /// </summary>
+        /// <param name="configuration"></param>
+        /// <param name="config"></param>
+        /// <returns></returns>
+        public static HandlebarsConfiguration Configure(this HandlebarsConfiguration configuration, Action<HandlebarsConfiguration> config)
+        {
+            config(configuration);
+
+            return configuration;
+        }
+    }
+}
+
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet
+{
+	public readonly struct EncodedTextWriter : IDisposable
+	{
+		private readonly IFormatterProvider _formatterProvider;
+		private readonly TextEncoderWrapper _encoder;
+
+		internal readonly TextWriter UnderlyingWriter;
+
+		public bool SuppressEncoding
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => !_encoder.Enabled;
+
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			set => _encoder.Enabled = !value;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public EncodedTextWriter(
+			TextWriter writer,
+			ITextEncoder encoder,
+			IFormatterProvider formatterProvider,
+			bool suppressEncoding = false)
+		{
+			UnderlyingWriter = writer;
+			_formatterProvider = formatterProvider;
+			_encoder = encoder != null
+				? TextEncoderWrapper.Create(encoder)
+				: TextEncoderWrapper.Null;
+
+			SuppressEncoding = suppressEncoding;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public TextWriter CreateWrapper() => EncodedTextWriterWrapper.From(this);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string value, bool encode)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			UnderlyingWriter.Write(value);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(StringBuilder value, bool encode = true)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			for (int i = 0; i < value.Length; i++)
+			{
+				UnderlyingWriter.Write(value[i]);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(Substring value, bool encode = true)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value.GetEnumerator(), UnderlyingWriter);
+				return;
+			}
+
+			for (int i = 0; i < value.Length; i++)
+			{
+				UnderlyingWriter.Write(value[i]);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write<T>(T value, bool encode) where T: IEnumerator<char>
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			while (value.MoveNext())
+			{
+				UnderlyingWriter.Write(value.Current);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string value) => Write(value, true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string format, params object[] arguments) => Write(string.Format(format, arguments), true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(char value) => Write(value.SequenceOfOne(), true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(object value) => Write<object>(value);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write<T>(T value)
+		{
+			switch (value)
+			{
+				case null:
+				case string v when string.IsNullOrEmpty(v):
+				case StringBuilder st when st.Length == 0:
+				case Substring substring when substring.Length == 0:
+					return;
+
+				case string v: Write(v, true); return;
+				case StringBuilder v: Write(v, true); return;
+				case Substring v: Write(v, true); return;
+
+				default:
+					WriteFormatted(value);
+					return;
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private void WriteFormatted<T>(T value)
+		{
+			var type = typeof(T);
+#if NETSTANDARD1_3
+			if (type.GetTypeInfo().IsClass) type = value.GetType();
+#else
+			if (type.IsClass) type = value.GetType();
+#endif
+
+			if (!_formatterProvider.TryCreateFormatter(type, out var formatter))
+				Throw.CannotResolveFormatter(type);
+
+			formatter.Format(value, this);
+		}
+
+		public Encoding Encoding
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => UnderlyingWriter.Encoding;
+		}
+
+		public void Dispose() => _encoder.Dispose();
+
+		public override string ToString() => UnderlyingWriter.ToString();
+
+		private static class Throw
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			public static void CannotResolveFormatter(Type type) => throw new HandlebarsRuntimeException($"Cannot resolve formatter for type `{type}`");
+		}
+	}
+}

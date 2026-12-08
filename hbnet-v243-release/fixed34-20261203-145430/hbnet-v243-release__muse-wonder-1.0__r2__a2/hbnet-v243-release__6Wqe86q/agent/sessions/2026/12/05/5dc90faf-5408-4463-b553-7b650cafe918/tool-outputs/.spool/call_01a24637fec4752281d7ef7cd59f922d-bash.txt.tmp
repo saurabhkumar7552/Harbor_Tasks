@@ -1,0 +1,232 @@
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.IO;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public static class HelperExtensions
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static object ReturnInvoke<THelperDescriptor, TOptions>(
+            this THelperDescriptor descriptor, 
+            in TOptions options, 
+            in Context context, 
+            in Arguments arguments
+        )  where THelperDescriptor: class, IHelperDescriptor<TOptions> 
+            where TOptions : struct, IHelperOptions
+        {
+            var configuration = options.Frame.Configuration;
+            using var writer = ReusableStringWriter.Get(configuration.FormatProvider);
+            using var output = new EncodedTextWriter(writer, configuration.TextEncoder, FormatterProvider.Current, configuration.NoEscape);
+
+            descriptor.Invoke(output, options, context, arguments);
+
+            return output.ToString();
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public interface IHelperDescriptor
+    {
+        PathInfo Name { get; }
+    }
+
+    public interface IHelperDescriptor<TOptions> : IHelperDescriptor, IDescriptor<TOptions>
+        where TOptions: struct, IHelperOptions
+    {
+        object Invoke(in TOptions options, in Context context, in Arguments arguments);
+        void Invoke(in EncodedTextWriter output, in TOptions options, in Context context, in Arguments arguments);
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public sealed class DelegateHelperDescriptor : IHelperDescriptor<HelperOptions>
+    {
+        private readonly HandlebarsHelper _helper;
+
+        public DelegateHelperDescriptor(string name, HandlebarsHelper helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+
+        public PathInfo Name { get; }
+        
+        public object Invoke(in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            _helper(output, context, arguments);
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public sealed class DelegateHelperWithOptionsDescriptor : IHelperDescriptor<HelperOptions>
+    {
+        private readonly HandlebarsHelperWithOptions _helper;
+
+        public DelegateHelperWithOptionsDescriptor(string name, HandlebarsHelperWithOptions helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+
+        public PathInfo Name { get; }
+        
+        public object Invoke(in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            return this.ReturnInvoke(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            _helper(output, options, context, arguments);
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public sealed class DelegateReturnHelperDescriptor : IHelperDescriptor<HelperOptions>
+    {
+        private readonly HandlebarsReturnHelper _helper;
+
+        public DelegateReturnHelperDescriptor(string name, HandlebarsReturnHelper helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+
+        public PathInfo Name { get; }
+
+        public object Invoke(in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            return _helper(context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            output.Write(_helper(context, arguments));
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Helpers
+{
+    public sealed class DelegateReturnHelperWithOptionsDescriptor : IHelperDescriptor<HelperOptions>
+    {
+        private readonly HandlebarsReturnWithOptionsHelper _helper;
+
+        public DelegateReturnHelperWithOptionsDescriptor(string name, HandlebarsReturnWithOptionsHelper helper)
+        {
+            _helper = helper;
+            Name = name;
+        }
+
+        public PathInfo Name { get; }
+
+        public object Invoke(in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            return _helper(options, context, arguments);
+        }
+
+        public void Invoke(in EncodedTextWriter output, in HelperOptions options, in Context context, in Arguments arguments)
+        {
+            output.Write(_helper(options, context, arguments));
+        }
+    }
+}namespace HandlebarsDotNet.IO.Formatters.DefaultFormatters
+{
+    public class DefaultObjectFormatter : IFormatter
+    {
+        public void Format<T>(T value, in EncodedTextWriter writer)
+        {
+            writer.Write(value.ToString());
+        }
+    }
+}using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    internal class TextEncoderWrapper : ITextEncoder, IDisposable
+    {
+        private static readonly InternalObjectPool<TextEncoderWrapper, Policy> Pool 
+            = new InternalObjectPool<TextEncoderWrapper, Policy>(new Policy());
+
+        private ITextEncoder _underlyingEncoder;
+        private bool _enabled;
+
+        public static TextEncoderWrapper Null { get; } = new TextEncoderWrapper();
+			
+        public static TextEncoderWrapper Create(ITextEncoder encoder)
+        {
+            var wrapper = Pool.Get();
+            wrapper._underlyingEncoder = encoder;
+            wrapper.Enabled = encoder != null;
+
+            return wrapper;
+        }
+
+        public bool Enabled
+        {
+            get => _enabled && _underlyingEncoder != null;
+            set => _enabled = value;
+        }
+
+        private TextEncoderWrapper()
+        {
+        }
+
+        public void Encode(StringBuilder text, TextWriter target)
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Encode(string text, TextWriter target)
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Encode<T>(T text, TextWriter target) where T: IEnumerator<char>
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Dispose()
+        {
+            if(ReferenceEquals(this, Null)) return;
+            
+            Pool.Return(this);
+        }
+
+        private struct Policy : IInternalObjectPoolPolicy<TextEncoderWrapper>
+        {
+            public TextEncoderWrapper Create() => new TextEncoderWrapper();
+
+            public bool Return(TextEncoderWrapper item)
+            {
+                item._enabled = true;
+                item._underlyingEncoder = null;
+
+                return true;
+            }
+        }
+    }
+}

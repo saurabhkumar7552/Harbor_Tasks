@@ -1,0 +1,356 @@
+===== source/Handlebars/Compiler/Translation/Expression/SubExpressionVisitor.cs
+﻿using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Helpers;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class SubExpressionVisitor : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+
+        public SubExpressionVisitor(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitSubExpression(SubExpressionExpression subex)
+        {
+            switch (subex.Expression)
+            {
+                case MethodCallExpression callExpression:
+                    return HandleMethodCallExpression(callExpression);
+                
+                default:
+                    var expression = FunctionBuilder.Reduce(subex.Expression, CompilationContext, out _);
+                    if (expression is MethodCallExpression lateBoundCall)
+                        return HandleMethodCallExpression(lateBoundCall);
+                    
+                    throw new HandlebarsCompilerException("Sub-expression does not contain a converted MethodCall expression");
+            }
+        }
+
+        private static Expression HandleMethodCallExpression(MethodCallExpression helperCall)
+        {
+            var options = Arg<HelperOptions>(helperCall.Arguments[1]);
+            var context = Arg<Context>(helperCall.Arguments[2]);
+            var arguments = Arg<Arguments>(helperCall.Arguments[3]);
+            var helper = Arg<IHelperDescriptor<HelperOptions>>(helperCall.Object);
+
+            return helper.Call(o => o.Invoke(options, context, arguments));
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Translation/Expression/FunctionBinderHelpers.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Runtime;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal static class FunctionBinderHelpers
+    {
+        private static readonly LookupSlim<int, GcDeferredValue<int, ConstructorInfo>, IntegerEqualityComparer> ArgumentsConstructorsMap 
+            = new LookupSlim<int, GcDeferredValue<int, ConstructorInfo>, IntegerEqualityComparer>(new IntegerEqualityComparer());
+
+        private static readonly Func<int, GcDeferredValue<int, ConstructorInfo>> CtorFactory = i =>
+        {
+            return new GcDeferredValue<int, ConstructorInfo>(i, count =>
+            {
+                var objectType = typeof(object);
+                var argumentTypes = new Type[count];
+                for (var index = 0; index < argumentTypes.Length; index++)
+                {
+                    argumentTypes[index] = objectType;
+                }
+
+                return typeof(Arguments).GetConstructor(argumentTypes);
+            });
+        };
+
+        public static ExpressionContainer<Arguments> CreateArguments(IEnumerable<Expression> expressions, CompilationContext compilationContext)
+        {
+            var arguments = expressions
+                .ApplyOn<Expression, PathExpression>(path => path.Context = PathExpression.ResolutionContext.Parameter)
+                .Select(o => FunctionBuilder.Reduce(o, compilationContext, out _))
+                .ToArray();
+
+            if (arguments.Length == 0) return New(() => new Arguments(0));
+
+            var constructor = ArgumentsConstructorsMap.GetOrAdd(arguments.Length, CtorFactory).Value;
+            if (!ReferenceEquals(constructor, null))
+            {
+                var newExpression = Expression.New(constructor, arguments);
+                return Arg<Arguments>(newExpression);
+            }
+            
+            var arr = Array<object>(arguments);
+            return New(() => new Arguments(arr));
+        }
+    }
+}===== source/Handlebars/IO/EncodedTextWriter.cs
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet
+{
+	public readonly struct EncodedTextWriter : IDisposable
+	{
+		private readonly IFormatterProvider _formatterProvider;
+		private readonly TextEncoderWrapper _encoder;
+
+		internal readonly TextWriter UnderlyingWriter;
+
+		public bool SuppressEncoding
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => !_encoder.Enabled;
+
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			set => _encoder.Enabled = !value;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public EncodedTextWriter(
+			TextWriter writer,
+			ITextEncoder encoder,
+			IFormatterProvider formatterProvider,
+			bool suppressEncoding = false)
+		{
+			UnderlyingWriter = writer;
+			_formatterProvider = formatterProvider;
+			_encoder = encoder != null
+				? TextEncoderWrapper.Create(encoder)
+				: TextEncoderWrapper.Null;
+
+			SuppressEncoding = suppressEncoding;
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public TextWriter CreateWrapper() => EncodedTextWriterWrapper.From(this);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string value, bool encode)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			UnderlyingWriter.Write(value);
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(StringBuilder value, bool encode = true)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			for (int i = 0; i < value.Length; i++)
+			{
+				UnderlyingWriter.Write(value[i]);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(Substring value, bool encode = true)
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value.GetEnumerator(), UnderlyingWriter);
+				return;
+			}
+
+			for (int i = 0; i < value.Length; i++)
+			{
+				UnderlyingWriter.Write(value[i]);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write<T>(T value, bool encode) where T: IEnumerator<char>
+		{
+			if(encode && !SuppressEncoding)
+			{
+				_encoder.Encode(value, UnderlyingWriter);
+				return;
+			}
+
+			while (value.MoveNext())
+			{
+				UnderlyingWriter.Write(value.Current);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string value) => Write(value, true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(string format, params object[] arguments) => Write(string.Format(format, arguments), true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(char value) => Write(value.SequenceOfOne(), true);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write(object value) => Write<object>(value);
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		public void Write<T>(T value)
+		{
+			switch (value)
+			{
+				case null:
+				case string v when string.IsNullOrEmpty(v):
+				case StringBuilder st when st.Length == 0:
+				case Substring substring when substring.Length == 0:
+					return;
+
+				case string v: Write(v, true); return;
+				case StringBuilder v: Write(v, true); return;
+				case Substring v: Write(v, true); return;
+
+				default:
+					WriteFormatted(value);
+					return;
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.AggressiveInlining)]
+		private void WriteFormatted<T>(T value)
+		{
+			var type = typeof(T);
+#if NETSTANDARD1_3
+			if (type.GetTypeInfo().IsClass) type = value.GetType();
+#else
+			if (type.IsClass) type = value.GetType();
+#endif
+
+			if (!_formatterProvider.TryCreateFormatter(type, out var formatter))
+				Throw.CannotResolveFormatter(type);
+
+			formatter.Format(value, this);
+		}
+
+		public Encoding Encoding
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			get => UnderlyingWriter.Encoding;
+		}
+
+		public void Dispose() => _encoder.Dispose();
+
+		public override string ToString() => UnderlyingWriter.ToString();
+
+		private static class Throw
+		{
+			[MethodImpl(MethodImplOptions.AggressiveInlining)]
+			public static void CannotResolveFormatter(Type type) => throw new HandlebarsRuntimeException($"Cannot resolve formatter for type `{type}`");
+		}
+	}
+}===== source/Handlebars/IO/PolledStringWriter.cs
+using System;
+using System.Globalization;
+using System.IO;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    public class ReusableStringWriter : StringWriter
+    {
+        private static readonly InternalObjectPool<ReusableStringWriter, Policy> Pool = new InternalObjectPool<ReusableStringWriter, Policy>(new Policy(16));
+        
+        private IFormatProvider _formatProvider;
+
+        public static ReusableStringWriter Get(IFormatProvider formatProvider = null)
+        {
+            var writer = Pool.Get();
+            writer._formatProvider = formatProvider ?? CultureInfo.CurrentCulture;
+            return writer;
+        }
+        
+        private ReusableStringWriter()
+        {
+        }
+
+        public override IFormatProvider FormatProvider => _formatProvider;
+
+        protected override void Dispose(bool disposing)
+        {
+            _formatProvider = null;
+            Pool.Return(this);
+        }
+
+        private readonly struct Policy : IInternalObjectPoolPolicy<ReusableStringWriter>
+        {
+            private readonly StringBuilderPool.StringBuilderPooledObjectPolicy _policy;
+
+            public Policy(int initialCapacity, int maximumRetainedCapacity = 4096)
+            {
+                _policy = new StringBuilderPool.StringBuilderPooledObjectPolicy(initialCapacity, maximumRetainedCapacity);
+            }
+
+            public ReusableStringWriter Create() => new ReusableStringWriter();
+
+            public bool Return(ReusableStringWriter item) => _policy.Return(item.GetStringBuilder());
+        }
+    }
+}===== source/Handlebars/Runtime/BoxedValues.cs
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+
+namespace HandlebarsDotNet.Runtime
+{
+    /// <summary>
+    /// Provides cache for frequently used struct values to avoid unnecessary boxing. 
+    /// <para>Overuse may lead to memory leaks! Do not store one-time values here!</para>
+    /// <para>Usage example: indexes in iterators</para>
+    /// </summary>
+    public static class BoxedValues
+    {
+        private const int BoxedIntegersCount = 20;
+        private static readonly object[] BoxedIntegers = new object[BoxedIntegersCount];
+
+        static BoxedValues()
+        {
+            for (var index = 0; index < BoxedIntegers.Length; index++)
+            {
+                BoxedIntegers[index] = index;
+            }
+        }
+        
+        public static readonly object True = true;
+        public static readonly object False = false;
+        public static readonly object Zero = 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static object Int(int value)
+        {
+            if (value >= 0 && value < BoxedIntegersCount)
+            {
+                return BoxedIntegers[value];
+            }
+            
+            return value;
+        }
+    }
+}

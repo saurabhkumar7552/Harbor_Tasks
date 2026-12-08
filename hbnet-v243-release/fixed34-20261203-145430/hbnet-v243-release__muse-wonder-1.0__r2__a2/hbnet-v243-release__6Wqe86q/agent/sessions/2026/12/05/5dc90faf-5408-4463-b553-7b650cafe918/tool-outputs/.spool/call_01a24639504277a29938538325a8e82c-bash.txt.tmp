@@ -1,0 +1,180 @@
+using System;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.PathStructure
+{
+    public sealed class ChainSegmentStore
+    {
+        private static readonly Func<string, WellKnownVariable, DeferredValue<CreationProperties, ChainSegment>> ValueFactory = (s, v) =>
+        {
+            return new DeferredValue<CreationProperties, ChainSegment>(new CreationProperties(s, v), properties => new ChainSegment(properties.String, properties.KnownVariable));
+        };
+
+        public static ChainSegmentStore Current => AmbientContext.Current?.ChainSegmentStore;
+        
+        private readonly LookupSlim<string, DeferredValue<CreationProperties, ChainSegment>, StringEqualityComparer> _lookup = new LookupSlim<string, DeferredValue<CreationProperties, ChainSegment>, StringEqualityComparer>(new StringEqualityComparer(StringComparison.Ordinal));
+
+        internal ChainSegmentStore()
+        {
+            
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(string value) => _lookup.GetOrAdd(value, ValueFactory, WellKnownVariable.None).Value;
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(object value)
+        {
+            if (value is ChainSegment segment) return segment;
+            return _lookup.GetOrAdd(value as string ?? value.ToString(), ValueFactory, WellKnownVariable.None).Value;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(string value, WellKnownVariable variable) => _lookup.GetOrAdd(value, ValueFactory, variable).Value;
+
+        internal readonly struct CreationProperties
+        {
+            public readonly string String;
+            public readonly WellKnownVariable KnownVariable;
+
+            public CreationProperties(string @string, WellKnownVariable knownVariable = WellKnownVariable.None)
+            {
+                String = @string;
+                KnownVariable = knownVariable;
+            }
+        }
+    }
+}using System;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet.PathStructure
+{
+    /// <summary>
+    /// Represents parts of single <see cref="PathInfo"/> separated with '/'.
+    /// </summary>
+    public readonly struct PathSegment : IEquatable<PathSegment>, IEquatable<string>
+    {
+        private static readonly Substring ThisSubstring = "this";
+        
+        private readonly int _hashCode;
+        
+        internal readonly bool IsParent;
+        internal readonly bool IsThis;
+        
+        internal PathSegment(Substring segment, ChainSegment[] chain) : this()
+        {
+            IsNotEmpty = segment.Length != 0;
+            IsParent = IsNotEmpty && segment == "..";
+            IsThis = IsNotEmpty && !IsParent && (segment == "." || Substring.EqualsIgnoreCase(segment, ThisSubstring));
+            PathChain = chain;
+
+            _hashCode = GetHashCodeImpl();
+        }
+        
+        /// <inheritdoc cref="ChainSegment"/>
+        public readonly ChainSegment[] PathChain;
+
+        public readonly bool IsNotEmpty;
+
+        public bool Equals(PathSegment other)
+        {
+            bool basicEquals = IsNotEmpty == other.IsNotEmpty 
+                               && other.PathChain.Length == PathChain.Length
+                               && IsThis == other.IsThis 
+                               && IsParent == other.IsParent;
+
+            if (!basicEquals) return false;
+            
+            for (var index = 0; index < PathChain.Length; index++)
+            {
+                if (!PathChain[index].Equals(other.PathChain[index])) return false;
+            }
+
+            return true;
+        }
+
+        public bool Equals(string other)
+        {
+            return string.Equals(other, ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is PathSegment other && Equals(other);
+        }
+
+        public override int GetHashCode() => _hashCode;
+
+        public override string ToString()
+        {
+            return string.Join<ChainSegment>(".", PathChain);
+        }
+
+        private int GetHashCodeImpl()
+        {
+            unchecked
+            {
+                var hashCode = IsNotEmpty.GetHashCode();
+                hashCode = (hashCode * 397) ^ IsThis.GetHashCode();
+                hashCode = (hashCode * 397) ^ IsParent.GetHashCode();
+
+                for (var index = 0; index < PathChain.Length; index++)
+                {
+                    hashCode = (hashCode * 397) ^ PathChain[index].GetHashCode();
+                }
+                
+                return hashCode;
+            }
+        }
+    }
+}using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+
+namespace HandlebarsDotNet.Collections
+{
+    [DebuggerDisplay("Count = {Count}")]
+    internal sealed class LookupSlim<TKey, TValue, TComparer> : 
+        IReadOnlyIndexed<TKey, TValue>
+        where TComparer : IEqualityComparer<TKey>
+    {
+        private readonly TComparer _comparer;
+        private DictionarySlim<TKey, TValue, TComparer> _inner;
+
+        public LookupSlim(TComparer comparer)
+        {
+            _comparer = comparer;
+            _inner = new DictionarySlim<TKey, TValue, TComparer>(comparer);
+        }
+
+        public bool ContainsKey(in TKey key) => _inner.ContainsKey(key);
+
+        public TValue GetOrAdd(TKey key, Func<TKey, TValue> valueFactory)
+        {
+            return !_inner.TryGetValue(key, out var value) 
+                ? Write(key, valueFactory(key)) 
+                : value;
+        }
+
+        public TValue GetOrAdd<TState>(TKey key, Func<TKey, TState, TValue> valueFactory, TState state)
+        {
+            return !_inner.TryGetValue(key, out var value) 
+                ? Write(key, valueFactory(key, state)) 
+                : value;
+        }
+
+        public bool TryGetValue(in TKey key, out TValue value) => _inner.TryGetValue(key, out value);
+
+        public int Count => _inner.Count;
+
+        public void Clear() => _inner = new DictionarySlim<TKey, TValue, TComparer>(_comparer);
+        
+        TValue IReadOnlyIndexed<TKey, TValue>.this[in TKey key] => _inner[key];
+        
+        IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator()
+        {

@@ -1,0 +1,657 @@
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulators/BlockAccumulatorContext.cs
+﻿using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal abstract class BlockAccumulatorContext
+    {
+        private static readonly HashSet<string> ConditionHelpers = new HashSet<string>(StringComparer.OrdinalIgnoreCase){ "#if", "#unless", "^if", "^unless" };
+        private static readonly HashSet<string> IteratorHelpers = new HashSet<string>(StringComparer.OrdinalIgnoreCase){ "#each", "^each" };
+
+        public static BlockAccumulatorContext Create(Expression item, Expression parentItem, ICompiledHandlebarsConfiguration configuration)
+        {
+            BlockAccumulatorContext context = null;
+            if (IsConditionalBlock(item))
+            {
+                context = new ConditionalBlockAccumulatorContext(item);
+            }
+            else if (IsPartialBlock(item))
+            {
+                context = new PartialBlockAccumulatorContext(item);
+            }
+            else if (IsIteratorBlock(item))
+            {
+                context = new IteratorBlockAccumulatorContext(item);
+            }
+            else if (IsBlockHelper(item, configuration))
+            {
+                context = new BlockHelperAccumulatorContext(item);
+            }
+            else if (IsDetachedClosingElement(item, parentItem, out var closingElement))
+            {
+                throw new HandlebarsCompilerException($"A closing element '{closingElement}' was found without a matching open element");
+            }
+
+            return context;
+        }
+
+        public abstract string BlockName { get; protected set; }
+
+        private static bool IsConditionalBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is HelperExpression helperExpression 
+                   && ConditionHelpers.Contains(helperExpression.HelperName);
+        }
+
+        private static bool IsBlockHelper(Expression item, ICompiledHandlebarsConfiguration configuration)
+        {
+            item = UnwrapStatement(item);
+            if (item is HelperExpression hitem)
+            {
+                var helperName = hitem.HelperName;
+                var helperPathInfo = PathInfo.Parse(helperName);
+                return hitem.IsBlock || !configuration.Helpers.ContainsKey(helperPathInfo) && (configuration.BlockHelpers.ContainsKey(helperPathInfo) || configuration.BlockDecorators.ContainsKey(helperPathInfo));
+            }
+            return false;
+        }
+
+        private static bool IsIteratorBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is HelperExpression expression 
+                   && IteratorHelpers.Contains(expression.HelperName);
+        }
+
+        private static bool IsPartialBlock (Expression item)
+        {
+            item = UnwrapStatement (item);
+            return item switch
+            {
+                PathExpression expression => expression.Path.StartsWith("#>"),
+                HelperExpression helperExpression => helperExpression.HelperName.StartsWith("#>"),
+                _ => false,
+            };
+        }
+
+        private static bool IsDetachedClosingElement(Expression item, Expression parentItem, out string closingElement)
+        {
+            closingElement = null;
+
+            var itemElement = GetItemElement(item);
+
+            if (itemElement == null) return false;
+
+            var parentItemElement = GetItemElement(parentItem);
+
+            if (!itemElement.StartsWith("/")) return false;
+
+            if (parentItemElement == null || IsClosingElementNotMatchOpenElement(itemElement, parentItemElement))
+            {
+                closingElement = itemElement;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool IsClosingElementNotMatchOpenElement(string closingElement, string openElement)
+        {
+            if (closingElement == null) throw new ArgumentNullException(nameof(closingElement));
+            if (openElement == null) throw new ArgumentNullException(nameof(openElement));
+
+            if (!openElement.StartsWith("#") || openElement.StartsWith("#>") || openElement.StartsWith("#*")) return false;
+
+            return new Substring(openElement, 1) != new Substring(closingElement, 1);
+        }
+
+        private static string GetItemElement(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item switch
+            {
+                PathExpression pathExpression => pathExpression.Path,
+                HelperExpression helperExpression => helperExpression.HelperName,
+                _ => null,
+            };
+        }
+
+        protected static Expression UnwrapStatement(Expression item)
+        {
+            if (item is StatementExpression expression)
+            {
+                return expression.Body;
+            }
+
+            return item;
+        }
+
+        protected BlockAccumulatorContext(Expression startingNode)
+        {
+        }
+
+        public abstract void HandleElement(Expression item);
+
+        public abstract bool IsClosingElement(Expression item);
+
+        public abstract Expression GetAccumulatedBlock();
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulators/BlockHelperAccumulatorContext.cs
+using System;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BlockHelperAccumulatorContext : BlockAccumulatorContext
+    {
+        private readonly HelperExpression _startingNode;
+        private readonly bool _trimBefore;
+        private readonly bool _trimAfter;
+        private Expression _accumulatedBody;
+        private Expression _accumulatedInversion;
+        private List<Expression> _body = new List<Expression>();
+
+        public BlockHelperAccumulatorContext(Expression startingNode)
+            : base(startingNode)
+        {
+            if (startingNode is StatementExpression statementExpression)
+            {
+                _trimBefore = statementExpression.TrimBefore;
+                _trimAfter = statementExpression.TrimAfter;
+            }
+            startingNode = UnwrapStatement(startingNode);
+            _startingNode = (HelperExpression)startingNode;
+        }
+
+        public sealed override string BlockName
+        {
+            get => _startingNode.HelperName;
+            protected set => throw new NotSupportedException();
+        }
+
+        public override void HandleElement(Expression item)
+        {
+            if (IsInversionBlock(item))
+            {
+                _accumulatedBody = GetBlockBody();
+                _body = new List<Expression>();
+            }
+            else
+            {
+                _body.Add(item);
+            }
+        }
+
+        private bool IsInversionBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is HelperExpression && ((HelperExpression)item).HelperName == "else";
+        }
+
+        public override bool IsClosingElement(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return IsClosingNode(item);
+        }
+
+        private bool IsClosingNode(Expression item)
+        {
+            var helperName = _startingNode.HelperName
+                .Replace("#", string.Empty)
+                .Replace("^", string.Empty)
+                .Replace("*", string.Empty);
+            return item is PathExpression expression && expression.Path == "/" + helperName;
+        }
+
+        public override Expression GetAccumulatedBlock()
+        {
+            if (_accumulatedBody == null)
+            {
+                _accumulatedBody = GetBlockBody();
+                _accumulatedInversion = Expression.Block(Expression.Empty());
+            }
+            else if (_accumulatedInversion == null)
+            {
+                _accumulatedInversion = GetBlockBody();
+            }
+
+            var resultExpr = HandlebarsExpression.BlockHelper(
+                _startingNode.HelperName,
+                _startingNode.Arguments.Where(o => o.NodeType != (ExpressionType)HandlebarsExpressionType.BlockParamsExpression),
+                _startingNode.Arguments.OfType<BlockParamsExpression>().SingleOrDefault() ?? BlockParamsExpression.Empty(),
+                _accumulatedBody,
+                _accumulatedInversion,
+                _startingNode.IsRaw);
+
+            if (_startingNode.IsRaw)
+            {
+                return HandlebarsExpression.Statement(
+                    resultExpr,
+                    false,
+                    _trimBefore,
+                    _trimAfter);
+            }
+
+            return resultExpr;
+        }
+
+        private Expression GetBlockBody()
+        {
+            return _body.Any() ?
+                Expression.Block(_body) :
+                Expression.Block(Expression.Empty());
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulators/ConditionalBlockAccumulatorContext.cs
+using System;
+using System.Linq.Expressions;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class ConditionalBlockAccumulatorContext : BlockAccumulatorContext
+    {
+        private enum TestType { Direct, Reverse }
+        
+        private static readonly HashSet<string> ValidHelperNames = new HashSet<string> { "if", "unless" };
+        
+        private readonly List<ConditionalExpression> _conditionalBlock = new List<ConditionalExpression>();
+        private Expression _currentCondition;
+        private List<Expression> _bodyBuffer = new List<Expression>();
+        
+        public sealed override string BlockName { get; protected set; }
+
+        public ConditionalBlockAccumulatorContext(Expression startingNode)
+            : base(startingNode)
+        {
+            startingNode = UnwrapStatement(startingNode);
+            var helperExpression = (HelperExpression)startingNode;
+            var testType = helperExpression.HelperName[0] == '#' ? TestType.Direct : TestType.Reverse;
+            BlockName = helperExpression.HelperName.Substring(1, helperExpression.HelperName.Length - 1);
+
+            if (!ValidHelperNames.Contains(BlockName))
+            {
+                throw new HandlebarsCompilerException($"Tried to convert {BlockName} expression to conditional block", helperExpression.Context);
+            }
+
+            var argument = HandlebarsExpression.Boolish(helperExpression.Arguments.Single());
+
+            _currentCondition = BlockName switch
+            {
+                "if" when testType == TestType.Direct => argument,
+                "if" when testType == TestType.Reverse => Expression.Not(argument),
+                "unless" when testType == TestType.Direct => Expression.Not(argument),
+                "unless" when testType == TestType.Reverse => argument,
+                _ => throw new HandlebarsCompilerException($"Tried to convert {BlockName} expression to conditional block", helperExpression.Context) 
+            };
+        }
+
+        public override void HandleElement(Expression item)
+        {
+            if (IsElseBlock(item))
+            {
+                _conditionalBlock.Add(Expression.IfThen(_currentCondition, SinglifyExpressions(_bodyBuffer)));
+                if (IsElseIfBlock(item))
+                {
+                    _currentCondition = GetElseIfTestExpression(item);
+                }
+                else
+                {
+                    _currentCondition = null;
+                }
+                _bodyBuffer = new List<Expression>();
+            }
+            else
+            {
+                _bodyBuffer.Add((Expression)item);
+            }
+        }
+
+        public override bool IsClosingElement(Expression item)
+        {
+            if (IsClosingNode(item))
+            {
+                if (_currentCondition != null)
+                {
+                    _conditionalBlock.Add(Expression.IfThen(_currentCondition, SinglifyExpressions(_bodyBuffer)));
+                }
+                else
+                {
+                    var lastCondition = _conditionalBlock.Last();
+                    _conditionalBlock[_conditionalBlock.Count - 1] = Expression.IfThenElse(
+                        lastCondition.Test,
+                        lastCondition.IfTrue,
+                        SinglifyExpressions(_bodyBuffer));
+                }
+                return true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        public override Expression GetAccumulatedBlock()
+        {
+            ConditionalExpression singleConditional = null;
+            foreach (var condition in _conditionalBlock.AsEnumerable().Reverse())
+            {
+                singleConditional = Expression.IfThenElse(
+                    condition.Test,
+                    condition.IfTrue,
+                    (Expression)singleConditional ?? condition.IfFalse);
+            }
+            return singleConditional;
+        }
+
+        private bool IsElseBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is HelperExpression && ((HelperExpression)item).HelperName == "else";
+        }
+
+        private bool IsElseIfBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return IsElseBlock(item) && ((HelperExpression)item).Arguments.Count() == 2;
+        }
+
+        private Expression GetElseIfTestExpression(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return HandlebarsExpression.Boolish(((HelperExpression)item).Arguments.Skip(1).Single());
+        }
+
+        private bool IsClosingNode(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is PathExpression expression && expression.Path == "/" + BlockName;
+        }
+
+        private static Expression SinglifyExpressions(IEnumerable<Expression> expressions)
+        {
+            if (expressions.IsMultiple())
+            {
+                return Expression.Block(expressions);
+            }
+
+            return expressions.SingleOrDefault() ?? Expression.Empty();
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulators/IteratorBlockAccumulatorContext.cs
+using System;
+using System.Linq;
+using System.Linq.Expressions;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class IteratorBlockAccumulatorContext : BlockAccumulatorContext
+    {
+        private readonly HelperExpression _startingNode;
+        private Expression _accumulatedExpression;
+        private List<Expression> _body = new List<Expression>();
+
+        public IteratorBlockAccumulatorContext(Expression startingNode)
+            : base(startingNode)
+        {
+            startingNode = UnwrapStatement(startingNode);
+            _startingNode = (HelperExpression)startingNode;
+        }
+
+        public sealed override string BlockName
+        {
+            get => _startingNode.HelperName;
+            protected set => throw new NotSupportedException();
+        }
+
+        public override void HandleElement(Expression item)
+        {
+            if (IsElseBlock(item))
+            {
+                _accumulatedExpression = HandlebarsExpression.Iterator(BlockName, _startingNode.Arguments.Single(o => o.NodeType != (ExpressionType)HandlebarsExpressionType.BlockParamsExpression), _startingNode.Arguments.OfType<BlockParamsExpression>().SingleOrDefault() ?? BlockParamsExpression.Empty(), Expression.Block(_body));
+                _body = new List<Expression>();
+            }
+            else
+            {
+                _body.Add(item);
+            }
+        }
+
+        public override bool IsClosingElement(Expression item)
+        {
+            if (!IsClosingNode(item)) return false;
+            
+            // If the template has no content within the block, e.g. `{{#each ...}}{{/each}`, then the block body is a no-op.
+            var bodyStatements = _body.Count != 0 ? _body : new List<Expression>{ Expression.Empty() };
+            if (_accumulatedExpression == null)
+            {
+                _accumulatedExpression = HandlebarsExpression.Iterator(BlockName, _startingNode.Arguments.Single(o => o.NodeType != (ExpressionType)HandlebarsExpressionType.BlockParamsExpression), _startingNode.Arguments.OfType<BlockParamsExpression>().SingleOrDefault() ?? BlockParamsExpression.Empty(), Expression.Block(bodyStatements));
+            }
+            else
+            {
+                _accumulatedExpression = HandlebarsExpression.Iterator(BlockName, ((IteratorExpression)_accumulatedExpression).Sequence, ((IteratorExpression)_accumulatedExpression).BlockParams, ((IteratorExpression)_accumulatedExpression).Template, Expression.Block(bodyStatements));
+            }
+            
+            return true;
+        }
+
+        public override Expression GetAccumulatedBlock()
+        {
+            return _accumulatedExpression;
+        }
+
+        private static bool IsClosingNode(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is PathExpression pathExpression && pathExpression.Path.Replace("#", "").Replace("^", "") == "/each";
+        }
+
+        private static bool IsElseBlock(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return item is HelperExpression helperExpression && helperExpression.HelperName == "else";
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulators/PartialBlockAccumulatorContext.cs
+using System.Linq;
+using System.Linq.Expressions;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialBlockAccumulatorContext : BlockAccumulatorContext
+    {
+        private readonly PartialExpression _startingNode;
+        private readonly List<Expression> _body = new List<Expression>();
+
+        public sealed override string BlockName { get; protected set; }
+        
+        public PartialBlockAccumulatorContext(Expression startingNode)
+            : base(startingNode)
+        {
+            _startingNode = ConvertToPartialExpression(UnwrapStatement(startingNode));
+        }
+
+        public override void HandleElement(Expression item)
+        {
+            _body.Add(item);
+        }
+
+        public override Expression GetAccumulatedBlock()
+        {
+            return HandlebarsExpression.Partial(
+                _startingNode.PartialName,
+                _startingNode.Argument,
+                _body.Count > 1 ? Expression.Block(_body) : _body.First());
+        }
+
+        public override bool IsClosingElement(Expression item)
+        {
+            item = UnwrapStatement(item);
+            return IsClosingNode(item);
+        }
+
+        private bool IsClosingNode(Expression item)
+        {
+            return item is PathExpression && ((PathExpression)item).Path == "/" + BlockName;
+        }
+
+        private PartialExpression ConvertToPartialExpression(Expression expression)
+        {
+            if (expression is PathExpression pathExpression)
+            {
+                BlockName = pathExpression.Path.Replace("#>", "");
+                return HandlebarsExpression.Partial(Expression.Constant(BlockName));
+            }
+
+            if (!(expression is HelperExpression helperExpression))
+                throw new HandlebarsCompilerException($"Cannot convert '{expression}' to a partial expression");
+            
+            BlockName = helperExpression.HelperName.Replace("#>", "");
+            var argumentsCount = helperExpression.Arguments.Count();
+            if (string.IsNullOrEmpty(BlockName))
+            {
+                switch (argumentsCount)
+                {
+                    case 0:
+                        throw new HandlebarsCompilerException("Partial expression misses the name", helperExpression.Context);
+                    case 1:
+                        BlockName = helperExpression.Arguments.First().As<PathExpression>().Path;
+                        return HandlebarsExpression.Partial(Expression.Constant(BlockName));
+                    case 2:
+                        BlockName = helperExpression.Arguments.First().As<PathExpression>().Path;
+                        return HandlebarsExpression.Partial(Expression.Constant(BlockName), helperExpression.Arguments.Last());
+                    default:
+                        throw new HandlebarsCompilerException("Cannot convert a multi-argument helper expression to a partial expression", helperExpression.Context);
+                }
+            }
+
+            return argumentsCount switch
+            {
+                0 => HandlebarsExpression.Partial(Expression.Constant(BlockName)),
+                1 => HandlebarsExpression.Partial(Expression.Constant(BlockName),
+                    helperExpression.Arguments.First()),
+                _ => throw new HandlebarsCompilerException("Cannot convert a multi-argument helper expression to a partial expression", helperExpression.Context)
+            };
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/BlockAccumulator.cs
+﻿using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BlockAccumulator : TokenConverter
+    {
+        public static IEnumerable<object> Accumulate(
+            IEnumerable<object> tokens,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            return new BlockAccumulator(configuration).ConvertTokens(tokens).ToList();
+        }
+
+        private readonly ICompiledHandlebarsConfiguration _configuration;
+
+        private BlockAccumulator(ICompiledHandlebarsConfiguration configuration)
+        {
+            _configuration = configuration;
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = (Expression)enumerator.Current;
+                var context = BlockAccumulatorContext.Create(item, null, _configuration);
+                if (context != null)
+                {
+                    yield return AccumulateBlock(item, enumerator, context);
+                }
+                else
+                {
+                    yield return item;
+                }
+            }
+        }
+
+        private Expression AccumulateBlock(
+            Expression parentItem,
+            IEnumerator<object> enumerator, 
+            BlockAccumulatorContext context)
+        {
+            while (enumerator.MoveNext())
+            {
+                var item = (Expression)enumerator.Current;
+                var innerContext = BlockAccumulatorContext.Create(item, parentItem, _configuration);
+                if (innerContext != null)
+                {
+                    context.HandleElement(AccumulateBlock(item, enumerator, innerContext));
+                }
+                else if (context.IsClosingElement(item))
+                {
+                    return context.GetAccumulatedBlock();
+                }
+                else
+                {
+                    context.HandleElement(item);
+                }
+            }
+            throw new HandlebarsCompilerException($"Reached end of template before block expression '{context.BlockName}' was closed");
+        }
+    }
+}
+
+===== source/Handlebars/Features/BuildInHelpersFeature.cs
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.Helpers.BlockHelpers;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.Features
+{
+    internal class BuildInHelpersFeatureFactory : IFeatureFactory
+    {
+        public IFeature CreateFeature() => new BuildInHelpersFeature();
+    }
+
+    [FeatureOrder(int.MinValue)]
+    internal class BuildInHelpersFeature : IFeature
+    {
+        private static readonly WithBlockHelperDescriptor WithBlockHelperDescriptor = new WithBlockHelperDescriptor();
+        private static readonly LookupReturnHelperDescriptor LookupReturnHelperDescriptor = new LookupReturnHelperDescriptor();
+        private static readonly InlineBlockDecoratorDescriptor InlineBlockHelperDescriptor = new InlineBlockDecoratorDescriptor();
+
+        public void OnCompiling(ICompiledHandlebarsConfiguration configuration)
+        {
+            configuration.BlockHelpers["with"] = new Ref<IHelperDescriptor<BlockHelperOptions>>(WithBlockHelperDescriptor);
+            configuration.Helpers["lookup"] = new Ref<IHelperDescriptor<HelperOptions>>(LookupReturnHelperDescriptor);
+            configuration.BlockDecorators["*inline"] = new Ref<IDecoratorDescriptor<BlockDecoratorOptions>>(InlineBlockHelperDescriptor);
+        }
+
+        public void CompilationCompleted()
+        {
+            // noting to do here
+        }
+    }
+}

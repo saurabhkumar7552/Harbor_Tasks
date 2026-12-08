@@ -1,0 +1,240 @@
+using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    internal sealed class EncodedTextWriterWrapper : TextWriter
+    {
+        private static readonly InternalObjectPool<EncodedTextWriterWrapper, Policy> Pool = new InternalObjectPool<EncodedTextWriterWrapper, Policy>(new Policy());
+		
+        public EncodedTextWriter UnderlyingWriter { get; private set; }
+		
+        public static TextWriter From(in EncodedTextWriter encodedTextWriter)
+        {
+            var textWriter = Pool.Get();
+            textWriter.UnderlyingWriter = encodedTextWriter;
+			
+            return textWriter;
+        }
+
+        public override IFormatProvider FormatProvider => UnderlyingWriter.UnderlyingWriter.FormatProvider;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Write(string value, bool encode) => UnderlyingWriter.Write(value, encode);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Write(StringBuilder value, bool encode) => UnderlyingWriter.Write(value, encode);
+        
+        public override void Write(string value) => UnderlyingWriter.Write(value);
+
+        public override void Write(char value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(int value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(double value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(float value) => UnderlyingWriter.Write(value);
+
+        public override void Write(decimal value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(bool value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(long value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(ulong value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(uint value) => UnderlyingWriter.Write(value);
+
+        public override void Write(object value)
+        {
+            if (value is StringBuilder builder)
+            {
+                UnderlyingWriter.Write(builder);
+                return;
+            }
+
+            UnderlyingWriter.Write(value);
+        }
+
+        public override Encoding Encoding => UnderlyingWriter.Encoding;
+
+        protected override void Dispose(bool disposing) => Pool.Return(this);
+        
+        private readonly struct Policy : IInternalObjectPoolPolicy<EncodedTextWriterWrapper>
+        {
+	        public EncodedTextWriterWrapper Create() => new EncodedTextWriterWrapper();
+
+	        public bool Return(EncodedTextWriterWrapper obj)
+	        {
+		        obj.UnderlyingWriter = default;
+		        return true;
+	        }
+        }
+    }
+}﻿using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialExpression : HandlebarsExpression
+    {
+        public PartialExpression(Expression partialName, Expression argument, Expression fallback)
+        {
+            PartialName = partialName;
+            Argument = argument;
+            Fallback = fallback;
+        }
+
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.PartialExpression;
+
+        public Expression PartialName { get; }
+
+        public Expression Argument { get; }
+
+        public Expression Fallback { get; }
+    }
+}
+
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Runtime
+{
+    public sealed class AmbientContext : IDisposable
+    {
+        private static readonly InternalObjectPool<AmbientContext, Policy> Pool = new(new Policy()); 
+        
+        [ThreadStatic]
+        private static Stack<AmbientContext> _local;
+
+        private static Stack<AmbientContext> Local => 
+            _local ??= new Stack<AmbientContext>();
+
+        public static AmbientContext Current
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Local.Count > 0 ? Local.Peek() : null;
+        }
+
+        public static AmbientContext Create(
+            PathInfoStore pathInfoStore = null, 
+            ChainSegmentStore chainSegmentStore = null, 
+            UndefinedBindingResultCache undefinedBindingResultCache = null,
+            FormatterProvider formatterProvider = null,
+            ObjectDescriptorFactory descriptorFactory = null
+        )
+        {
+            var ambientContext = Pool.Get();
+            
+            ambientContext.PathInfoStore = pathInfoStore ?? new PathInfoStore();
+            ambientContext.ChainSegmentStore = chainSegmentStore ?? new ChainSegmentStore();
+            ambientContext.UndefinedBindingResultCache = undefinedBindingResultCache ?? new UndefinedBindingResultCache();
+            ambientContext.FormatterProvider = formatterProvider ?? new FormatterProvider();
+            ambientContext.ObjectDescriptorFactory = descriptorFactory ?? new ObjectDescriptorFactory();
+
+            return ambientContext;
+        }
+
+        public static AmbientContext Create(
+            AmbientContext context,
+            PathInfoStore pathInfoStore = null, 
+            ChainSegmentStore chainSegmentStore = null, 
+            UndefinedBindingResultCache undefinedBindingResultCache = null,
+            FormatterProvider formatterProvider = null,
+            ObjectDescriptorFactory descriptorFactory = null
+        )
+        {
+            var ambientContext = Pool.Get();
+            
+            ambientContext.PathInfoStore = pathInfoStore ?? context.PathInfoStore;
+            ambientContext.ChainSegmentStore = chainSegmentStore ?? context.ChainSegmentStore;
+            ambientContext.UndefinedBindingResultCache = undefinedBindingResultCache ?? context.UndefinedBindingResultCache;
+            ambientContext.FormatterProvider = (formatterProvider ?? new FormatterProvider()).Append(context.FormatterProvider);
+            ambientContext.ObjectDescriptorFactory = (descriptorFactory ?? new ObjectDescriptorFactory()).Append(context.ObjectDescriptorFactory);
+
+            return ambientContext;
+        }
+
+        public static DisposableContainer Use(AmbientContext ambientContext)
+        {
+            Local.Push(ambientContext);
+            
+            return new DisposableContainer(() => Local.Pop());
+        }
+        
+        private AmbientContext()
+        {
+        }
+        
+        public PathInfoStore PathInfoStore { get; private set; }
+        
+        public ChainSegmentStore ChainSegmentStore { get; private set; }
+        
+        public UndefinedBindingResultCache UndefinedBindingResultCache { get; private set; }
+        
+        public FormatterProvider FormatterProvider { get; private set; }
+        
+        public ObjectDescriptorFactory ObjectDescriptorFactory { get; private set; }
+        
+        public Dictionary<string, object> Bag { get; } = new();
+        
+        private struct Policy : IInternalObjectPoolPolicy<AmbientContext>
+        {
+            public AmbientContext Create() => new();
+
+            public bool Return(AmbientContext item)
+            {
+                item.PathInfoStore = null;
+                item.ChainSegmentStore = null;
+                item.UndefinedBindingResultCache = null;
+                item.FormatterProvider = null;
+                item.ObjectDescriptorFactory = null;
+                item.Bag.Clear();
+
+                return true;
+            }
+        }
+
+        public void Dispose() => Pool.Return(this);
+    }
+}source/Handlebars/BlockHelperOptions.cs:47:            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+source/Handlebars/BlockHelperOptions.cs:89:            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+source/Handlebars/Decorators/BlockDecoratorOptions.cs:52:            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+source/Handlebars/UndefinedBindingResult.cs:19:		public static UndefinedBindingResultCache Current => AmbientContext.Current?.UndefinedBindingResultCache;
+source/Handlebars/Helpers/HelperExtensions.cs:19:            using var output = new EncodedTextWriter(writer, configuration.TextEncoder, FormatterProvider.Current, configuration.NoEscape);
+source/Handlebars/Compiler/HandlebarsCompiler.cs:98:                using var textWriter = new EncodedTextWriter(innerWriter, config.TextEncoder, FormatterProvider.Current, true);
+source/Handlebars/PathStructure/ChainSegmentStore.cs:16:        public static ChainSegmentStore Current => AmbientContext.Current?.ChainSegmentStore;
+source/Handlebars/PathStructure/PathInfoStore.cs:18:        public static PathInfoStore Current => AmbientContext.Current?.PathInfoStore;
+source/Handlebars/ObjectDescriptors/ObjectDescriptorFactory.cs:27:        public static ObjectDescriptorFactory Current => AmbientContext.Current?.ObjectDescriptorFactory;
+source/Handlebars/IO/Formatters/FormatterProvider.cs:32:        public static FormatterProvider Current => AmbientContext.Current?.FormatterProvider;
+source/Handlebars/HandlebarsEnvironment.cs:29:        private readonly AmbientContext _ambientContext = AmbientContext.Create();
+source/Handlebars/HandlebarsEnvironment.cs:68:            using var container = AmbientContext.Use(_ambientContext);
+source/Handlebars/HandlebarsEnvironment.cs:75:            var localContext = AmbientContext.Create(
+source/Handlebars/HandlebarsEnvironment.cs:81:            using var localContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:99:                using var disposableContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:128:            using var container = AmbientContext.Use(_ambientContext);
+source/Handlebars/HandlebarsEnvironment.cs:135:            var localContext = AmbientContext.Create(
+source/Handlebars/HandlebarsEnvironment.cs:141:            using var localContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:149:                using var disposableContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:232:            return AmbientContext.Use(_ambientContext);
+source/Handlebars/Runtime/AmbientContext.cs:11:    public sealed class AmbientContext : IDisposable
+source/Handlebars/Runtime/AmbientContext.cs:13:        private static readonly InternalObjectPool<AmbientContext, Policy> Pool = new(new Policy()); 
+source/Handlebars/Runtime/AmbientContext.cs:16:        private static Stack<AmbientContext> _local;
+source/Handlebars/Runtime/AmbientContext.cs:18:        private static Stack<AmbientContext> Local => 
+source/Handlebars/Runtime/AmbientContext.cs:19:            _local ??= new Stack<AmbientContext>();
+source/Handlebars/Runtime/AmbientContext.cs:21:        public static AmbientContext Current
+source/Handlebars/Runtime/AmbientContext.cs:27:        public static AmbientContext Create(
+source/Handlebars/Runtime/AmbientContext.cs:46:        public static AmbientContext Create(
+source/Handlebars/Runtime/AmbientContext.cs:47:            AmbientContext context,
+source/Handlebars/Runtime/AmbientContext.cs:66:        public static DisposableContainer Use(AmbientContext ambientContext)
+source/Handlebars/Runtime/AmbientContext.cs:73:        private AmbientContext()
+source/Handlebars/Runtime/AmbientContext.cs:89:        private struct Policy : IInternalObjectPoolPolicy<AmbientContext>
+source/Handlebars/Runtime/AmbientContext.cs:91:            public AmbientContext Create() => new();
+source/Handlebars/Runtime/AmbientContext.cs:93:            public bool Return(AmbientContext item)

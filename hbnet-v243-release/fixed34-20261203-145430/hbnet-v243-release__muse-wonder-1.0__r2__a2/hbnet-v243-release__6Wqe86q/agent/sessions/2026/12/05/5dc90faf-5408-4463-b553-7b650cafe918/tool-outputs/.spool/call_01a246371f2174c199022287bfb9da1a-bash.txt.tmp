@@ -1,0 +1,750 @@
+===== source/Handlebars/Compiler/Lexer/Tokenizer.cs
+using System;
+using System.Collections.Generic;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal static class Tokenizer
+    {
+        private static readonly Parser WordParser = new WordParser();
+        private static readonly Parser LiteralParser = new LiteralParser();
+        private static readonly Parser CommentParser = new CommentParser();
+        private static readonly Parser PartialParser = new PartialParser();
+        private static readonly Parser BlockWordParser = new BlockWordParser();
+        private static readonly Parser BlockParamsParser = new BlockParamsParser();
+        //TODO: structure parser
+        
+        public static IEnumerable<Token> Tokenize(ExtendedStringReader source)
+        {
+            try
+            {
+                return Parse(source);
+            }
+            catch (Exception ex)
+            {
+                throw new HandlebarsParserException("An unhandled exception occurred while trying to compile the template", ex);
+            }
+        }
+
+        private static IEnumerable<Token> Parse(ExtendedStringReader source)
+        {
+            bool inExpression = false;
+            bool trimWhitespace = false;
+            using var container = StringBuilderPool.Shared.Use();
+            var buffer = container.Value;
+
+            var node = source.Read();
+            while (true)
+            {
+                if (node == -1)
+                {
+                    if (buffer.Length > 0)
+                    {
+                        if (inExpression)
+                        {
+                            throw new InvalidOperationException("Reached end of template before expression was closed");
+                        }
+                        else
+                        {
+                            yield return Token.Static(buffer.ToString(), source.GetContext());
+                        }
+                    }
+                    break;
+                }
+                if (inExpression)
+                {
+                    if ((char)node == '(')
+                    {
+                        yield return Token.StartSubExpression();
+                    }
+
+                    var token = WordParser.Parse(source);
+                    token ??= LiteralParser.Parse(source);
+                    token ??= CommentParser.Parse(source);
+                    token ??= PartialParser.Parse(source);
+                    token ??= BlockWordParser.Parse(source);
+                    token ??= BlockParamsParser.Parse(source);
+
+                    if (token != null)
+                    {
+                        yield return token;
+
+                        if ((char)source.Peek() == '=')
+                        {
+                            source.Read();
+                            yield return Token.Assignment(source.GetContext());
+                            continue;
+                        }
+                    }
+                    if ((char)node == '}' && (char)source.Read() == '}')
+                    {
+                        bool escaped = true;
+                        bool raw = false;
+                        if ((char)source.Peek() == '}')
+                        {
+                            source.Read();
+                            escaped = false;
+                        }
+                        if ((char)source.Peek() == '}')
+                        {
+                            source.Read();
+                            raw = true;
+                        }
+                        node = source.Read();
+                        yield return Token.EndExpression(escaped, trimWhitespace, raw, source.GetContext());
+                        inExpression = false;
+                    }
+                    else if ((char)node == ')')
+                    {
+                        node = source.Read();
+                        yield return Token.EndSubExpression(source.GetContext());
+                    }
+                    else if (char.IsWhiteSpace((char)node) || char.IsWhiteSpace((char)source.Peek()))
+                    {
+                        node = source.Read();
+                    }
+                    else if ((char)node == '~')
+                    {
+                        node = source.Read();
+                        trimWhitespace = true;
+                    }
+                    else
+                    {
+                        if (token == null)
+                        {
+                            
+                            throw new HandlebarsParserException("Reached unparseable token in expression: " + source.ReadLine(), source.GetContext());
+                        }
+                        node = source.Read();
+                    }
+                }
+                else
+                {
+                    if ((char)node == '\\' && (char)source.Peek() == '\\')
+                    {
+                        source.Read();
+                        buffer.Append('\\');
+                        node = source.Read();
+                    }
+                    else if ((char)node == '\\' && (char)source.Peek() == '{')
+                    {
+                        source.Read();
+                        if ((char)source.Peek() == '{')
+                        {
+                            source.Read();
+                            buffer.Append('{', 2);
+                        }
+                        else
+                        {
+                            buffer.Append("\\{");
+                        }
+                        node = source.Read();
+                    }
+                    else if ((char)node == '{' && (char)source.Peek() == '{')
+                    {
+                        bool escaped = true;
+                        bool raw = false;
+                        trimWhitespace = false;
+                        node = source.Read();
+                        if ((char)source.Peek() == '{')
+                        {
+                            node = source.Read();
+                            escaped = false;
+                        }
+                        if ((char)source.Peek() == '{')
+                        {
+                            node = source.Read();
+                            raw = true;
+                        }
+                        if ((char)source.Peek() == '~')
+                        {
+                            source.Read();
+                            node = source.Peek();
+                            trimWhitespace = true;
+                        }
+                        yield return Token.Static(buffer.ToString(), source.GetContext());
+                        yield return Token.StartExpression(escaped, trimWhitespace, raw, source.GetContext());
+                        trimWhitespace = false;
+                        buffer.Clear();
+                        inExpression = true;
+                    }
+                    else
+                    {
+                        buffer.Append((char)node);
+                        node = source.Read();
+                    }
+                }
+            }
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/BlockParamsParser.cs
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class BlockParamsParser : Parser
+    {
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            var context = reader.GetContext();
+            var buffer = AccumulateWord(reader);
+            return !string.IsNullOrEmpty(buffer) 
+                ? Token.BlockParams(buffer, context) 
+                : null;
+        }
+        
+        private static string AccumulateWord(ExtendedStringReader reader)
+        {
+            using(var container = StringBuilderPool.Shared.Use())
+            {
+                var buffer = container.Value;
+                
+                if (reader.Peek() != '|') return null;
+                
+                reader.Read();
+            
+                while (reader.Peek() != '|' && reader.Peek() != -1)
+                {
+                    buffer.Append((char) reader.Read());
+                }
+
+                reader.Read();
+
+                var accumulateWord = buffer.ToString().Trim();
+                if(string.IsNullOrEmpty(accumulateWord)) throw new HandlebarsParserException($"BlockParams expression is not valid", reader.GetContext());
+            
+                return accumulateWord;
+            }
+        }
+    }
+}===== source/Handlebars/Compiler/Lexer/Parsers/BlockWordParser.cs
+﻿using System.Collections.Generic;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class BlockWordParser : Parser
+    {
+        private static readonly HashSet<char> ValidBlockWordStartCharacters = new HashSet<char>
+        {
+            '#', '^', '/'
+        };
+
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            if (!IsBlockWord(reader)) return null;
+
+            var context = reader.GetContext();
+            var buffer = AccumulateBlockWord(reader);
+            var token = Token.Word(buffer, context);
+            return token;
+        }
+
+        private static bool IsBlockWord(ExtendedStringReader reader)
+        {
+            var peek = (char)reader.Peek();
+            return ValidBlockWordStartCharacters.Contains(peek);
+        }
+
+        private static string AccumulateBlockWord(ExtendedStringReader reader)
+        {
+            using(var container = StringBuilderPool.Shared.Use())
+            {
+                var buffer = container.Value;
+                buffer.Append((char)reader.Read());
+                while(char.IsWhiteSpace((char)reader.Peek()))
+                {
+                    reader.Read();
+                }
+                
+                while(true)
+                {
+                    var peek = (char)reader.Peek();
+                    if (peek == '}' || peek == '~' || char.IsWhiteSpace(peek))
+                    {
+                        break;
+                    }
+                    var node = reader.Read();
+                    if (node == -1)
+                    {
+                        throw new HandlebarsParserException("Reached end of template before the expression was closed.", reader.GetContext());
+                    }
+                    else
+                    {
+                        buffer.Append((char)node);
+                    }
+                }
+                
+                return buffer.ToString();
+            }
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/CommentParser.cs
+﻿using System.Text;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class CommentParser : Parser
+    {
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            if (!IsComment(reader)) return null;
+         
+            Token token = null;
+            var buffer = AccumulateComment(reader, out bool isEscaped).Trim();
+            if (buffer.StartsWith("<") && !isEscaped) //syntax for layout is {{!< layoutname }} - i.e. its inside a comment block
+            {
+                token = Token.Layout(buffer.Substring(1).Trim());
+            }
+
+            token = token ?? Token.Comment(buffer);
+            return token;
+        }
+
+        private static bool IsComment(ExtendedStringReader reader)
+        {
+            var peek = (char)reader.Peek();
+            return peek == '!';
+        }
+
+        private static string AccumulateComment(ExtendedStringReader reader, out bool isEscaped)
+        {
+            reader.Read();
+            bool? escaped = null;
+            using(var container = StringBuilderPool.Shared.Use())
+            {
+                var buffer = container.Value;
+                while (true)
+                {
+                    if (escaped == null)
+                    {
+                        escaped = CheckIfEscaped(reader, buffer);
+                    }
+                    if (IsClosed(reader, buffer, escaped.Value))
+                    {
+                        break;
+                    }
+                    var node = reader.Read();
+                    if (node == -1)
+                    {
+                        throw new HandlebarsParserException("Reached end of template in the middle of a comment", reader.GetContext());
+                    }
+                    else
+                    {
+                        buffer.Append((char)node);
+                    }
+                }
+
+                isEscaped = escaped.Value;
+                return buffer.ToString();
+            }
+        }
+
+        private static bool IsClosed(ExtendedStringReader reader, StringBuilder buffer, bool isEscaped)
+        {
+            return isEscaped && CheckIfEscaped(reader, buffer) && CheckIfStatementClosed(reader) || !isEscaped && CheckIfStatementClosed(reader);
+        }
+
+        private static bool CheckIfStatementClosed(ExtendedStringReader reader)
+        {
+            return (char) reader.Peek() == '}';
+        }
+
+        private static bool CheckIfEscaped(ExtendedStringReader reader, StringBuilder buffer)
+        {
+            if ((char) reader.Peek() != '-') return false;
+         
+            var escaped = false;
+            var first = reader.Read();
+            if ((char)reader.Peek() == '-')
+            {
+                reader.Read();
+                escaped = true;
+            }
+            else
+            {
+                buffer.Append(first);
+            }
+
+            return escaped;
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/LiteralParser.cs
+﻿using System.Linq;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class LiteralParser : Parser
+    {
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            var context = reader.GetContext();
+            if (IsDelimitedLiteral(reader))
+            {
+                var delimiter = (char)reader.Read();
+                var buffer = AccumulateLiteral(reader, true, delimiter);
+                return Token.Literal(buffer, delimiter.ToString(), context);
+            }
+
+            if (IsNonDelimitedLiteral(reader))
+            {
+                var buffer = AccumulateLiteral(reader, false, ' ', ')');
+                return Token.Literal(buffer, context: context);
+            }
+
+            return null;
+        }
+
+        private static bool IsDelimitedLiteral(ExtendedStringReader reader)
+        {
+            var peek = (char)reader.Peek();
+            return peek == '\'' || peek == '"';
+        }
+
+        private static bool IsNonDelimitedLiteral(ExtendedStringReader reader)
+        {
+            var peek = (char)reader.Peek();
+            return char.IsDigit(peek) || peek == '-';
+        }
+
+        private static string AccumulateLiteral(ExtendedStringReader reader, bool captureDelimiter, params char[] delimiters)
+        {
+            using(var container = StringBuilderPool.Shared.Use())
+            {
+                var buffer = container.Value;
+                while (true)
+                {
+                    var node = reader.Peek();
+                    if (node == -1)
+                    {
+                        throw new HandlebarsParserException("Reached end of template before the expression was closed.", reader.GetContext());
+                    }
+
+                    if (delimiters.Contains((char)node))
+                    {
+                        if (captureDelimiter)
+                        {
+                            reader.Read();
+                        }
+                        break;
+                    }
+
+                    if (!captureDelimiter && (char)node == '}')
+                    {
+                        break;
+                    }
+
+                    buffer.Append((char)reader.Read());
+                }
+                
+                return buffer.ToString();
+            }
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/Parser.cs
+﻿namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal abstract class Parser
+    {
+        public abstract Token Parse(ExtendedStringReader reader);
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/PartialParser.cs
+﻿namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class PartialParser : Parser
+    {
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            PartialToken token = null;
+            if ((char)reader.Peek() == '>')
+            {
+                token = Token.Partial(reader.GetContext());
+            }
+            return token;
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Parsers/WordParser.cs
+using System.Collections.Generic;
+using System.Text;
+using HandlebarsDotNet.Extensions;
+using HandlebarsDotNet.Pools;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet.Compiler.Lexer
+{
+    internal class WordParser : Parser
+    {
+        private const string ValidWordStartCharactersString = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$.@[]*";
+        private static readonly HashSet<char> ValidWordStartCharacters = new HashSet<char>();
+
+        static WordParser()
+        {
+            for (var index = 0; index < ValidWordStartCharactersString.Length; index++)
+            {
+                ValidWordStartCharacters.Add(ValidWordStartCharactersString[index]);
+            }
+        }
+
+        public override Token Parse(ExtendedStringReader reader)
+        {
+            var context = reader.GetContext();
+            if (!IsWord(reader)) return null;
+            
+            var buffer = AccumulateWord(reader);
+            return Token.Word(buffer, context);
+        }
+
+        private static bool IsWord(ExtendedStringReader reader)
+        {
+            var peek = reader.Peek();
+            return ValidWordStartCharacters.Contains((char) peek);
+        }
+
+        private static string AccumulateWord(ExtendedStringReader reader)
+        {
+            using var container = StringBuilderPool.Shared.Use();
+            var buffer = container.Value;
+                
+            var inString = false;
+            var isEscaped = false;
+
+            while (true)
+            {
+                if (!inString && !isEscaped)
+                {
+                    var peek = (char) reader.Peek();
+
+                    if (peek == '}' || peek == '~' || peek == ')' || peek == '=' || char.IsWhiteSpace(peek))
+                    {
+                        break;
+                    }
+                }
+
+                var node = reader.Read();
+
+                if (node == -1)
+                {
+                    throw new HandlebarsParserException("Reached end of template before the expression was closed.", reader.GetContext());
+                }
+
+                if (isEscaped)
+                {
+                    var c = (char) node;
+                    if (c == ']') isEscaped = false;
+                    
+                    buffer.Append(c);
+                    continue;
+                }
+
+                if (node == '[' && !inString)
+                {
+                    isEscaped = true;
+                    buffer.Append((char)node);
+                    continue;
+                }
+                
+                if (node == '\'' || node == '"')
+                {
+                    inString = !inString;
+                }
+
+                buffer.Append((char)node);
+            }
+                
+            return buffer.Trim().ToString();
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/StaticConverter.cs
+using System;
+using System.Collections.Generic;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Linq;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class StaticConverter : TokenConverter
+    {
+        private static readonly StaticConverter Converter = new StaticConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private StaticConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                if (!(item is StaticToken staticToken))
+                {
+                    yield return item;
+                    continue;
+                }
+
+                if (staticToken.Value != string.Empty)
+                {
+                    yield return HandlebarsExpression.Static(staticToken.Value);
+                }
+            }
+        }
+    }
+}
+
+===== source/Handlebars/Compiler/Lexer/Converter/LiteralConverter.cs
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using HandlebarsDotNet.Compiler.Lexer;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class LiteralConverter : TokenConverter
+    {
+        private static readonly LiteralConverter Converter = new LiteralConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private LiteralConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            foreach (var item in sequence)
+            {
+                var result = item;
+
+                switch (item)
+                {
+                    case LiteralExpressionToken literalExpression:
+                        {
+                            result = Expression.Convert(Expression.Constant(literalExpression.Value), typeof(object));
+                            if (!literalExpression.IsDelimitedLiteral)
+                            {
+                                if (int.TryParse(literalExpression.Value, out var intValue))
+                                {
+                                    result = Expression.Convert(Expression.Constant(intValue), typeof(object));
+                                }
+                                else if (long.TryParse(literalExpression.Value, out var longValue))
+                                {
+                                    result = Expression.Convert(Expression.Constant(longValue), typeof(object));
+                                }
+                            }
+
+                            break;
+                        }
+
+                    case WordExpressionToken wordExpression when bool.TryParse(wordExpression.Value, out var boolValue):
+                        result = Expression.Convert(Expression.Constant(boolValue), typeof(object));
+                        break;
+                }
+
+                yield return result;
+            }
+        }
+    }
+}===== source/Handlebars/Compiler/Lexer/Converter/PartialConverter.cs
+﻿using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using HandlebarsDotNet.Compiler.Lexer;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialConverter : TokenConverter
+    {
+        private static readonly PartialConverter Converter = new PartialConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private PartialConverter()
+        {
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+                if (!(item is PartialToken))
+                {
+                    yield return item;
+                    continue;
+                }
+
+                var arguments = AccumulateArguments(enumerator);
+                if (arguments.Count == 0) throw new HandlebarsCompilerException("A partial must have a name");
+
+                var partialName = arguments[0];
+
+                if (partialName is PathExpression expression)
+                {
+                    partialName = Expression.Constant(expression.Path);
+                }
+
+                switch (arguments.Count)
+                {
+                    case 1:
+                        yield return HandlebarsExpression.Partial(partialName);
+                        break;
+                    case 2:
+                        yield return HandlebarsExpression.Partial(partialName, arguments[1]);
+                        break;
+                    default:
+                        throw new HandlebarsCompilerException("A partial can only accept 0 or 1 arguments");
+                }
+
+                yield return enumerator.Current;
+            }
+        }
+
+        private static List<Expression> AccumulateArguments(IEnumerator<object> enumerator)
+        {
+            var item = GetNext(enumerator);
+            var helperArguments = new List<Expression>();
+            while (!(item is EndExpressionToken))
+            {
+                if (!(item is Expression)) throw new HandlebarsCompilerException($"Token '{item}' could not be converted to an expression");
+                
+                helperArguments.Add((Expression)item);
+                item = GetNext(enumerator);
+            }
+            return helperArguments;
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+

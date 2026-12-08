@@ -1,0 +1,180 @@
+source/Handlebars/BlockHelperOptions.cs:66:            using var frame = Frame.CreateFrame(context);
+source/Handlebars/BlockHelperOptions.cs:108:            using var frame = Frame.CreateFrame(context);
+source/Handlebars/BlockHelperOptions.cs:125:        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+source/Handlebars/BlockHelperOptions.cs:128:        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+source/Handlebars/Decorators/BlockDecoratorOptions.cs:40:        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+source/Handlebars/Decorators/BlockDecoratorOptions.cs:43:        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+source/Handlebars/Decorators/BlockDecoratorOptions.cs:71:            using var frame = Frame.CreateFrame(context);
+source/Handlebars/Helpers/BlockHelpers/MissingBlockHelperDescriptor.cs:47:                    using var frame = context.CreateFrame(value);
+source/Handlebars/Helpers/BlockHelpers/MissingBlockHelperDescriptor.cs:58:                    using var frame = context.CreateFrame(value);
+source/Handlebars/Helpers/BlockHelpers/WithBlockHelperDescriptor.cs:27:            using var frame = options.CreateFrame(arguments[0]);
+source/Handlebars/Compiler/Translation/Expression/IteratorBinder.cs:123:                using var frame = context.CreateFrame(context.Value);
+source/Handlebars/Iterators/ArrayIterator.cs:19:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ListIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ReadOnlyDictionaryIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ReadOnlyCollectionIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/EnumerableIterator'2.cs:22:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/DynamicObjectIterator.cs:30:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/DictionaryIterator.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ReadOnlyListIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/CollectionIterator.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ObjectIterator.cs:27:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/ListIterator.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/DictionaryIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/CollectionIterator'2.cs:21:            using var innerContext = context.CreateFrame();
+source/Handlebars/Iterators/EnumerableIterator.cs:22:            using var innerContext = context.CreateFrame();
+source/Handlebars/PathStructure/PathResolver.cs:75:            if (context.TryGetVariable(chainSegment, out value)
+source/Handlebars/HandlebarsEnvironment.cs:112:                    newBindingContext.SetDataObject(data);
+source/Handlebars/HandlebarsEnvironment.cs:161:                    newBindingContext.SetDataObject(data);
+source/Handlebars/HandlebarsEnvironment.cs:176:                        newBindingContext.SetDataObject(data);
+source/Handlebars/BindingContext.cs:40:        internal void SetDataObject(object data)
+source/Handlebars/BindingContext.cs:138:        internal bool TryGetVariable(ChainSegment segment, out object value)
+source/Handlebars/BindingContext.cs:170:        public BindingContext CreateFrame(object value = null)
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    public sealed partial class BindingContext
+    {
+        private static readonly BindingContextPool Pool = new BindingContextPool();
+
+        internal static BindingContext Create(ICompiledHandlebarsConfiguration configuration, object value)
+        {
+            return Pool.CreateContext(configuration, value, null, null);
+        }
+
+        internal static BindingContext Create(ICompiledHandlebarsConfiguration configuration, object value, BindingContext parent,
+            TemplateDelegate partialBlockTemplate)
+        {
+            return Pool.CreateContext(configuration, value, parent, partialBlockTemplate);
+        }
+        
+        public void Dispose() => Pool.Return(this);
+        
+        private class BindingContextPool : InternalObjectPool<BindingContext, BindingContextPool.BindingContextPolicy>
+        {
+            public BindingContextPool() : base(new BindingContextPolicy())
+            {
+            }
+            
+            public BindingContext CreateContext(ICompiledHandlebarsConfiguration configuration, object value, BindingContext parent, TemplateDelegate partialBlockTemplate)
+            {
+                var context = Get();
+                context.Configuration = configuration;
+                context.Value = value;
+                context.ParentContext = parent;
+                context.PartialBlockTemplate = partialBlockTemplate;
+                context.PartialDepth = parent?.PartialDepth ?? 0;
+
+                context.Initialize();
+
+                return context;
+            }
+
+            internal struct BindingContextPolicy : IInternalObjectPoolPolicy<BindingContext>
+            {
+                public BindingContext Create() => new BindingContext();
+
+                public bool Return(BindingContext item)
+                {
+                    item.Root = null;
+                    item.Value = null;
+                    item.ParentContext = null;
+                    item.PartialBlockTemplate = null;
+                    item.InlinePartialTemplates.Clear();
+                    item.Helpers.Clear();
+                    item.BlockHelpers.Clear();
+                    item.Bag.Clear();
+
+                    item.BlockParamsObject.OptionalClear();
+                    item.ContextDataObject.OptionalClear();
+                    
+                    item.Descriptor.Reset();
+
+                    return true;
+                }
+            }
+        }
+    }
+}using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.ValueProviders
+{
+    public readonly ref struct DataValues
+    {
+        private readonly EntryIndex<ChainSegment>[] _wellKnownVariables;
+        private readonly FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> _data;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public DataValues(BindingContext context)
+        {
+            _data = context.ContextDataObject;
+            _wellKnownVariables = context.WellKnownVariables;
+        }
+
+        public T Value<T>(ChainSegment segment) => (T) this[segment];
+
+        public object this[ChainSegment segment]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                var knownVariableIndex = (int) segment.WellKnownVariable;
+                if (segment.WellKnownVariable != WellKnownVariable.None && _wellKnownVariables[knownVariableIndex].IsNotEmpty)
+                {
+                    return _data[_wellKnownVariables[knownVariableIndex]];
+                }
+                
+                return _data.TryGetValue(segment, out var value) ? value : null;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set
+            {
+                var knownVariableIndex = (int) segment.WellKnownVariable;
+                if (segment.WellKnownVariable != WellKnownVariable.None)
+                {
+                    _data.AddOrReplace(segment, value, out _wellKnownVariables[knownVariableIndex]);
+                    return;
+                }
+                
+                _data.AddOrReplace(segment, value, out _);
+            }
+        }
+
+        public object this[in EntryIndex<ChainSegment> entryIndex]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => _data[entryIndex];
+            
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set => _data[entryIndex] = value;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CreateProperty(ChainSegment variable, out EntryIndex<ChainSegment> index)
+        {
+            var value = UndefinedBindingResult.Create(variable);
+            _data.AddOrReplace(variable, value, out index);
+            
+            if (variable.WellKnownVariable != WellKnownVariable.None)
+            {
+                _wellKnownVariables[(int) variable.WellKnownVariable] = index;
+            }
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CreateProperty(ChainSegment variable, object defaultValue, out EntryIndex<ChainSegment> index)
+        {
+            _data.AddOrReplace(variable, defaultValue, out index);
+            
+            if (variable.WellKnownVariable != WellKnownVariable.None)
+            {
+                _wellKnownVariables[(int) variable.WellKnownVariable] = index;
+            }
+        }
+    }
+}

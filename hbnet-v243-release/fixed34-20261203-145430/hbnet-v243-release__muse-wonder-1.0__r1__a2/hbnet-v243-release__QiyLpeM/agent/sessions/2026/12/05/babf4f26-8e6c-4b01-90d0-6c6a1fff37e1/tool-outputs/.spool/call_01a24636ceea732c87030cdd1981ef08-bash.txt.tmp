@@ -1,0 +1,257 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class ReflectionMemberAccessor : IMemberAccessor
+    {
+        private static readonly Func<Type, DeferredValue<Type, RawObjectTypeDescriptor>> DescriptorsValueFactory =
+            key => new DeferredValue<Type, RawObjectTypeDescriptor>(key, type => new RawObjectTypeDescriptor(type));
+
+        private readonly LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>> _descriptors =
+            new LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+
+        private readonly IReadOnlyList<IMemberAliasProvider> _aliasProviders;
+
+        public ReflectionMemberAccessor(IReadOnlyList<IMemberAliasProvider> aliasProviders)
+        {
+            _aliasProviders = aliasProviders;
+        }
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var instanceType = instance.GetType();
+            if (TryGetValueImpl(instance, instanceType, memberName, out value)) return true;
+
+            for (var index = 0; index < _aliasProviders.Count; index++)
+            {
+                if (_aliasProviders[index].TryGetMemberByAlias(instance, instanceType, memberName, out value))
+                    return true;
+            }
+
+            value = null;
+            return false;
+        }
+
+        private bool TryGetValueImpl(object instance, Type instanceType, ChainSegment memberName, out object value)
+        {
+            if (!_descriptors.TryGetValue(instanceType, out var deferredValue))
+            {
+                deferredValue = _descriptors.GetOrAdd(instanceType, DescriptorsValueFactory);
+            }
+
+            var accessor = deferredValue.Value.GetOrCreateAccessor(memberName);
+            value = accessor?.Invoke(instance);
+            return accessor != null;
+        }
+
+        private sealed class RawObjectTypeDescriptor
+        {
+            private delegate TValue ValueTypeGetterDelegate<T, TValue>(ref T instance);
+
+            private static readonly MethodInfo CreateGetDelegateMethodInfo = typeof(RawObjectTypeDescriptor)
+                .GetMethod(nameof(CreateGetDelegate), BindingFlags.Static | BindingFlags.NonPublic);
+
+            private static readonly Func<KeyValuePair<ChainSegment, Type>, Func<object, object>> ValueGetterFactory = o => GetValueGetter(o.Key, o.Value);
+
+            private static readonly Func<ChainSegment, Type, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>>
+                ValueFactory = (key, state) => new DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>(new KeyValuePair<ChainSegment, Type>(key, state), ValueGetterFactory);
+
+            private readonly LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>
+                _accessors = new LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>(new ChainSegment.ChainSegmentEqualityComparer());
+
+            private Type Type { get; }
+
+            public RawObjectTypeDescriptor(Type type)
+            {
+                Type = type;
+            }
+
+            public Func<object, object> GetOrCreateAccessor(ChainSegment name)
+            {
+                return _accessors.TryGetValue(name, out var deferredValue)
+                    ? deferredValue.Value
+                    : _accessors.GetOrAdd(name, ValueFactory, Type).Value;
+            }
+
+            private static Func<object, object> GetValueGetter(ChainSegment name, Type type)
+            {
+                var property = type.GetProperties(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o =>
+                        o.GetIndexParameters().Length == 0 &&
+                        string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase)
+                );
+
+                if (property != null)
+                {
+                    return (Func<object, object>) CreateGetDelegateMethodInfo
+                        .MakeGenericMethod(type, property.PropertyType)
+                        .Invoke(null, new object[] {property});
+                }
+
+                var field = type.GetFields(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o => string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase));
+
+                if (field != null)
+                {
+                    return o => field.GetValue(o);
+                }
+
+                return null;
+            }
+
+            private static Func<object, object> CreateGetDelegate<T, TValue>(PropertyInfo property)
+            {
+                var typeInfo = property.DeclaringType.GetTypeInfo();
+
+                if (typeInfo.IsValueType)
+                {
+                    // Value types must be passed by reference
+                    var @delegate = (ValueTypeGetterDelegate<T, TValue>)property.GetMethod.CreateDelegate(typeof(ValueTypeGetterDelegate<T, TValue>));
+                    return o =>
+                    {
+                        var to = (T)o;
+                        return (object)@delegate(ref to);
+                    };
+                }
+                else
+                {
+                    var @delegate = (Func<T, TValue>) property.GetMethod.CreateDelegate(typeof(Func<T, TValue>));
+                    return o => (object) @delegate((T) o);
+                }
+            }
+        }
+    }
+}using System.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class DictionaryMemberAccessor : IMemberAccessor
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            value = null;
+            // Check if the instance is IDictionary (ie, System.Collections.Hashtable)
+            // Only string keys supported - indexer takes an object, but no nice
+            // way to check if the hashtable check if it should be a different type.
+            var dictionary = (IDictionary) instance;
+            value = dictionary[memberName.LowerInvariant];
+            return true;
+        }
+    }
+}using System.Collections.Generic;
+using System.ComponentModel;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class GenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+using System.ComponentModel;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyGenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyStringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class StringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    /// <summary>
+    /// Describes mechanism to access members of object
+    /// </summary>
+    public interface IMemberAccessor
+    {
+        /// <summary>
+        /// Describes mechanism to access members of an object. Returns <see langword="true"/> if operation is successful and <paramref name="value"/> contains data, otherwise returns <see langword="false"/> 
+        /// </summary>
+        /// <param name="instance"></param>
+        /// <param name="memberName"></param>
+        /// <param name="value"></param>
+        /// <returns></returns>
+        bool TryGetValue(object instance, ChainSegment memberName, out object value);
+    }
+}

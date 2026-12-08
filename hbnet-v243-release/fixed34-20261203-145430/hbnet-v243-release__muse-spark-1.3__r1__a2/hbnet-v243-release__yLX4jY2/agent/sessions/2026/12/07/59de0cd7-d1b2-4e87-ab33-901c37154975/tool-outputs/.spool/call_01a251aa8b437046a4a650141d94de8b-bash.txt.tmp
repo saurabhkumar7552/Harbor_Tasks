@@ -1,0 +1,227 @@
+ArrayIterator.cs
+CollectionIterator'2.cs
+CollectionIterator.cs
+DictionaryIterator'2.cs
+DictionaryIterator.cs
+DynamicObjectIterator.cs
+EnumerableIterator'2.cs
+EnumerableIterator.cs
+IIterator.cs
+ListIterator'2.cs
+ListIterator.cs
+ObjectIterator.cs
+ReadOnlyCollectionIterator'2.cs
+ReadOnlyDictionaryIterator'2.cs
+ReadOnlyListIterator'2.cs
+====
+                view(writer, vm, data);
+                return writer.ToString();
+            };
+        }
+
+        private HandlebarsTemplate<TextWriter, object, object> CompileViewInternal(string templatePath, ViewReaderFactory readerFactoryFactory)
+        {
+            using var container = AmbientContext.Use(_ambientContext);
+            
+            var configuration = CompiledConfiguration ?? new HandlebarsConfigurationAdapter(Configuration);
+            
+            var formatterProvider = new FormatterProvider(configuration.FormatterProviders);
+            var objectDescriptorFactory = new ObjectDescriptorFactory(configuration.ObjectDescriptorProviders);
+            
+            var localContext = AmbientContext.Create(
+                _ambientContext, 
+                formatterProvider: formatterProvider,
+                descriptorFactory: objectDescriptorFactory
+            );
+            
+            using var localContainer = AmbientContext.Use(localContext);
+            
+            var createdFeatures = configuration.Features;
+            for (var index = 0; index < createdFeatures.Count; index++)
+            {
+                createdFeatures[index].OnCompiling(configuration);
+            }
+
+            var compilationContext = new CompilationContext(configuration);
+            var compiledView = HandlebarsCompiler.CompileView(readerFactoryFactory, templatePath, compilationContext);
+    
+            for (var index = 0; index < createdFeatures.Count; index++)
+            {
+                createdFeatures[index].CompilationCompleted();
+            }
+
+            return (writer, context, data) =>
+            {
+                using var disposableContainer = AmbientContext.Use(localContext);
+                
+                if (context is BindingContext bindingContext)
+                {
+                    bindingContext.Extensions["templatePath"] = templatePath; 
+                    var config = bindingContext.Configuration;
+                    using var encodedTextWriter = new EncodedTextWriter(writer, config.TextEncoder, formatterProvider, config.NoEscape);
+                    compiledView(encodedTextWriter, bindingContext);
+                }
+                else
+                {
+                    using var newBindingContext = BindingContext.Create(configuration, context);
+                    newBindingContext.Extensions["templatePath"] = templatePath;
+                    newBindingContext.SetDataObject(data);
+
+                    using var encodedTextWriter = new EncodedTextWriter(writer, configuration.TextEncoder, formatterProvider, configuration.NoEscape);
+                    compiledView(encodedTextWriter, newBindingContext);
+                }
+            };
+        }
+
+        public IHandlebars CreateSharedEnvironment()
+====
+using System;
+using System.Collections.Generic;
+using System.IO;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Compiler.Resolvers;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Features;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet
+{
+    public interface IHandlebarsTemplateRegistrations
+    {
+        IIndexed<string, HandlebarsTemplate<TextWriter, object, object>> RegisteredTemplates { get; }
+        ViewEngineFileSystem FileSystem { get; }
+    }
+    
+    public interface ICompiledHandlebarsConfiguration : IHandlebarsTemplateRegistrations
+    {
+        HandlebarsConfiguration UnderlingConfiguration { get; }
+        
+        IExpressionNameResolver ExpressionNameResolver { get; }
+        
+        ITextEncoder TextEncoder { get; }
+        
+        IFormatProvider FormatProvider { get; }
+        
+        ObservableList<IFormatterProvider> FormatterProviders { get; }
+        
+        bool ThrowOnUnresolvedBindingExpression { get; }
+        
+        IPartialTemplateResolver PartialTemplateResolver { get; }
+        
+        IMissingPartialTemplateHandler MissingPartialTemplateHandler { get; }
+        
+        short PartialRecursionDepthLimit { get; }
+        
+        IIndexed<PathInfoLight, Ref<IHelperDescriptor<HelperOptions>>> Helpers { get; }
+        
+        IIndexed<PathInfoLight, Ref<IHelperDescriptor<BlockHelperOptions>>> BlockHelpers { get; }
+        
+        IIndexed<PathInfoLight, Ref<IDecoratorDescriptor<DecoratorOptions>>> Decorators { get; }
+        
+        IIndexed<PathInfoLight, Ref<IDecoratorDescriptor<BlockDecoratorOptions>>> BlockDecorators { get; }
+        
+        IAppendOnlyList<IHelperResolver> HelperResolvers { get; }
+        
+        /// <inheritdoc cref="Compatibility"/>
+        Compatibility Compatibility { get; }
+        
+        /// <inheritdoc cref="IObjectDescriptorProvider"/>
+        ObservableList<IObjectDescriptorProvider> ObjectDescriptorProviders { get; }
+        
+        /// <inheritdoc cref="IExpressionMiddleware"/>
+        IAppendOnlyList<IExpressionMiddleware> ExpressionMiddlewares { get; }
+        
+        /// <inheritdoc cref="IMemberAliasProvider"/>
+        IAppendOnlyList<IMemberAliasProvider> AliasProviders { get; }
+        
+        /// <inheritdoc cref="IExpressionCompiler"/>
+        IExpressionCompiler ExpressionCompiler { get; set; }
+
+        /// <summary>
+        /// List of associated <see cref="IFeature"/>s
+        /// </summary>
+        IReadOnlyList<IFeature> Features { get; }
+        
+        bool NoEscape { get; }
+    }
+}using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Compiler.Middlewares;
+using HandlebarsDotNet.Compiler.Resolvers;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Features;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet
+{
+    internal class HandlebarsConfigurationAdapter : ICompiledHandlebarsConfiguration
+    {
+        // observers are in WeakCollection, need to keep reference somewhere
+        private readonly List<object> _observers = new List<object>();
+        
+        public HandlebarsConfigurationAdapter(HandlebarsConfiguration configuration)
+        {
+            UnderlingConfiguration = configuration;
+
+            HelperResolvers = new ObservableList<IHelperResolver>(configuration.HelperResolvers);
+            RegisteredTemplates = new ObservableIndex<string, HandlebarsTemplate<TextWriter, object, object>, StringEqualityComparer>(new StringEqualityComparer(StringComparison.OrdinalIgnoreCase), configuration.RegisteredTemplates);
+            AliasProviders = new ObservableList<IMemberAliasProvider>(configuration.AliasProviders);
+            FormatterProviders = new ObservableList<IFormatterProvider>
+            {
+                new DefaultFormatterProvider(),
+                new CollectionFormatterProvider(),
+                new ReadOnlyCollectionFormatterProvider()
+            }.AddMany(configuration.FormatterProviders);
+            configuration.FormatterProviders.Subscribe(FormatterProviders);
+            
+            ObjectDescriptorProviders = CreateObjectDescriptorProvider(UnderlingConfiguration.ObjectDescriptorProviders);
+            ExpressionMiddlewares = new ObservableList<IExpressionMiddleware>(configuration.CompileTimeConfiguration.ExpressionMiddleware)
+            {
+                new ClosureExpressionMiddleware(),
+                new ExpressionOptimizerMiddleware()
+            };
+
+            Features = UnderlingConfiguration.CompileTimeConfiguration.Features
+                .Select(o => o.CreateFeature())
+                .OrderBy(o => o.GetType().GetTypeInfo().GetCustomAttribute<FeatureOrderAttribute>()?.Order ?? 100)
+                .ToList();
+            
+            Helpers = CreateHelpersSubscription<IHelperDescriptor<HelperOptions>, HelperOptions>(configuration.Helpers);
+            BlockHelpers = CreateHelpersSubscription<IHelperDescriptor<BlockHelperOptions>, BlockHelperOptions>(configuration.BlockHelpers);
+            Decorators = CreateHelpersSubscription<IDecoratorDescriptor<DecoratorOptions>, DecoratorOptions>(configuration.Decorators);
+            BlockDecorators = CreateHelpersSubscription<IDecoratorDescriptor<BlockDecoratorOptions>, BlockDecoratorOptions>(configuration.BlockDecorators);
+        }
+
+        public HandlebarsConfiguration UnderlingConfiguration { get; }
+        public IExpressionNameResolver ExpressionNameResolver => UnderlingConfiguration.ExpressionNameResolver;
+        public ITextEncoder TextEncoder => UnderlingConfiguration.TextEncoder;
+        public IFormatProvider FormatProvider => UnderlingConfiguration.FormatProvider;
+        public ViewEngineFileSystem FileSystem => UnderlingConfiguration.FileSystem;
+        public ObservableList<IFormatterProvider> FormatterProviders { get; }
+        public bool ThrowOnUnresolvedBindingExpression => UnderlingConfiguration.ThrowOnUnresolvedBindingExpression;
+        public IPartialTemplateResolver PartialTemplateResolver => UnderlingConfiguration.PartialTemplateResolver;
+        public IMissingPartialTemplateHandler MissingPartialTemplateHandler => UnderlingConfiguration.MissingPartialTemplateHandler;
+        public short PartialRecursionDepthLimit => UnderlingConfiguration.PartialRecursionDepthLimit;
+        public Compatibility Compatibility => UnderlingConfiguration.Compatibility;
+
+        public bool NoEscape => UnderlingConfiguration.NoEscape;
+        
+        public ObservableList<IObjectDescriptorProvider> ObjectDescriptorProviders { get; }
+        public IAppendOnlyList<IExpressionMiddleware> ExpressionMiddlewares { get; }
+        public IAppendOnlyList<IMemberAliasProvider> AliasProviders { get; }
+        public IExpressionCompiler ExpressionCompiler { get; set; }
+        public IReadOnlyList<IFeature> Features { get; }
+        
+        public IIndexed<PathInfoLight, Ref<IHelperDescriptor<HelperOptions>>> Helpers { get; }
+        public IIndexed<PathInfoLight, Ref<IHelperDescriptor<BlockHelperOptions>>> BlockHelpers { get; }

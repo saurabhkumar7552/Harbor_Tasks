@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    internal class TextEncoderWrapper : ITextEncoder, IDisposable
+    {
+        private static readonly InternalObjectPool<TextEncoderWrapper, Policy> Pool 
+            = new InternalObjectPool<TextEncoderWrapper, Policy>(new Policy());
+
+        private ITextEncoder _underlyingEncoder;
+        private bool _enabled;
+
+        public static TextEncoderWrapper Null { get; } = new TextEncoderWrapper();
+			
+        public static TextEncoderWrapper Create(ITextEncoder encoder)
+        {
+            var wrapper = Pool.Get();
+            wrapper._underlyingEncoder = encoder;
+            wrapper.Enabled = encoder != null;
+
+            return wrapper;
+        }
+
+        public bool Enabled
+        {
+            get => _enabled && _underlyingEncoder != null;
+            set => _enabled = value;
+        }
+
+        private TextEncoderWrapper()
+        {
+        }
+
+        public void Encode(StringBuilder text, TextWriter target)
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Encode(string text, TextWriter target)
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Encode<T>(T text, TextWriter target) where T: IEnumerator<char>
+        {
+            if (!Enabled) return;
+
+            _underlyingEncoder.Encode(text, target);
+        }
+
+        public void Dispose()
+        {
+            if(ReferenceEquals(this, Null)) return;
+            
+            Pool.Return(this);
+        }
+
+        private struct Policy : IInternalObjectPoolPolicy<TextEncoderWrapper>
+        {
+            public TextEncoderWrapper Create() => new TextEncoderWrapper();
+
+            public bool Return(TextEncoderWrapper item)
+            {
+                item._enabled = true;
+                item._underlyingEncoder = null;
+
+                return true;
+            }
+        }
+    }
+}using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    internal sealed class EncodedTextWriterWrapper : TextWriter
+    {
+        private static readonly InternalObjectPool<EncodedTextWriterWrapper, Policy> Pool = new InternalObjectPool<EncodedTextWriterWrapper, Policy>(new Policy());
+		
+        public EncodedTextWriter UnderlyingWriter { get; private set; }
+		
+        public static TextWriter From(in EncodedTextWriter encodedTextWriter)
+        {
+            var textWriter = Pool.Get();
+            textWriter.UnderlyingWriter = encodedTextWriter;
+			
+            return textWriter;
+        }
+
+        public override IFormatProvider FormatProvider => UnderlyingWriter.UnderlyingWriter.FormatProvider;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Write(string value, bool encode) => UnderlyingWriter.Write(value, encode);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Write(StringBuilder value, bool encode) => UnderlyingWriter.Write(value, encode);
+        
+        public override void Write(string value) => UnderlyingWriter.Write(value);
+
+        public override void Write(char value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(int value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(double value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(float value) => UnderlyingWriter.Write(value);
+
+        public override void Write(decimal value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(bool value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(long value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(ulong value) => UnderlyingWriter.Write(value);
+		
+        public override void Write(uint value) => UnderlyingWriter.Write(value);
+
+        public override void Write(object value)
+        {
+            if (value is StringBuilder builder)
+            {
+                UnderlyingWriter.Write(builder);
+                return;
+            }
+
+            UnderlyingWriter.Write(value);
+        }
+
+        public override Encoding Encoding => UnderlyingWriter.Encoding;
+
+        protected override void Dispose(bool disposing) => Pool.Return(this);
+        
+        private readonly struct Policy : IInternalObjectPoolPolicy<EncodedTextWriterWrapper>
+        {
+	        public EncodedTextWriterWrapper Create() => new EncodedTextWriterWrapper();
+
+	        public bool Return(EncodedTextWriterWrapper obj)
+	        {
+		        obj.UnderlyingWriter = default;
+		        return true;
+	        }
+        }
+    }
+}source/Handlebars/Compiler/CompilationContext.cs:12:            EncodedWriter = Expression.Parameter(typeof(EncodedTextWriter).MakeByRefType(), "writer");
+source/Handlebars/Compiler/CompilationContext.cs:21:            EncodedWriter = Expression.Parameter(typeof(EncodedTextWriter).MakeByRefType(), "writer");

@@ -1,0 +1,773 @@
+namespace HandlebarsDotNet.Compiler
+{
+    internal enum HandlebarsExpressionType
+    {
+        StaticExpression = 6000,
+        StatementExpression = 6001,
+        BlockExpression = 6002,
+        HelperExpression = 6003,
+        PathExpression = 6004,
+        IteratorExpression = 6005,
+        PartialExpression = 6007,
+        BoolishExpression = 6008,
+        SubExpression = 6009,
+        HashParameterAssignmentExpression = 6010,
+        HashParametersExpression = 6011,
+        CommentExpression = 6012,
+        BlockParamsExpression = 6013
+    }
+    internal abstract class HandlebarsExpression : Expression
+    {
+        public override Type Type => GetType();
+        public override bool CanReduce { get; } = false;
+        public static HelperExpression Helper(string helperName, bool isBlock, IEnumerable<Expression> arguments, bool isRaw = false)
+        {
+            return new HelperExpression(helperName, isBlock, arguments, isRaw);
+        }
+        public static HelperExpression Helper(string helperName, bool isBlock, bool isRaw = false, IReaderContext context = null)
+        {
+            return new HelperExpression(helperName, isBlock, isRaw, context);
+        }
+        public static BlockHelperExpression BlockHelper(
+            string helperName,
+            IEnumerable<Expression> arguments,
+            BlockParamsExpression blockParams,
+            Expression body,
+            Expression inversion,
+            bool isRaw = false)
+        {
+            return new BlockHelperExpression(helperName, arguments, blockParams, body, inversion, isRaw);
+        }
+        public static PathExpression Path(string path)
+        {
+            return new PathExpression(path);
+        }
+        public static BlockParamsExpression BlockParams(string action, string blockParams)
+        {
+            return new BlockParamsExpression(action, blockParams);
+        }
+        public static StaticExpression Static(string value)
+        {
+            return new StaticExpression(value);
+        }
+        public static StatementExpression Statement(Expression body, bool isEscaped, bool trimBefore, bool trimAfter)
+        {
+            return new StatementExpression(body, isEscaped, trimBefore, trimAfter);
+        }
+        public static IteratorExpression Iterator(
+            string helperName, 
+            Expression sequence,
+            BlockParamsExpression blockParams,
+            Expression template)
+        {
+            return new IteratorExpression(helperName, sequence, blockParams, template, Empty());
+        }
+        public static IteratorExpression Iterator(
+            string helperName, 
+            Expression sequence,
+            BlockParamsExpression blockParams,
+            Expression template,
+            Expression ifEmpty)
+        {
+            return new IteratorExpression(helperName, sequence, blockParams, template, ifEmpty);
+        }
+        public static PartialExpression Partial(Expression partialName)
+        {
+            return Partial(partialName, null);
+        }
+        public static PartialExpression Partial(Expression partialName, Expression argument)
+        {
+            return new PartialExpression(partialName, argument, null);
+        }
+        public static PartialExpression Partial(Expression partialName, Expression argument, Expression fallback)
+        {
+            return new PartialExpression(partialName, argument, fallback);
+        }
+        public static BoolishExpression Boolish(Expression condition)
+        {
+            return new BoolishExpression(condition);
+        }
+        public static SubExpressionExpression SubExpression(Expression expression)
+        {
+            return new SubExpressionExpression(expression);
+        }
+        public static HashParameterAssignmentExpression HashParameterAssignmentExpression(string name)
+        {
+            return new HashParameterAssignmentExpression(name);
+        }
+        public static HashParametersExpression HashParametersExpression(Dictionary<string, Expression> parameters)
+        {
+            return new HashParametersExpression(parameters);
+        }
+        public static CommentExpression Comment(string value)
+        {
+            return new CommentExpression(value);
+        }
+    }
+}
+﻿using System;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BoolishExpression : HandlebarsExpression
+    {
+        public BoolishExpression(Expression condition)
+        {
+            Condition = condition;
+        }
+        public new Expression Condition { get; }
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.BoolishExpression;
+        public override Type Type => typeof(bool);
+    }
+}
+﻿using System;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HelperExpression : HandlebarsExpression
+    {
+        public HelperExpression(string helperName, bool isBlock, IEnumerable<Expression> arguments, bool isRaw = false, IReaderContext context = null)
+            : this(helperName, isBlock, isRaw)
+        {
+            Arguments = arguments;
+            Context = context;
+            IsBlock = isBlock;
+        }
+        public HelperExpression(string helperName, bool isBlock, bool isRaw = false, IReaderContext context = null)
+        {
+            HelperName = helperName;
+            IsRaw = isRaw;
+            Arguments = Enumerable.Empty<Expression>();
+            Context = context;
+            IsBlock = isBlock;
+        }
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.HelperExpression;
+        public override Type Type => typeof(void);
+        public string HelperName { get; }
+        public bool IsRaw { get; }
+        public bool IsBlock { get; set; }
+        public IEnumerable<Expression> Arguments { get; }
+        public IReaderContext Context { get; }
+    }
+}
+﻿using System.Linq.Expressions;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialExpression : HandlebarsExpression
+    {
+        public PartialExpression(Expression partialName, Expression argument, Expression fallback)
+        {
+            PartialName = partialName;
+            Argument = argument;
+            Fallback = fallback;
+        }
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.PartialExpression;
+        public Expression PartialName { get; }
+        public Expression Argument { get; }
+        public Expression Fallback { get; }
+    }
+}
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HashParametersExpression : HandlebarsExpression
+    {
+        public Dictionary<string, Expression> Parameters { get; }
+        public HashParametersExpression(Dictionary<string, Expression> parameters)
+        {
+            Parameters = parameters;
+        }
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.HashParametersExpression;
+        public override Type Type => typeof(HashParameterDictionary);
+    }
+}
+﻿using System;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class StatementExpression : HandlebarsExpression
+    {
+        public StatementExpression(Expression body, bool isEscaped, bool trimBefore, bool trimAfter)
+        {
+            Body = body;
+            IsEscaped = isEscaped;
+            TrimBefore = trimBefore;
+            TrimAfter = trimAfter;
+        }
+        public Expression Body { get; }
+        public bool IsEscaped { get; }
+        public bool TrimBefore { get; }
+        public bool TrimAfter { get; }
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.StatementExpression;
+        public override Type Type => Body.Type;
+    }
+}﻿using System.Linq.Expressions;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BlockHelperExpression : HelperExpression
+    {
+        public BlockHelperExpression(
+            string helperName,
+            IEnumerable<Expression> arguments,
+            Expression body,
+            Expression inversion,
+            bool isRaw = false)
+            : this(helperName, arguments, BlockParamsExpression.Empty(), body, inversion, isRaw)
+        {
+        }
+        public BlockHelperExpression(
+            string helperName,
+            IEnumerable<Expression> arguments,
+            BlockParamsExpression blockParams,
+            Expression body,
+            Expression inversion,
+            bool isRaw = false)
+            : base(helperName, true, arguments, isRaw)
+        {
+            Body = body;
+            Inversion = inversion;
+            BlockParams = blockParams;
+            IsBlock = true;
+        }
+        public Expression Body { get; }
+        public Expression Inversion { get; }
+        public new BlockParamsExpression BlockParams { get; }
+        public override ExpressionType NodeType => (ExpressionType) HandlebarsExpressionType.BlockExpression;
+    }
+}
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HandlebarsExpressionVisitor : ExpressionVisitor
+    {
+        public override Expression Visit(Expression exp)
+        {
+            if (exp == null)
+            {
+                return null;
+            }
+            switch ((HandlebarsExpressionType)exp.NodeType)
+            {
+                case HandlebarsExpressionType.StatementExpression:
+                    return VisitStatementExpression((StatementExpression)exp);
+                case HandlebarsExpressionType.StaticExpression:
+                    return VisitStaticExpression((StaticExpression)exp);
+                case HandlebarsExpressionType.HelperExpression:
+                    return VisitHelperExpression((HelperExpression)exp);
+                case HandlebarsExpressionType.BlockExpression:
+                    return VisitBlockHelperExpression((BlockHelperExpression)exp);
+                case HandlebarsExpressionType.HashParameterAssignmentExpression:
+                    return exp;
+                case HandlebarsExpressionType.HashParametersExpression:
+                    return VisitHashParametersExpression((HashParametersExpression)exp);
+                case HandlebarsExpressionType.PathExpression:
+                    return VisitPathExpression((PathExpression)exp);
+                case HandlebarsExpressionType.IteratorExpression:
+                    return VisitIteratorExpression((IteratorExpression)exp);
+                case HandlebarsExpressionType.PartialExpression:
+                    return VisitPartialExpression((PartialExpression)exp);
+                case HandlebarsExpressionType.BoolishExpression:
+                    return VisitBoolishExpression((BoolishExpression)exp);
+                case HandlebarsExpressionType.SubExpression:
+                    return VisitSubExpression((SubExpressionExpression)exp);
+                default:
+                    return base.Visit(exp);
+            }
+        }
+        protected virtual Expression VisitStatementExpression(StatementExpression sex)
+        {
+            Expression body = Visit(sex.Body);
+            if (body != sex.Body)
+            {
+                return HandlebarsExpression.Statement(body, sex.IsEscaped, sex.TrimBefore, sex.TrimAfter);
+            }
+            return sex;
+        }
+        protected virtual Expression VisitPathExpression(PathExpression pex)
+        {
+            return pex;
+        }
+        protected virtual Expression VisitHelperExpression(HelperExpression hex)
+        {
+            var arguments = VisitExpressionList(hex.Arguments);
+            if (!Equals(arguments, hex.Arguments))
+            {
+                return HandlebarsExpression.Helper(hex.HelperName, hex.IsBlock, arguments, hex.IsRaw);
+            }
+            return hex;
+        }
+        protected virtual Expression VisitBlockHelperExpression(BlockHelperExpression bhex)
+        {
+            var arguments = VisitExpressionList(bhex.Arguments);
+            // Don't visit Body/Inversion - they will be compiled separately
+            if (arguments != bhex.Arguments)
+            {
+                return HandlebarsExpression.BlockHelper(bhex.HelperName, arguments, bhex.BlockParams, bhex.Body, bhex.Inversion, bhex.IsRaw);
+            }
+            return bhex;
+        }
+        protected virtual Expression VisitStaticExpression(StaticExpression stex)
+        {
+            return stex;
+        }
+        protected virtual Expression VisitIteratorExpression(IteratorExpression iex)
+        {
+            Expression sequence = Visit(iex.Sequence);
+            // Don't visit Template/IfEmpty - they will be compiled separately
+            if (sequence != iex.Sequence)
+            {
+                return HandlebarsExpression.Iterator(iex.HelperName, sequence, iex.BlockParams, iex.Template, iex.IfEmpty);
+            }
+            return iex;
+        }
+        protected virtual Expression VisitPartialExpression(PartialExpression pex)
+        {
+            Expression partialName = Visit(pex.PartialName);
+            Expression argument = Visit(pex.Argument);
+            // Don't visit Fallback - it will be compiled separately
+            if (partialName != pex.PartialName
+                || argument != pex.Argument)
+            {
+                return HandlebarsExpression.Partial(partialName, argument, pex.Fallback);
+            }
+            return pex;
+        }
+        protected virtual Expression VisitBoolishExpression(BoolishExpression bex)
+        {
+            Expression condition = Visit(bex.Condition);
+            if (condition != bex.Condition)
+            {
+                return HandlebarsExpression.Boolish(condition);
+            }
+            return bex;
+        }
+        protected virtual Expression VisitSubExpression(SubExpressionExpression subex)
+        {
+            Expression expression = Visit(subex.Expression);
+            if (expression != subex.Expression)
+            {
+                return HandlebarsExpression.SubExpression(expression);
+            }
+            return subex;
+        }
+        protected virtual Expression VisitHashParametersExpression(HashParametersExpression hpex)
+        {
+            var parameters = new Dictionary<string, Expression>();
+            bool parametersChanged = false;
+            foreach (string key in hpex.Parameters.Keys)
+            {
+                Expression value = Visit(hpex.Parameters[key]);
+                parameters.Add(key, value);
+                if (value != hpex.Parameters[key])
+                {
+                    parametersChanged = true;
+                }
+            }
+            if (parametersChanged)
+            {
+                return HandlebarsExpression.HashParametersExpression(parameters);
+            }
+            return hpex;
+        }
+        private IEnumerable<Expression> VisitExpressionList(IEnumerable<Expression> original)
+        {
+            if (original == null) return null;
+            var originalAsList = original as IReadOnlyList<Expression> ?? original.ToArray();
+            List<Expression> list = null;
+            for (int index = 0; index < originalAsList.Count; index++)
+            {
+                var p = Visit(originalAsList[index]);
+                if (list != null)
+                {
+                    list.Add(p);
+                    continue;
+                }
+                if (p == originalAsList[index]) continue;
+                list = new List<Expression>(originalAsList.Count);
+                for (var j = 0; j < index; j++)
+                {
+                    list.Add(originalAsList[j]);
+                }
+                list.Add(p);
+            }
+            return list?.ToArray() ?? originalAsList;
+        }
+    }
+}
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HashParameterBinder : HandlebarsExpressionVisitor
+    {
+        protected override Expression VisitHashParametersExpression(HashParametersExpression hpex)
+        {
+            var addMethod = typeof(HashParameterDictionary).GetMethod("Add", new[] { typeof(string), typeof(object) });
+            var elementInits = new List<ElementInit>();
+            foreach (var parameter in hpex.Parameters)
+            {
+                elementInits.Add(Expression.ElementInit(
+                    addMethod,
+                    Expression.Constant(parameter.Key),
+                    Visit(parameter.Value)));
+            }
+            return Expression.ListInit(
+                Expression.New(typeof(HashParameterDictionary).GetConstructor(new Type[0])),
+                elementInits);
+        }
+    }
+}
+namespace HandlebarsDotNet.Compiler
+{
+    public class HashParameterDictionary : Dictionary<string, object>
+    {
+        internal static readonly IReadOnlyDictionary<string, object> Empty = new HashParameterDictionary();
+        public HashParameterDictionary()
+            :base(StringComparer.OrdinalIgnoreCase)
+        {
+        }
+    }
+}using System;
+namespace HandlebarsDotNet
+{
+    public readonly struct Arguments : IEquatable<Arguments>, IEnumerable<object>
+    {
+        private readonly object[] _array;
+        private readonly bool _useArray;
+        private readonly object _element0;
+        private readonly object _element1;
+        private readonly object _element2;
+        private readonly object _element3;
+        private readonly object _element4;
+        private readonly object _element5;
+        public readonly int Length;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Arguments(int dummy = 0) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = null;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = dummy;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 1;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 2;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 3;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3, object arg4) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = arg4;
+            _element4 = null;
+            _element5 = null;
+            Length = 4;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3, object arg4, object arg5) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = arg4;
+            _element4 = arg5;
+            _element5 = null;
+            Length = 5;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2, object arg3, object arg4, object arg5, object arg6) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+            _element2 = arg3;
+            _element3 = arg4;
+            _element4 = arg5;
+            _element5 = arg6;
+            Length = 6;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object[] args) : this()
+        {
+            _useArray = true;
+            _array = args;
+            Length = args.Length;
+            _element0 = null;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IEnumerator<object> GetEnumerator() => Enumerator.Create(this);
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IEnumerable<object> AsEnumerable() => new Enumerable(this);
+        public IReadOnlyDictionary<string, object> Hash
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if (Length == 0) return HashParameterDictionary.Empty;
+                return this[Length - 1] as HashParameterDictionary ?? HashParameterDictionary.Empty;
+            }
+        }
+        public object this[int index]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                if (index < 0 || index >= Length) Throw.IndexOutOfRangeException();
+                if(_useArray) return _array[index];
+                return index switch
+                {
+                    0 => _element0,
+                    1 => _element1,
+                    2 => _element2,
+                    3 => _element3,
+                    4 => _element4,
+                    5 => _element5,
+                    _ => Throw.IndexOutOfRangeException()
+                };
+            }
+        }
+        public object this[string name]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Hash?[name];
+        }
+        [Pure]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public T At<T>(in int index)
+        {
+            var obj = this[index];
+            if (obj is null) return default;
+            if (obj is T value) return value;
+            var converter = TypeDescriptor.GetConverter(obj.GetType());
+            return (T) converter.ConvertTo(obj, typeof(T));
+        }
+        public static implicit operator Arguments(object[] array)
+        {
+            return array.Length == 0 
+                ? new Arguments(0) 
+                : new Arguments(array);
+        }
+        public bool Equals(Arguments other)
+        {
+            if (_useArray && _useArray == other._useArray)
+            {
+                if (Length != other.Length || _array.Length != other._array.Length) return false;
+                for (int i = 0; i < _array.Length; i++)
+                {
+                    if (!_array[i].Equals(other._array[i])) return false;
+                }
+                return true;
+            }
+            return Length == other.Length
+                   && Equals(_element0, other._element0)
+                   && Equals(_element1, other._element1)
+                   && Equals(_element2, other._element2)
+                   && Equals(_element3, other._element3)
+                   && Equals(_element4, other._element4)
+                   && Equals(_element5, other._element5);
+        }
+        public override bool Equals(object obj)
+        {
+            return obj is Arguments other && Equals(other);
+        }
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hashCode = Length;
+                using var enumerator = GetEnumerator();
+                while (enumerator.MoveNext())
+                {
+                    hashCode = (hashCode * 397) ^ (enumerator.Current?.GetHashCode() ?? 0);
+                }
+                return hashCode;
+            }
+        }
+        private sealed class Enumerable : IEnumerable<object>
+        {
+            private readonly Arguments _arguments;
+            public Enumerable(in Arguments arguments) => _arguments = arguments;
+            public IEnumerator<object> GetEnumerator() => Enumerator.Create(_arguments);
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+        private sealed class Enumerator : IEnumerator<object>
+        {
+            private static readonly InternalObjectPool<Enumerator, Policy> Pool = new InternalObjectPool<Enumerator, Policy>(new Policy());
+            public static Enumerator Create(in Arguments arguments)
+            {
+                var enumerator = Pool.Get();
+                enumerator._index = -1;
+                enumerator._arguments = arguments;
+                return enumerator;
+            }
+            private Arguments _arguments;
+            private int _index;
+            private Enumerator()
+            {
+            }
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool MoveNext() => ++_index < _arguments.Length;
+            public void Reset() => _index = -1;
+            public object Current
+            {
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                get
+                {
+                    if (_index == -1) return null;
+                    if(_arguments._useArray) return _arguments._array[_index];
+                    return _index switch
+                    {
+                        0 => _arguments._element0,
+                        1 => _arguments._element1,
+                        2 => _arguments._element2,
+                        3 => _arguments._element3,
+                        4 => _arguments._element4,
+                        5 => _arguments._element5,
+                        _ => Throw.IndexOutOfRangeException()
+                    };
+                }
+            }
+            public void Dispose()
+            {
+                _arguments = new Arguments();
+                Pool.Return(this);
+            }
+            private struct Policy : IInternalObjectPoolPolicy<Enumerator>
+            {
+                public Enumerator Create() => new Enumerator();
+                public bool Return(Enumerator item)
+                {
+                    item.Reset();
+                    return true;
+                }
+            }
+        }
+        private static class Throw
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static object IndexOutOfRangeException(string message = null) => throw new IndexOutOfRangeException(message);
+        }
+    }
+}﻿using HandlebarsDotNet.Compiler;
+namespace HandlebarsDotNet.Decorators
+{
+    internal sealed class InlineBlockDecoratorDescriptor : IDecoratorDescriptor<BlockDecoratorOptions>
+    {
+        public TemplateDelegate Invoke(in TemplateDelegate function, in BlockDecoratorOptions options, in Context context, in Arguments arguments)
+        {
+            if (arguments.Length != 1)
+            {
+                throw new HandlebarsRuntimeException("{{*inline}} helper must have exactly one argument");
+            }
+            var bindingContext = options.Frame;
+            if(arguments[0] is not string key) throw new HandlebarsRuntimeException("Inline argument is not valid");
+            //Inline partials cannot use the Handlebars.RegisterTemplate method
+            //because it is static and therefore app-wide. To prevent collisions
+            //this helper will add the compiled partial to a dicionary
+            //that is passed around in the context without fear of collisions.
+            var template = options.OriginalTemplate;
+            bindingContext.InlinePartialTemplates.AddOrReplace(key, (writer, c) =>
+            {
+                template(writer, c);
+            });
+            return function;
+        }
+        public PathInfo Name { get; } = "*inline";
+    }
+}using System;
+namespace HandlebarsDotNet.Compiler
+{
+    internal class ExpressionScopeConverter : TokenConverter
+    {
+        private static readonly ExpressionScopeConverter Converter = new ExpressionScopeConverter();
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+        private ExpressionScopeConverter()
+        {
+        }
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+                var startExpression = item as StartExpressionToken;
+                if (startExpression == null)
+                {
+                    yield return item;
+                    continue;
+                }
+                var possibleBody = GetNext(enumerator);
+                if (!(possibleBody is Expression))
+                {
+                    throw new HandlebarsCompilerException($"Token '{possibleBody}' could not be converted to an expression");
+                }
+                if (!(GetNext(enumerator) is EndExpressionToken endExpression))
+                {
+                    throw new HandlebarsCompilerException("Handlebars statement was not reduced to a single expression");
+                }
+                if (endExpression.IsEscaped != startExpression.IsEscaped)
+                {
+                    throw new HandlebarsCompilerException("Starting and ending handlebars do not match", endExpression.Context);
+                }
+                yield return HandlebarsExpression.Statement(
+                    (Expression) possibleBody,
+                    startExpression.IsEscaped,
+                    startExpression.TrimPreceedingWhitespace,
+                    endExpression.TrimTrailingWhitespace);
+            }
+        }
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}

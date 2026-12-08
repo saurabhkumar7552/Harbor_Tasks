@@ -1,0 +1,267 @@
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct Context
+    {
+        private readonly DeferredValue<BindingContext, ObjectDescriptor> _descriptor;
+        
+        public readonly object Value;
+
+        public Context(BindingContext context)
+        {
+            Value = context.Value;
+            _descriptor = context.Descriptor;
+        }
+        
+        public Context(BindingContext context, object value)
+        {
+            Value = value;
+            _descriptor = context.Descriptor;
+        }
+
+        public IEnumerable<ChainSegment> Properties => 
+            _descriptor.Value
+                .GetProperties(_descriptor.Value, Value)
+                .OfType<object>()
+                .Select(o => ChainSegment.Create(o));
+
+        public object this[ChainSegment segment] =>
+            _descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var value) 
+                ? value 
+                : null;
+
+        public T GetValue<T>(ChainSegment segment)
+        {
+            if (!_descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var obj)) return default;
+            if (obj is T value) return value;
+
+            var converter = TypeDescriptor.GetConverter(obj.GetType());
+            return (T) converter.ConvertTo(obj, typeof(T));
+        }
+    }
+}﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Contains properties accessible withing <see cref="HandlebarsBlockHelper"/> function 
+    /// </summary>
+    public readonly struct BlockHelperOptions : IHelperOptions
+    {
+        internal readonly TemplateDelegate OriginalTemplate;
+        internal readonly TemplateDelegate OriginalInverse;
+        
+        public BindingContext Frame { get; }
+        
+        public readonly ChainSegment[] BlockVariables;
+
+        internal BlockHelperOptions(
+            PathInfo name,
+            TemplateDelegate template,
+            TemplateDelegate inverse,
+            ChainSegment[] blockParamsValues,
+            BindingContext frame
+        )
+        {
+            Name = name;
+            OriginalTemplate = template;
+            OriginalInverse = inverse;
+            Frame = frame;
+            BlockVariables = blockParamsValues;
+        }
+        
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Template()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalTemplate(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalTemplate(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalTemplate(writer, frame);
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, in Context context) => Template(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, BindingContext context) => OriginalTemplate(writer, context);
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Inverse()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalInverse(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalInverse(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalInverse(writer, frame);
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, in Context context) => Inverse(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, BindingContext context) => OriginalInverse(writer, context);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+    }
+}
+
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct HelperOptions : IHelperOptions
+    {
+        public BindingContext Frame { get; }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public HelperOptions(PathInfo name, BindingContext frame)
+        {
+            Frame = frame;
+            Name = name;
+        }
+
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+    }
+}using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    public sealed partial class BindingContext
+    {
+        private static readonly BindingContextPool Pool = new BindingContextPool();
+
+        internal static BindingContext Create(ICompiledHandlebarsConfiguration configuration, object value)
+        {
+            return Pool.CreateContext(configuration, value, null, null);
+        }
+
+        internal static BindingContext Create(ICompiledHandlebarsConfiguration configuration, object value, BindingContext parent,
+            TemplateDelegate partialBlockTemplate)
+        {
+            return Pool.CreateContext(configuration, value, parent, partialBlockTemplate);
+        }
+        
+        public void Dispose() => Pool.Return(this);
+        
+        private class BindingContextPool : InternalObjectPool<BindingContext, BindingContextPool.BindingContextPolicy>
+        {
+            public BindingContextPool() : base(new BindingContextPolicy())
+            {
+            }
+            
+            public BindingContext CreateContext(ICompiledHandlebarsConfiguration configuration, object value, BindingContext parent, TemplateDelegate partialBlockTemplate)
+            {
+                var context = Get();
+                context.Configuration = configuration;
+                context.Value = value;
+                context.ParentContext = parent;
+                context.PartialBlockTemplate = partialBlockTemplate;
+                context.PartialDepth = parent?.PartialDepth ?? 0;
+
+                context.Initialize();
+
+                return context;
+            }
+
+            internal struct BindingContextPolicy : IInternalObjectPoolPolicy<BindingContext>
+            {
+                public BindingContext Create() => new BindingContext();
+
+                public bool Return(BindingContext item)
+                {
+                    item.Root = null;
+                    item.Value = null;
+                    item.ParentContext = null;
+                    item.PartialBlockTemplate = null;
+                    item.InlinePartialTemplates.Clear();
+                    item.Helpers.Clear();
+                    item.BlockHelpers.Clear();
+                    item.Bag.Clear();
+
+                    item.BlockParamsObject.OptionalClear();
+                    item.ContextDataObject.OptionalClear();
+                    
+                    item.Descriptor.Reset();
+
+                    return true;
+                }
+            }
+        }
+    }
+}

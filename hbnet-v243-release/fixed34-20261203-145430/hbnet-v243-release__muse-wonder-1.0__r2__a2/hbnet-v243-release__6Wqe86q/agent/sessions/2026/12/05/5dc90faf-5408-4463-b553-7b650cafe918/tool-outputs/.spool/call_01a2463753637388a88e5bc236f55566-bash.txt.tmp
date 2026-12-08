@@ -1,0 +1,151 @@
+        
+        [Fact]
+        public void BasicBlockPartialWithArgumentAndWhitespace()
+        {
+            string source = "Hello, {{#> person2 arg='Todd'}}friend{{/person2}}!";
+
+            var handlebars = Handlebars.Create();
+            var template = handlebars.Compile (source);
+
+            var data = new {
+                firstName = "Pete",
+                lastName = "Jones"
+            };
+
+            var result1 = template (data);
+            Assert.Equal ("Hello, friend!", result1);
+
+            var partialSource = "{{arg}}";
+            using (var reader = new StringReader (partialSource)) {
+                var partialTemplate = handlebars.Compile (reader);
+                handlebars.RegisterTemplate ("person2", partialTemplate);
+            }
+
+            var result2 = template (data);
+            Assert.Equal ("Hello, Todd!", result2);
+        }
+
+        [Fact]
+        public void BlockPartialWithSpecialNamedPartial()
+        {
+            string source = "Well, {{#>myPartial}}some test{{/myPartial}} !";
+
+            var template = Handlebars.Compile(source);
+
+            var partialSource = "this is {{> @partial-block }} content";
+            using (var reader = new StringReader(partialSource)) {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("myPartial", partialTemplate);
+            }
+
+            var data = new { };
+            var result = template(data);
+
+            Assert.Equal("Well, this is some test content !", result);
+        }
+
+        [Fact]
+        public void BlockPartialWithNestedSpecialNamedPartial()
+        {
+            string source = "Well, {{#>partial1}}some test{{/partial1}} !";
+
+            var template = Handlebars.Compile(source);
+
+            var partialSource1 = "this is {{> @partial-block }} content {{#>partial2}}works{{/partial2}} {{lastName}}";
+            using (var reader = new StringReader(partialSource1))
+            {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("partial1", partialTemplate);
+            }
+
+            var partialSource2 = "that {{> @partial-block}} great {{firstName}}";
+            using (var reader = new StringReader(partialSource2))
+            {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("partial2", partialTemplate);
+            }
+
+            var data = new {
+                firstName = "Pete",
+                lastName = "Jones"
+            };
+            var result = template(data);
+
+            Assert.Equal("Well, this is some test content that works great Pete Jones !", result);
+        }
+
+        [Fact]
+        public void BlockPartialWithNestedSpecialNamedPartial2()
+        {
+            string source = "A {{#>partial1}} B {{#>partial2}} {{VarC}} {{/partial2}} D {{/partial1}} E";
+
+            var template = Handlebars.Compile(source);
+
+            var partialSource1 = "1 {{> @partial-block }} 2";
+            using (var reader = new StringReader(partialSource1))
+            {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("partial1", partialTemplate);
+            }
+
+            var partialSource2 = "3 {{> @partial-block }} 4";
+            using (var reader = new StringReader(partialSource2))
+            {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("partial2", partialTemplate);
+            }
+
+            var data = new { VarC = "C" };
+            var result = template(data);
+
+            Assert.Equal("A 1  B 3  C  4 D  2 E", result);
+        }
+
+        [Fact]
+        public void RecursionUnboundedBlockPartialWithSpecialNamedPartial()
+        {
+            string source = "{{#>myPartial}}{{>myPartial}}{{/myPartial}}";
+
+            var template = Handlebars.Compile(source);
+
+            var partialSource = "{{> @partial-block }}";
+            using (var reader = new StringReader(partialSource))
+            {
+                var partialTemplate = Handlebars.Compile(reader);
+                Handlebars.RegisterTemplate("myPartial", partialTemplate);
+            }
+
+            string Result() => template(null);
+            var ex = Assert.Throws<HandlebarsRuntimeException>(Result);
+            Assert.Equal("Runtime error while rendering partial 'myPartial', see inner exception for more information", ex.Message);
+            ex = Assert.IsType<HandlebarsRuntimeException>(ex.InnerException);
+            Assert.Equal("Runtime error while rendering partial 'myPartial', see inner exception for more information", ex.Message);
+            ex = Assert.IsType<HandlebarsRuntimeException>(ex.InnerException);
+            Assert.Equal("Referenced partial name @partial-block could not be resolved", ex.Message);
+            Assert.Null(ex.InnerException);
+        }
+
+        [Fact]
+        public void TemplateWithSpecialNamedPartial()
+        {
+            string source = "Single template referencing {{> @partial-block }} should throw runtime exception";
+
+            var template = Handlebars.Compile(source);
+
+            var data = new {};
+
+            var ex = Assert.Throws<HandlebarsRuntimeException>(() => template(data));
+            Assert.Equal("Referenced partial name @partial-block could not be resolved", ex.Message);
+        }
+
+        public class TestMissingPartialTemplateHandler : IMissingPartialTemplateHandler
+        {
+            public void Handle(ICompiledHandlebarsConfiguration configuration, string partialName, in EncodedTextWriter textWriter)
+            {
+                textWriter.Write($"Partial Not Found: {partialName}");
+            }
+        }
+
+        [Fact]
+        public void MissingPartialTemplateHandler()
+        {

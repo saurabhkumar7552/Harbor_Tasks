@@ -1,0 +1,162 @@
+﻿using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Decorators
+{
+    internal sealed class InlineBlockDecoratorDescriptor : IDecoratorDescriptor<BlockDecoratorOptions>
+    {
+        public TemplateDelegate Invoke(in TemplateDelegate function, in BlockDecoratorOptions options, in Context context, in Arguments arguments)
+        {
+            if (arguments.Length != 1)
+            {
+                throw new HandlebarsRuntimeException("{{*inline}} helper must have exactly one argument");
+            }
+
+            var bindingContext = options.Frame;
+            
+            if(arguments[0] is not string key) throw new HandlebarsRuntimeException("Inline argument is not valid");
+            
+            //Inline partials cannot use the Handlebars.RegisterTemplate method
+            //because it is static and therefore app-wide. To prevent collisions
+            //this helper will add the compiled partial to a dicionary
+            //that is passed around in the context without fear of collisions.
+            var template = options.OriginalTemplate;
+            bindingContext.InlinePartialTemplates.AddOrReplace(key, (writer, c) =>
+            {
+                template(writer, c);
+            });
+
+            return function;
+        }
+
+        public PathInfo Name { get; } = "*inline";
+    }
+}using System;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public class HashParameterDictionary : Dictionary<string, object>
+    {
+        internal static readonly IReadOnlyDictionary<string, object> Empty = new HashParameterDictionary();
+        
+        public HashParameterDictionary()
+            :base(StringComparer.OrdinalIgnoreCase)
+        {
+            
+        }
+    }
+}﻿using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialExpression : HandlebarsExpression
+    {
+        public PartialExpression(Expression partialName, Expression argument, Expression fallback)
+        {
+            PartialName = partialName;
+            Argument = argument;
+            Fallback = fallback;
+        }
+
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.PartialExpression;
+
+        public Expression PartialName { get; }
+
+        public Expression Argument { get; }
+
+        public Expression Fallback { get; }
+    }
+}
+
+﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Contains properties accessible withing <see cref="HandlebarsBlockDecorator"/> function 
+    /// </summary>
+    public readonly struct BlockDecoratorOptions : IDecoratorOptions
+    {
+        internal readonly TemplateDelegate OriginalTemplate;
+
+        public BindingContext Frame { get; }
+        
+        public readonly ChainSegment[] BlockVariables;
+
+        internal BlockDecoratorOptions(
+            PathInfo name,
+            TemplateDelegate template,
+            ChainSegment[] blockParamsValues,
+            BindingContext frame)
+        {
+            Name = name;
+            OriginalTemplate = template;
+            Frame = frame;
+            BlockVariables = blockParamsValues;
+        }
+        
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Template()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalTemplate(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalTemplate(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalTemplate(writer, frame);
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, in Context context) => Template(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, BindingContext context) => OriginalTemplate(writer, context);
+        
+        IIndexed<string, IHelperDescriptor<HelperOptions>> IHelpersRegistry.GetHelpers() => Frame.Helpers;
+
+        IIndexed<string, IHelperDescriptor<BlockHelperOptions>> IHelpersRegistry.GetBlockHelpers() => Frame.BlockHelpers;
+    }
+}

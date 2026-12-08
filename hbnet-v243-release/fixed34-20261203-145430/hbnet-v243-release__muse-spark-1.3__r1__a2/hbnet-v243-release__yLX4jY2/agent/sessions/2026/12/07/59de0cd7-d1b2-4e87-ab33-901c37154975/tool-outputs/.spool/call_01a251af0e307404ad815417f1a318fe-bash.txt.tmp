@@ -1,0 +1,241 @@
+using System.Collections.Generic;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Linq;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class HashParameterConverter : TokenConverter
+    {
+        private static readonly HashParameterConverter Converter = new HashParameterConverter();
+
+        public static IEnumerable<object> Convert(IEnumerable<object> sequence)
+        {
+            return Converter.ConvertTokens(sequence).ToList();
+        }
+
+        private HashParameterConverter() { }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var enumerator = sequence.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var item = enumerator.Current;
+
+                while (item is WordExpressionToken word)
+                {
+                    item = GetNext(enumerator);
+                    if (item is AssignmentToken)
+                    {
+                        yield return HandlebarsExpression.HashParameterAssignmentExpression(word.Value);
+                        item = GetNext(enumerator);
+                    }
+                    else
+                    {
+                        yield return word;
+                    }
+                }
+
+                yield return item;
+            }
+        }
+
+        private static object GetNext(IEnumerator<object> enumerator)
+        {
+            enumerator.MoveNext();
+            return enumerator.Current;
+        }
+    }
+}
+
+﻿using System;
+using System.Linq.Expressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BoolishExpression : HandlebarsExpression
+    {
+        public BoolishExpression(Expression condition)
+        {
+            Condition = condition;
+        }
+
+        public new Expression Condition { get; }
+
+        public override ExpressionType NodeType => (ExpressionType)HandlebarsExpressionType.BoolishExpression;
+
+        public override Type Type => typeof(bool);
+    }
+}
+
+﻿using System.Linq.Expressions;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class BlockHelperExpression : HelperExpression
+    {
+        public BlockHelperExpression(
+            string helperName,
+            IEnumerable<Expression> arguments,
+            Expression body,
+            Expression inversion,
+            bool isRaw = false)
+            : this(helperName, arguments, BlockParamsExpression.Empty(), body, inversion, isRaw)
+        {
+        }
+        
+        public BlockHelperExpression(
+            string helperName,
+            IEnumerable<Expression> arguments,
+            BlockParamsExpression blockParams,
+            Expression body,
+            Expression inversion,
+            bool isRaw = false)
+            : base(helperName, true, arguments, isRaw)
+        {
+            Body = body;
+            Inversion = inversion;
+            BlockParams = blockParams;
+            IsBlock = true;
+        }
+
+        public Expression Body { get; }
+
+        public Expression Inversion { get; }
+
+        public new BlockParamsExpression BlockParams { get; }
+
+        public override ExpressionType NodeType => (ExpressionType) HandlebarsExpressionType.BlockExpression;
+    }
+}
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics.Contracts;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Mimics <see cref="Array"/> behavior however in most cases does not require memory allocation. 
+    /// </summary>
+    public readonly struct Arguments : IEquatable<Arguments>, IEnumerable<object>
+    {
+        private readonly object[] _array;
+        private readonly bool _useArray;
+
+        private readonly object _element0;
+        private readonly object _element1;
+        private readonly object _element2;
+        private readonly object _element3;
+        private readonly object _element4;
+        private readonly object _element5;
+        
+        public readonly int Length;
+
+        /// <summary>
+        /// Ctor used to bypass struct limitations
+        /// </summary>
+        /// <param name="dummy">Should always by 0</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Arguments(int dummy = 0) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = null;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = dummy;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = null;
+            _element2 = null;
+            _element3 = null;
+            _element4 = null;
+            _element5 = null;
+            Length = 1;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Arguments(object arg1, object arg2) : this()
+        {
+            _useArray = false;
+            _array = null;
+            _element0 = arg1;
+            _element1 = arg2;
+===
+﻿using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class StaticReplacer : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+
+        public StaticReplacer(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitStaticExpression(StaticExpression stex)
+        {
+            var writer = CompilationContext.Args.EncodedWriter;
+            var value = Arg(stex.Value);
+            
+            return writer.Call(o => o.Write(value, false));
+        }
+    }
+}
+
+﻿using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class UnencodedStatementVisitor : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+
+        public UnencodedStatementVisitor(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+
+        protected override Expression VisitStatementExpression(StatementExpression sex)
+        {
+            if (!sex.IsEscaped)
+            {
+                var writer = CompilationContext.Args.EncodedWriter;
+                var suppressEncoding = writer.Property(o => o.SuppressEncoding);
+                
+                return Block()
+                    .Parameter<bool>(out var existingValue)
+                    .Line(existingValue.Assign(suppressEncoding))
+                    .Line(suppressEncoding.Assign(true))
+                    .Line(sex)
+                    .Line(suppressEncoding.Assign(existingValue));
+            }
+
+            return sex;
+        }
+    }
+}
+

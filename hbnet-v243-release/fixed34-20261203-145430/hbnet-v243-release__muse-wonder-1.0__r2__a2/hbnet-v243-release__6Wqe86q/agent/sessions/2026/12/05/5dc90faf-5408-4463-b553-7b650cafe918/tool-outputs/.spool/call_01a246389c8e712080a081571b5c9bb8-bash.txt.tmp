@@ -1,0 +1,208 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace HandlebarsDotNet.IO
+{
+    public class CollectionFormatterProvider : IFormatterProvider
+    {
+        private static readonly Type CollectionFormatterType = typeof(CollectionFormatter<,>);
+        private static readonly Type CollectionType = typeof(ICollection<>);
+
+        public bool TryCreateFormatter(Type type, out IFormatter formatter)
+        {
+            if (!type.GetTypeInfo().IsClass || !type.IsAssignableToGenericType(CollectionType, out var genericType))
+            {
+                formatter = null;
+                return false;
+            }
+
+            var genericTypeArgument = genericType.GetGenericArguments()[0];
+            var targetType = CollectionFormatterType.MakeGenericType(genericTypeArgument, type);
+            formatter = (IFormatter) Activator.CreateInstance(targetType);
+            return true;
+        }
+        
+        private class CollectionFormatter<TValue, TCollection> : IFormatter
+            where TCollection: class, ICollection<TValue>
+        {
+            public void Format<T>(T value, in EncodedTextWriter writer)
+            {
+                var index = 0;
+                var collection = value as TCollection;
+                var lastIndex = collection!.Count - 1;
+                using var enumerator = collection.GetEnumerator();
+                while (enumerator.MoveNext())
+                {
+                    writer.Write(enumerator.Current);
+                    if (index != lastIndex)
+                    {
+                        writer.Write(",", false);
+                    }
+
+                    ++index;
+                }   
+            }
+        }
+    }
+}using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+namespace HandlebarsDotNet.IO
+{
+    public class ReadOnlyCollectionFormatterProvider : IFormatterProvider
+    {
+        private static readonly Type CollectionFormatterType = typeof(ReadOnlyCollectionFormatter<,>);
+        private static readonly Type CollectionType = typeof(IReadOnlyCollection<>);
+
+        public bool TryCreateFormatter(Type type, out IFormatter formatter)
+        {
+            if (!type.GetTypeInfo().IsClass || !type.IsAssignableToGenericType(CollectionType, out var genericType))
+            {
+                formatter = null;
+                return false;
+            }
+
+            var genericTypeArgument = genericType.GetGenericArguments()[0];
+            var targetType = CollectionFormatterType.MakeGenericType(genericTypeArgument, type);
+            formatter = (IFormatter) Activator.CreateInstance(targetType);
+            return true;
+        }
+        
+        private class ReadOnlyCollectionFormatter<TValue, TCollection> : IFormatter
+            where TCollection: class, IReadOnlyCollection<TValue>
+        {
+            public void Format<T>(T value, in EncodedTextWriter writer)
+            {
+                var index = 0;
+                var collection = value as TCollection;
+                var lastIndex = collection!.Count - 1;
+                using var enumerator = collection.GetEnumerator();
+                while (enumerator.MoveNext())
+                {
+                    writer.Write(enumerator.Current);
+                    if (index != lastIndex)
+                    {
+                        writer.Write(",", false);
+                    }
+
+                    ++index;
+                }
+            }
+        }
+    }
+}using System;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.IO.Formatters.DefaultFormatters;
+
+namespace HandlebarsDotNet.IO
+{
+    public class DefaultFormatterProvider : IFormatterProvider
+    {
+        private static readonly DictionarySlim<Type, IFormatter, ReferenceEqualityComparer<Type>> Formatters = 
+            new DictionarySlim<Type, IFormatter, ReferenceEqualityComparer<Type>>(12, new ReferenceEqualityComparer<Type>())
+        {
+            [typeof(DateTime)] = new DefaultDateTimeFormatter(),
+            [typeof(int)] = new DefaultIntFormatter(),
+            [typeof(bool)] = new DefaultBoolFormatter(),
+            [typeof(char)] = new DefaultCharFormatter(),
+            [typeof(float)] = new DefaultFloatFormatter(),
+            [typeof(double)] = new DefaultDoubleFormatter(),
+            [typeof(long)] = new DefaultLongFormatter(),
+            [typeof(short)] = new DefaultShortFormatter(),
+            [typeof(uint)] = new DefaultUIntFormatter(),
+            [typeof(ulong)] = new DefaultULongFormatter(),
+            [typeof(ushort)] = new DefaultUShortFormatter(),
+            [typeof(decimal)] = new DefaultDecimalFormatter()
+        };
+
+        private static readonly DefaultObjectFormatter DefaultObjectFormatter = new DefaultObjectFormatter();
+        
+        public bool TryCreateFormatter(Type type, out IFormatter formatter)
+        {
+            if (!Formatters.TryGetValue(type, out formatter))
+            {
+                formatter = DefaultObjectFormatter;
+            }
+
+            return true;
+        }
+    }
+}using System;
+using System.Collections.Generic;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Runtime;
+using LookupSlim = HandlebarsDotNet.Collections.LookupSlim<System.Type, HandlebarsDotNet.Runtime.DeferredValue<System.Collections.Generic.KeyValuePair<System.Type, HandlebarsDotNet.Collections.ObservableList<HandlebarsDotNet.IO.IFormatterProvider>>, HandlebarsDotNet.IO.IFormatter>, HandlebarsDotNet.EqualityComparers.ReferenceEqualityComparer<System.Type>>;
+
+namespace HandlebarsDotNet.IO
+{
+    public class FormatterProvider : IFormatterProvider
+    {
+        private static readonly Func<Type, ObservableList<IFormatterProvider>, DeferredValue<KeyValuePair<Type, ObservableList<IFormatterProvider>>, IFormatter>> ValueFactory = (t, providers) =>
+        {
+            return new DeferredValue<KeyValuePair<Type, ObservableList<IFormatterProvider>>, IFormatter>(
+                new KeyValuePair<Type, ObservableList<IFormatterProvider>>(t, providers), 
+                DeferredValueFactory
+            );
+        };
+
+        private static readonly Func<KeyValuePair<Type, ObservableList<IFormatterProvider>>, IFormatter> DeferredValueFactory = deps =>
+        {
+            var formatterProviders = deps.Value;
+            for (var index = formatterProviders.Count - 1; index >= 0; index--)
+            {
+                if (!formatterProviders[index].TryCreateFormatter(deps.Key, out var value)) continue;
+                return value;
+            }
+
+            return null;
+        };
+
+        public static FormatterProvider Current => AmbientContext.Current?.FormatterProvider;
+        
+        private readonly LookupSlim _formatters = new LookupSlim(new ReferenceEqualityComparer<Type>());
+
+        private readonly ObservableList<IFormatterProvider> _formatterProviders;
+        private readonly List<object> _observers = new List<object>();
+
+        public FormatterProvider(ObservableList<IFormatterProvider> providers = null)
+        {
+            _formatterProviders = new ObservableList<IFormatterProvider>();
+            
+            if (providers != null) Append(providers);
+            
+            var observer = ObserverBuilder<ObservableEvent<IFormatterProvider>>.Create(_formatters)
+                .OnEvent<AddedObservableEvent<IFormatterProvider>>((@event, state) => state.Clear())
+                .Build();
+
+            _observers.Add(observer);
+            
+            _formatterProviders.Subscribe(observer);
+        }
+
+        public FormatterProvider Append(ObservableList<IFormatterProvider> providers)
+        {
+            _formatterProviders.AddMany(providers);
+            providers.Subscribe(_formatterProviders);
+
+            return this;
+        }
+        
+        public FormatterProvider Append(FormatterProvider provider)
+        {
+            _formatterProviders.AddMany(provider._formatterProviders);
+            provider._formatterProviders.Subscribe(_formatterProviders);
+            
+            return this;
+        }
+        
+        public bool TryCreateFormatter(Type type, out IFormatter formatter)
+        {
+            formatter = _formatters.GetOrAdd(type, ValueFactory, _formatterProviders).Value;
+            return formatter != null;
+        }
+    }
+}

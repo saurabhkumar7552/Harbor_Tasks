@@ -1,0 +1,347 @@
+﻿using HandlebarsDotNet.Compiler.Resolvers;
+using System;
+using System.Globalization;
+using System.IO;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.ObjectDescriptors;
+
+namespace HandlebarsDotNet
+{
+    public sealed class HandlebarsConfiguration : IHandlebarsTemplateRegistrations
+    {
+        private readonly UndefinedFormatter _undefinedFormatter = new UndefinedFormatter();
+
+        public IIndexed<string, IHelperDescriptor<HelperOptions>> Helpers { get; }
+        
+        public IIndexed<string, IHelperDescriptor<BlockHelperOptions>> BlockHelpers { get; }
+        
+        public IIndexed<string, IDecoratorDescriptor<DecoratorOptions>> Decorators { get; }
+        
+        public IIndexed<string, IDecoratorDescriptor<BlockDecoratorOptions>> BlockDecorators { get; }
+        
+        public IIndexed<string, HandlebarsTemplate<TextWriter, object, object>> RegisteredTemplates { get; }
+        
+        /// <inheritdoc cref="HandlebarsDotNet.Helpers.IHelperResolver"/>
+        public IAppendOnlyList<IHelperResolver> HelperResolvers { get; }
+        
+        public IExpressionNameResolver ExpressionNameResolver { get; set; }
+        
+        public ITextEncoder TextEncoder { get; set; }
+        
+        /// <inheritdoc cref="IFormatProvider"/>
+        public IFormatProvider FormatProvider { get; set; } = CultureInfo.CurrentCulture;
+        
+        public ViewEngineFileSystem FileSystem { get; set; }
+
+        [Obsolete("Register custom formatters using `Formatters` property")]
+        public string UnresolvedBindingFormatter
+        {
+            get => _undefinedFormatter.FormatString;
+            set => _undefinedFormatter.FormatString = value;
+        }
+
+        public bool ThrowOnUnresolvedBindingExpression { get; set; }
+        
+        public bool NoEscape { get; set; }
+
+        /// <summary>
+        /// The resolver used for unregistered partials. Defaults
+        /// to the <see cref="FileSystemPartialTemplateResolver"/>.
+        /// </summary>
+        public IPartialTemplateResolver PartialTemplateResolver { get; set; } = new FileSystemPartialTemplateResolver();
+
+        /// <summary>
+        /// The handler called when a partial template cannot be found.
+        /// </summary>
+        public IMissingPartialTemplateHandler MissingPartialTemplateHandler { get; set; }
+        
+        /// <summary>
+        /// Maximum depth to recurse into partial templates when evaluating the template. Defaults to 100.
+        /// </summary>
+        public short PartialRecursionDepthLimit { get; set; } = 100;
+        
+        /// <inheritdoc cref="IMemberAliasProvider"/>
+        public IAppendOnlyList<IMemberAliasProvider> AliasProviders { get; } = new ObservableList<IMemberAliasProvider>();
+
+        /// <inheritdoc cref="HandlebarsDotNet.Compatibility"/>
+        public Compatibility Compatibility { get; } = new Compatibility();
+
+        /// <inheritdoc cref="HandlebarsDotNet.CompileTimeConfiguration"/>
+        public CompileTimeConfiguration CompileTimeConfiguration { get; } = new CompileTimeConfiguration();
+
+        public ObservableList<IFormatterProvider> FormatterProviders { get; } = new ObservableList<IFormatterProvider>();
+
+        /// <inheritdoc cref="ObjectDescriptor"/>
+        public ObservableList<IObjectDescriptorProvider> ObjectDescriptorProviders { get; } = new ObservableList<IObjectDescriptorProvider>();
+
+        public HandlebarsConfiguration()
+        {
+            var stringEqualityComparer = new StringEqualityComparer(StringComparison.OrdinalIgnoreCase);
+            Helpers = new ObservableIndex<string, IHelperDescriptor<HelperOptions>, StringEqualityComparer>(stringEqualityComparer);
+            BlockHelpers = new ObservableIndex<string, IHelperDescriptor<BlockHelperOptions>, StringEqualityComparer>(stringEqualityComparer);
+            Decorators = new ObservableIndex<string, IDecoratorDescriptor<DecoratorOptions>, StringEqualityComparer>(stringEqualityComparer);
+            BlockDecorators = new ObservableIndex<string, IDecoratorDescriptor<BlockDecoratorOptions>, StringEqualityComparer>(stringEqualityComparer);
+            RegisteredTemplates = new ObservableIndex<string, HandlebarsTemplate<TextWriter, object, object>, StringEqualityComparer>(stringEqualityComparer);
+            
+            HelperResolvers = new ObservableList<IHelperResolver>();
+            TextEncoder = new HtmlEncoderLegacy();
+            FormatterProviders.Add(_undefinedFormatter);
+        }
+    }
+}
+
+===
+using System;
+using System.Collections;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Collections
+{
+    public class WeakCollection<T> : IEnumerable<T> where T : class
+    {
+        private readonly List<WeakReference<T>> _store = new List<WeakReference<T>>();
+        private int _firstAvailableIndex = 0;
+
+        public int Size => _store.Count;
+        
+        public void Add(T value)
+        {
+            for (var index = _firstAvailableIndex; index < _store.Count; index++)
+            {
+                if (_store[index] == null)
+                {
+                    _firstAvailableIndex = index + 1;
+                    _store[index] = new WeakReference<T>(value);
+                    return;
+                }
+
+                if (!_store[index].TryGetTarget(out _))
+                {
+                    _firstAvailableIndex = index + 1;
+                    _store[index].SetTarget(value);
+                    return;
+                }
+            }
+            
+            _store.Add(new WeakReference<T>(value));
+            _firstAvailableIndex = _store.Count;
+        }
+        
+        public void Remove(T value)
+        {
+            for (var index = 0; index < _store.Count; index++)
+            {
+                if (_store[index] == null)
+                {
+                    _firstAvailableIndex = Math.Min(_firstAvailableIndex, index);
+                    continue;
+                }
+
+                if (!_store[index].TryGetTarget(out var target))
+                {
+                    _firstAvailableIndex = Math.Min(_firstAvailableIndex, index);
+                    continue;
+                }
+
+                if (target.Equals(value))
+                {
+                    _store[index] = null;
+                    _firstAvailableIndex = Math.Min(_firstAvailableIndex, index);
+                    return;
+                }
+            }
+        }
+        
+        public IEnumerator<T> GetEnumerator()
+        {
+            for (var index = 0; index < _store.Count; index++)
+            {
+                var reference = _store[index];
+                if (reference == null)
+                {
+                    _firstAvailableIndex = Math.Min(_firstAvailableIndex, index);
+                    continue;
+                }
+
+                if (!reference.TryGetTarget(out var target))
+                {
+                    _firstAvailableIndex = Math.Min(_firstAvailableIndex, index);
+                    continue;
+                }
+
+                yield return target;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+// See the LICENSE file in the project root for more information.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+
+namespace HandlebarsDotNet.Collections
+{
+    [DebuggerDisplay("Count = {Count}")]
+    internal class DictionarySlim<TKey, TValue, TComparer> :
+        IIndexed<TKey, TValue>
+        where TComparer: IEqualityComparer<TKey>
+    {
+        private readonly TComparer _comparer;
+
+        // We want to initialize without allocating arrays. We also want to avoid null checks.
+        // Array.Empty would give divide by zero in modulo operation. So we use static one element arrays.
+        // The first add will cause a resize replacing these with real arrays of three elements.
+        // Arrays are wrapped in a class to avoid being duplicated for each <TKey, TValue>
+        private static readonly Entry[] InitialEntries = new Entry[1];
+        private int _count;
+        // 0-based index into _entries of head of free chain: -1 means empty
+        private int _freeList = -1;
+        // 1-based index into _entries; 0 means empty
+        private int[] _buckets;
+        private Entry[] _entries;
+
+
+        [DebuggerDisplay("({Key}, {Value})->{Next}")]
+        private struct Entry
+        {
+            public TKey Key;
+            public TValue Value;
+            // 0-based index of next entry in chain: -1 means end of chain
+            // also encodes whether this entry _itself_ is part of the free list by changing sign and subtracting 3,
+            // so -2 means end of free list, -3 means index 0 but on free list, -4 means index 1 but on free list, etc.
+            public int Next;
+        }
+
+        /// <summary>
+        /// Construct with default capacity.
+        /// </summary>
+        public DictionarySlim(TComparer comparer)
+        {
+            _comparer = comparer;
+            _buckets = HashHelper.SizeOneIntArray;
+            _entries = InitialEntries;
+        }
+        
+        public DictionarySlim(int capacity, TComparer comparer)
+        {
+            if (capacity < 0)
+                throw new ArgumentException(nameof(capacity));
+           
+            if (capacity < 2)
+                capacity = 2; // 1 would indicate the dummy array
+            
+            _comparer = comparer;
+            capacity = HashHelper.PowerOf2(capacity);
+            _buckets = new int[capacity];
+            _entries = new Entry[capacity];
+        }
+
+        public DictionarySlim(IReadOnlyIndexed<TKey, TValue> other, TComparer comparer)
+            :this(other.Count, comparer)
+        {
+            foreach (var pair in other)
+            {
+                AddOrReplace(pair.Key, pair.Value);
+            }
+        }
+        
+        public DictionarySlim(DictionarySlim<TKey, TValue, TComparer> other)
+        {
+            _comparer = other._comparer;
+            _buckets = new int[other._buckets.Length];
+            _entries = new Entry[other._entries.Length];
+
+            var enumerator = new Enumerator(other);
+            while (enumerator.MoveNext())
+            {
+                var current = enumerator.Current;
+                AddOrReplace(current.Key, current.Value);
+            }
+        }
+
+        /// <summary>
+        /// Count of entries in the dictionary.
+        /// </summary>
+        public int Count => _count;
+
+        /// <summary>
+        /// Clears the dictionary. Note that this invalidates any active enumerators.
+        /// </summary>
+        public void Clear()
+        {
+            _count = 0;
+            _freeList = -1;
+            for (var index = 0; index < _entries.Length; index++)
+            {
+                _buckets[index] = default;
+                _entries[index] = default;
+            }
+        }
+
+        /// <summary>
+        /// Looks for the specified key in the dictionary.
+        /// </summary>
+        /// <param name="key">Key to look for</param>
+        /// <returns>true if the key is present, otherwise false</returns>
+        public bool ContainsKey(in TKey key)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            var entries = _entries;
+            var collisionCount = 0;
+            for (var i = _buckets[_comparer.GetHashCode(key) & (_buckets.Length-1)] - 1;
+                    (uint)i < (uint)entries.Length; i = entries[i].Next)
+            {
+                if (_comparer.Equals(key, entries[i].Key))
+                    return true;
+                
+                if (collisionCount == entries.Length)
+                {
+                    // The chain of entries forms a loop; which means a concurrent update has happened.
+                    // Break out of the loop and throw, rather than looping forever.
+                    Throw.ConcurrentOperationsNotSupported();
+                }
+                collisionCount++;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Gets the value if present for the specified key.
+        /// </summary>
+        /// <param name="key">Key to look for</param>
+        /// <param name="value">Value found, otherwise default(TValue)</param>
+        /// <returns>true if the key is present, otherwise false</returns>
+        public bool TryGetValue(in TKey key, out TValue value)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            var entries = _entries;
+            var collisionCount = 0;
+            for (var i = _buckets[_comparer.GetHashCode(key) & (_buckets.Length - 1)] - 1;
+                    (uint)i < (uint)entries.Length; i = entries[i].Next)
+            {
+                if (_comparer.Equals(key, entries[i].Key))
+                {
+                    value = entries[i].Value;
+                    return true;
+                }
+                if (collisionCount == entries.Length)
+                {
+                    // The chain of entries forms a loop; which means a concurrent update has happened.
+                    // Break out of the loop and throw, rather than looping forever.
+                    Throw.ConcurrentOperationsNotSupported();
+                }
+                collisionCount++;
+            }
+
+            value = default;

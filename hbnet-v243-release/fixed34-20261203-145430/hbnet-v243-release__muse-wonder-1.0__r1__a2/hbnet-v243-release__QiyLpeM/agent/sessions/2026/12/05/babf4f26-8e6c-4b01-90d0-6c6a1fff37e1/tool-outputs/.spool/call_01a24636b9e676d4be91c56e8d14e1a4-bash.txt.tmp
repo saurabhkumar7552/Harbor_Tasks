@@ -1,0 +1,389 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.Contracts;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet
+{
+    public readonly partial struct PathInfoLight : 
+        IEquatable<PathInfoLight>, 
+        IEquatable<PathInfo>
+    {
+        private readonly int _comparerTag;
+        
+        public readonly PathInfo PathInfo;
+
+        public PathInfoLight(PathInfo pathInfo)
+        {
+            PathInfo = pathInfo;
+            _comparerTag = 0;
+        }
+        
+        private PathInfoLight(PathInfo pathInfo, int comparerTag)
+        {
+            PathInfo = pathInfo;
+            _comparerTag = comparerTag;
+        }
+
+        internal static PathInfoLightEqualityComparer PlainPathComparer { get; } = new PathInfoLightEqualityComparer(countParts: false, ignoreCase: true);
+
+        internal static PathInfoLightEqualityComparer PlainPathWithPartsCountComparer { get; } = new PathInfoLightEqualityComparer(countParts: true, ignoreCase: true);
+        
+        /// <summary>
+        /// Used for special handling of Relaxed Helper Names
+        /// </summary>
+        [Pure]
+        internal PathInfoLight TagComparer()
+        {
+            return new PathInfoLight(PathInfo, _comparerTag + 1);
+        }
+
+        public bool Equals(PathInfoLight other)
+        {
+            return _comparerTag == other._comparerTag && Equals(PathInfo, other.PathInfo);
+        }
+        
+        public bool Equals(PathInfo other)
+        {
+            return Equals(PathInfo, other);
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is PathInfoLight other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (_comparerTag * 397) ^ (PathInfo != null ? PathInfo.GetHashCode() : 0);
+            }
+        }
+
+        public override string ToString() => PathInfo.ToString();
+
+        public static implicit operator PathInfoLight(PathInfo pathInfo) => new PathInfoLight(pathInfo);
+        
+        public static implicit operator PathInfoLight(string path) => new PathInfoLight(PathInfoStore.Current?.GetOrAdd(path) ?? PathInfo.Parse(path));
+        
+        public static implicit operator PathInfo(PathInfoLight pathInfo) => pathInfo.PathInfo;
+    }
+}using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.StringUtils;
+
+namespace HandlebarsDotNet.PathStructure
+{
+    /// <summary>
+    /// Represents parts of single <see cref="PathSegment"/> separated with dots.
+    /// </summary>
+    public sealed partial class ChainSegment : IEquatable<ChainSegment>
+    {
+        private static readonly Dictionary<string, WellKnownVariable> WellKnownVariables = Enum
+            .GetNames(typeof(WellKnownVariable))
+            .ToDictionary(o => o, o => (WellKnownVariable) Enum.Parse(typeof(WellKnownVariable), o), StringComparer.OrdinalIgnoreCase);
+        
+        public static ChainSegmentEqualityComparer EqualityComparer { get; } = new ChainSegmentEqualityComparer();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ChainSegment Create(string value) => ChainSegmentStore.Current?.Create(value) ?? new ChainSegment(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ChainSegment Create(object value)
+        {
+            if (value is ChainSegment segment) return segment;
+            var sValue = value as string ?? value.ToString();
+            return ChainSegmentStore.Current?.Create(sValue) ?? new ChainSegment(sValue);
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ChainSegment Create(string value, WellKnownVariable variable)
+        {
+            return ChainSegmentStore.Current?.Create(value, variable) ?? new ChainSegment(value, variable);
+        }
+
+        public static ChainSegment Index { get; } = Create(nameof(Index), WellKnownVariable.Index);
+        public static ChainSegment First { get; } = Create(nameof(First), WellKnownVariable.First);
+        public static ChainSegment Last { get; } = Create(nameof(Last), WellKnownVariable.Last);
+        public static ChainSegment Value { get; } = Create(nameof(Value), WellKnownVariable.Value);
+        public static ChainSegment Key { get; } = Create(nameof(Key), WellKnownVariable.Key);
+        public static ChainSegment Root { get; } = Create(nameof(Root), WellKnownVariable.Root);
+        public static ChainSegment Parent { get; } = Create(nameof(Parent), WellKnownVariable.Parent);
+        public static ChainSegment This { get; } = Create(nameof(This), WellKnownVariable.This);
+        
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly int _hashCode;
+        
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly string _value;
+
+        /// <summary>
+        ///  
+        /// </summary>
+        internal ChainSegment(string value, WellKnownVariable wellKnownVariable = WellKnownVariable.None)
+        {
+            WellKnownVariable = wellKnownVariable;
+
+            var isNullOrEmpty = string.IsNullOrEmpty(value);
+            var segmentValue = isNullOrEmpty ? new Substring("this") : new Substring(value);
+            var segmentTrimmedValue = TrimSquareBrackets(segmentValue);
+
+            _value = value;
+            IsThis = isNullOrEmpty || string.Equals(value, "this", StringComparison.OrdinalIgnoreCase);
+            TrimmedValue = segmentTrimmedValue.ToString();
+            LowerInvariant = TrimmedValue.ToLowerInvariant();
+            
+            IsValue = LowerInvariant == "value";
+
+            _hashCode = GetHashCodeImpl();
+
+            if (IsThis) WellKnownVariable = WellKnownVariable.This;
+            if (IsValue) WellKnownVariable = WellKnownVariable.Value;
+            if (WellKnownVariable == WellKnownVariable.None && WellKnownVariables.TryGetValue(LowerInvariant, out wellKnownVariable))
+            {
+                WellKnownVariable = wellKnownVariable;
+            }
+        }
+
+        /// <summary>
+        /// Value with trimmed '[' and ']'
+        /// </summary>
+        public readonly string TrimmedValue;
+        
+        /// <summary>
+        /// Indicates whether <see cref="ChainSegment"/> is <c>this</c> or <c>.</c>
+        /// </summary>
+        public readonly bool IsThis;
+
+        internal readonly string LowerInvariant;
+        internal readonly bool IsValue;
+        
+        internal readonly WellKnownVariable WellKnownVariable;
+
+        /// <summary>
+        /// Returns string representation of current <see cref="ChainSegment"/>
+        /// </summary>
+        public override string ToString() => _value;
+
+        /// <inheritdoc />
+        public bool Equals(ChainSegment other)
+        {
+            if (ReferenceEquals(null, other)) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return EqualsImpl(other);
+        }
+
+        /// <inheritdoc />
+        public override bool Equals(object obj)
+        {
+            if (ReferenceEquals(null, obj)) return false;
+            if (ReferenceEquals(this, obj)) return true;
+            if (!(obj is ChainSegment segment)) return false;
+            return EqualsImpl(segment);
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool EqualsImpl(ChainSegment other)
+        {
+            return _hashCode == other._hashCode 
+                   && IsThis == other.IsThis 
+                   && LowerInvariant == other.LowerInvariant;
+        }
+
+        /// <inheritdoc />
+        public override int GetHashCode() => _hashCode;
+
+        private int GetHashCodeImpl()
+        {
+            unchecked
+            {
+                var hashCode = IsThis.GetHashCode();
+                hashCode = (hashCode * 397) ^ (LowerInvariant.GetHashCode());
+                return hashCode;
+            }
+        }
+
+        /// <inheritdoc cref="Equals(HandlebarsDotNet.PathStructure.ChainSegment)"/>
+        public static bool operator ==(ChainSegment a, ChainSegment b) => Equals(a, b);
+
+        /// <inheritdoc cref="Equals(HandlebarsDotNet.PathStructure.ChainSegment)"/>
+        public static bool operator !=(ChainSegment a, ChainSegment b) => !Equals(a, b);
+
+        /// <inheritdoc cref="ToString"/>
+        public static implicit operator string(ChainSegment segment) => segment._value;
+        
+        public static implicit operator ChainSegment(string segment) => Create(segment);
+
+        private static Substring TrimSquareBrackets(Substring key)
+        {
+            //Only trim a single layer of brackets.
+            if (Substring.StartsWith(key, '[') && Substring.EndsWith(key, ']'))
+            {
+                return new Substring(key, 1, key.Length - 2);
+            }
+
+            return key;
+        }
+    }
+}using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.MemberAccessors;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet
+{
+    public readonly ref struct ObjectAccessor
+    {
+        private readonly object _data;
+        private readonly ObjectDescriptor _descriptor;
+        private readonly IMemberAccessor _memberAccessor;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data, ObjectDescriptor descriptor)
+        {
+            _data = data;
+            _descriptor = descriptor;
+            _memberAccessor = _descriptor.MemberAccessor;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data)
+        {
+            _data = data;
+            if (data == null || !ObjectDescriptorFactory.Current.TryGetDescriptor(data.GetType(), out _descriptor))
+            {
+                _descriptor = ObjectDescriptor.Empty;
+                _memberAccessor = null;
+            }
+            else
+            {
+                _memberAccessor = _descriptor.MemberAccessor;   
+            }
+        }
+
+        public IEnumerable<ChainSegment> Properties => _descriptor
+            .GetProperties(_descriptor, _data)
+            .OfType<object>()
+            .Select(ChainSegment.Create);
+
+        public object this[ChainSegment segment] =>
+            _memberAccessor != null && _memberAccessor.TryGetValue(_data, segment, out var value)
+                ? value
+                : null;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(ChainSegment segment, out object value)
+        {
+            if (_memberAccessor == null)
+            {
+                value = null;
+                return false;
+            }
+            
+            return _memberAccessor.TryGetValue(_data, segment, out value);
+        }
+    }
+}using System;
+using System.Collections;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Iterators;
+using HandlebarsDotNet.MemberAccessors;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    /// <summary>
+    /// Provides meta-information about <see cref="Type"/>
+    /// </summary>
+    public sealed class ObjectDescriptor
+    {
+        public static readonly ObjectDescriptor Empty = new ObjectDescriptor();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(object from)
+        {
+            return Create(from?.GetType());
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(Type from)
+        {
+            if (from == null) return Empty;
+            if (!ObjectDescriptorFactory.Current.TryGetDescriptor(@from, out var descriptor)) return Empty;
+            return descriptor;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(object from, out ObjectDescriptor descriptor)
+        {
+            return TryCreate(from?.GetType(), out descriptor);
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(Type @from, out ObjectDescriptor descriptor)
+        {
+            if (from == null)
+            {
+                descriptor = Empty;
+                return false;
+            }
+            
+            return ObjectDescriptorFactory.Current.TryGetDescriptor(from, out descriptor);
+        }
+
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="describedType">Returns type described by this instance of <see cref="ObjectDescriptor"/></param>
+        /// <param name="memberAccessor"><see cref="IMemberAccessor"/> associated with the <see cref="ObjectDescriptor"/></param>
+        /// <param name="getProperties">Factory enabling receiving properties of specific instance</param>
+        /// <param name="iterator"></param>
+        /// <param name="dependencies"></param>
+        public ObjectDescriptor(
+            Type describedType, 
+            IMemberAccessor memberAccessor,
+            Func<ObjectDescriptor, object, IEnumerable> getProperties,
+            Func<ObjectDescriptor, IIterator> iterator,
+            params object[] dependencies
+        ) : this()
+        {
+            DescribedType = describedType;
+            GetProperties = getProperties;
+            MemberAccessor = memberAccessor;
+            Dependencies = dependencies;
+            Iterator = iterator(this);
+        }
+        
+        private ObjectDescriptor(){ }
+
+        /// <summary>
+        /// Iterator implementation for <see cref="DescribedType"/>
+        /// </summary>
+        public readonly IIterator Iterator;
+        
+        /// <summary>
+        /// Contains dependencies for <see cref="GetProperties"/> delegate
+        /// </summary>
+        public readonly object[] Dependencies;
+
+        /// <summary>
+        /// Returns type described by this instance of <see cref="ObjectDescriptor"/>
+        /// </summary>
+        public readonly Type DescribedType;
+
+        /// <summary>
+        /// Factory enabling receiving properties of specific instance   
+        /// </summary>
+        public readonly Func<ObjectDescriptor, object, IEnumerable> GetProperties;
+
+        /// <summary>
+        /// <see cref="IMemberAccessor"/> associated with the <see cref="ObjectDescriptor"/>
+        /// </summary>
+        public readonly IMemberAccessor MemberAccessor;
+    }
+}

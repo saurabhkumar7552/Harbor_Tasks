@@ -1,0 +1,190 @@
+source/Handlebars/Compiler/Lexer/Tokens/Token.cs:44:        public static PartialToken Partial(IReaderContext context = null)
+source/Handlebars/Compiler/Structure/HandlebarsExpression.cs:90:        public static PartialExpression Partial(Expression partialName)
+source/Handlebars/Compiler/Structure/HandlebarsExpression.cs:95:        public static PartialExpression Partial(Expression partialName, Expression argument)
+source/Handlebars/Compiler/Structure/HandlebarsExpression.cs:100:        public static PartialExpression Partial(Expression partialName, Expression argument, Expression fallback)
+source/Handlebars/Compiler/Translation/Expression/PartialBinder.cs:110:        private static bool InvokePartial(
+===
+﻿using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public delegate TemplateDelegate DecoratorDelegate(in EncodedTextWriter writer, BindingContext context, TemplateDelegate function);
+    
+    internal readonly struct DecoratorDefinition
+    {
+        public DecoratorDefinition(Expression decorator, ExpressionContainer<TemplateDelegate> function)
+        {
+            Decorator = decorator;
+            Function = function;
+        }
+
+        public Expression Decorator { get; }
+        
+        public ExpressionContainer<TemplateDelegate> Function { get; }
+        
+        public DecoratorDelegate Compile(CompilationContext context)
+        {
+            if (Function is null || Decorator is null) return (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => function;
+
+            var lambda = Expression.Lambda<DecoratorDelegate>(
+                Decorator, 
+                context.EncodedWriter, 
+                context.BindingContext,
+                Function.Expression as ParameterExpression
+            );
+            
+            return context.Configuration.ExpressionCompiler.Compile(lambda);
+        }
+    }
+
+    internal static class DecoratorDefinitionsExtensions
+    {
+        public static DecoratorDelegate Compile(
+            this IReadOnlyList<DecoratorDefinition> decoratorDefinitions,
+            CompilationContext context
+        )
+        {
+            var decorator = decoratorDefinitions[0].Compile(context);
+            
+            for (var index = 1; index < decoratorDefinitions.Count; index++)
+            {
+                var definition = decoratorDefinitions[index];
+                var f = definition.Compile(context);
+                var current = decorator;
+                decorator = (in EncodedTextWriter writer, BindingContext bindingContext, TemplateDelegate function) => 
+                    f(writer, bindingContext, current(writer, bindingContext, function));
+            }
+
+            return decorator;
+        }
+    }
+}===DECOPT
+﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Contains properties accessible withing <see cref="HandlebarsBlockDecorator"/> function 
+    /// </summary>
+    public readonly struct BlockDecoratorOptions : IDecoratorOptions
+    {
+        internal readonly TemplateDelegate OriginalTemplate;
+
+        public BindingContext Frame { get; }
+        
+        public readonly ChainSegment[] BlockVariables;
+
+        internal BlockDecoratorOptions(
+            PathInfo name,
+            TemplateDelegate template,
+            ChainSegment[] blockParamsValues,
+            BindingContext frame)
+        {
+            Name = name;
+            OriginalTemplate = template;
+            Frame = frame;
+            BlockVariables = blockParamsValues;
+        }
+        
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Template()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalTemplate(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalTemplate(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalTemplate(writer, frame);
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, in Context context) => Template(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, BindingContext context) => OriginalTemplate(writer, context);
+        
+        IIndexed<string, IHelperDescriptor<HelperOptions>> IHelpersRegistry.GetHelpers() => Frame.Helpers;
+
+        IIndexed<string, IHelperDescriptor<BlockHelperOptions>> IHelpersRegistry.GetBlockHelpers() => Frame.BlockHelpers;
+    }
+}﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.Decorators;
+using HandlebarsDotNet.Helpers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct DecoratorOptions : IDecoratorOptions
+    {
+        public BindingContext Frame { get; }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public DecoratorOptions(
+            PathInfo name,
+            BindingContext frame
+        )
+        {
+            Frame = frame;
+            Name = name;
+        }
+
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+        
+        IIndexed<string, IHelperDescriptor<HelperOptions>> IHelpersRegistry.GetHelpers() => Frame.Helpers;
+
+        IIndexed<string, IHelperDescriptor<BlockHelperOptions>> IHelpersRegistry.GetBlockHelpers() => Frame.BlockHelpers;
+    }
+}===
+===
+90:        public static PartialExpression Partial(Expression partialName)
+92:            return Partial(partialName, null);
+95:        public static PartialExpression Partial(Expression partialName, Expression argument)
+100:        public static PartialExpression Partial(Expression partialName, Expression argument, Expression fallback)

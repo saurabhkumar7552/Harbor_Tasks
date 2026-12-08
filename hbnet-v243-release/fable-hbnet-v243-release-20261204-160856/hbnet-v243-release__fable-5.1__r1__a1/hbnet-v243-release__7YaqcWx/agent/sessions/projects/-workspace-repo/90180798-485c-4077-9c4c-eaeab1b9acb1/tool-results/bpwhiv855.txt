@@ -1,0 +1,843 @@
+namespace HandlebarsDotNet
+{
+    public sealed partial class BindingContext : IDisposable, IHelpersRegistry
+    {
+        internal readonly EntryIndex<ChainSegment>[] WellKnownVariables = new EntryIndex<ChainSegment>[8];
+        internal readonly DeferredValue<BindingContext, ObjectDescriptor> Descriptor;
+        private BindingContext()
+        {
+            InlinePartialTemplates = new CascadeIndex<string, Action<EncodedTextWriter, BindingContext>, StringEqualityComparer>(new StringEqualityComparer(StringComparison.OrdinalIgnoreCase));
+            Helpers = new CascadeIndex<string, IHelperDescriptor<HelperOptions>, StringEqualityComparer>(new StringEqualityComparer());
+            BlockHelpers = new CascadeIndex<string, IHelperDescriptor<BlockHelperOptions>, StringEqualityComparer>(new StringEqualityComparer());
+            Bag = new CascadeIndex<string, object, StringEqualityComparer>(new StringEqualityComparer(StringComparison.OrdinalIgnoreCase));
+            ContextDataObject = new FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer>(16, 7, ChainSegment.EqualityComparer);
+            BlockParamsObject = new FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer>(16, 7, ChainSegment.EqualityComparer);
+            Descriptor = new DeferredValue<BindingContext, ObjectDescriptor>(this, context =>
+            {
+                return ObjectDescriptor.Create(context.Value);
+            });
+        }
+        internal CascadeIndex<string, object, StringEqualityComparer> Bag { get; }
+        internal FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> ContextDataObject { get; }
+        internal FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> BlockParamsObject { get; }
+        internal void SetDataObject(object data)
+        {
+            if(data == null) return;
+            if (!ObjectDescriptor.TryCreate(data.GetType(), out var objectDescriptor))
+            {
+                throw new HandlebarsRuntimeException($"Cannot resolve object descriptor for type `{data.GetType()}`");
+            }
+            var objectAccessor = new ObjectAccessor(data, objectDescriptor);
+            foreach (var property in objectAccessor.Properties)
+            {
+                var value = objectAccessor[property];
+                if (property.WellKnownVariable == WellKnownVariable.None)
+                {
+                    ContextDataObject.AddOrReplace(property, value, out _);
+                }
+                else
+                {
+                    ContextDataObject.AddOrReplace(property, value, out WellKnownVariables[(int) property.WellKnownVariable]);
+                }
+            }
+        }
+        private void Initialize()
+        {
+            Root = ParentContext?.Root ?? this;
+            ContextDataObject.AddOrReplace(ChainSegment.Root, Root.Value, out WellKnownVariables[(int) WellKnownVariable.Root]);
+            if (ParentContext == null)
+            {
+                ContextDataObject.AddOrReplace(
+                    ChainSegment.Parent, 
+                    UndefinedBindingResult.Create(ChainSegment.Parent), 
+                    out WellKnownVariables[(int) WellKnownVariable.Parent]
+                );
+                return;
+            }
+            ParentContext.ContextDataObject.CopyTo(ContextDataObject);
+            ParentContext.ContextDataObject.AdjustIndexes(ParentContext.WellKnownVariables, ContextDataObject, WellKnownVariables);
+            ContextDataObject.AddOrReplace(
+                ChainSegment.Parent, 
+                ParentContext.Value, 
+                out WellKnownVariables[(int) WellKnownVariable.Parent]
+            );
+            Bag.Outer = ParentContext.Bag;
+            ParentContext.BlockParamsObject.CopyTo(BlockParamsObject);
+            //Inline partials cannot use the Handlebars.RegisteredTemplate method
+            //because it pollutes the static dictionary and creates collisions
+            //where the same partial name might exist in multiple templates.
+            //To avoid collisions, pass around a dictionary of compiled partials
+            //in the context
+            InlinePartialTemplates.Outer = ParentContext.InlinePartialTemplates;
+            Helpers.Outer = ParentContext.Helpers;
+            BlockHelpers.Outer = ParentContext.BlockHelpers;
+            if (!(Value is HashParameterDictionary dictionary) || ParentContext.Value == null || ReferenceEquals(Value, ParentContext.Value)) return;
+            // Populate value with parent context
+            PopulateHash(dictionary, ParentContext.Value);
+        }
+        internal ICompiledHandlebarsConfiguration Configuration { get; private set; }
+        internal CascadeIndex<string, Action<EncodedTextWriter, BindingContext>, StringEqualityComparer> InlinePartialTemplates { get; }
+        internal CascadeIndex<string, IHelperDescriptor<HelperOptions>, StringEqualityComparer> Helpers { get; }
+        internal CascadeIndex<string, IHelperDescriptor<BlockHelperOptions>, StringEqualityComparer> BlockHelpers { get; }
+        internal TemplateDelegate PartialBlockTemplate { get; set; }
+        internal short PartialDepth { get; set; }
+        public object Value { get; set; }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BlockParamsValues BlockParams(ChainSegment[] blockParamsVariables) => new BlockParamsValues(this, blockParamsVariables);
+        public DataValues Data => new DataValues(this);
+        /// <summary>
+        /// Used to cary additional data
+        /// </summary>
+        public IIndexed<string, object> Extensions => Bag;
+        internal BindingContext ParentContext { get; private set; }
+        internal BindingContext Root { get; private set; }
+        internal bool TryGetVariable(ChainSegment segment, out object value)
+        {
+            if (segment.WellKnownVariable != WellKnownVariable.None)
+            {
+                var wellKnownVariable = WellKnownVariables[(int) segment.WellKnownVariable];
+                return BlockParamsObject.TryGetValue(wellKnownVariable, out value) 
+                       || (Descriptor.Value.MemberAccessor?.TryGetValue(Value, segment, out value) ?? false);
+            }
+            return BlockParamsObject.TryGetValue(segment, out value) 
+                   || (Descriptor.Value.MemberAccessor?.TryGetValue(Value, segment, out value) ?? false);
+        }
+        internal bool TryGetContextVariable(ChainSegment segment, out object value)
+        {
+            if (segment.WellKnownVariable != WellKnownVariable.None)
+            {
+                var wellKnownVariable = WellKnownVariables[(int) segment.WellKnownVariable];
+                return BlockParamsObject.TryGetValue(segment, out value)
+                   || ContextDataObject.TryGetValue(wellKnownVariable, out value);
+            }
+            return BlockParamsObject.TryGetValue(segment, out value)
+                   || ContextDataObject.TryGetValue(segment, out value);
+        }
+        internal BindingContext CreateChildContext(object value, TemplateDelegate partialBlockTemplate = null)
+        {
+            return Create(Configuration, value, this, partialBlockTemplate ?? PartialBlockTemplate);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null)
+        {
+            return Create(Configuration, value, this, PartialBlockTemplate);
+        }
+        private static void PopulateHash(HashParameterDictionary hash, object from)
+        {
+            var descriptor = ObjectDescriptor.Create(from);
+            if (descriptor == ObjectDescriptor.Empty) return;
+            var accessor = descriptor.MemberAccessor;
+            var properties = descriptor.GetProperties(descriptor, from);
+            var enumerator = properties.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                var segment = ChainSegment.Create(enumerator.Current);
+                if (hash.ContainsKey(segment)) continue;
+                if (!accessor.TryGetValue(@from, segment, out var value)) continue;
+                hash[segment] = value;
+            }
+        }
+        IIndexed<string, IHelperDescriptor<HelperOptions>> IHelpersRegistry.GetHelpers() => Helpers;
+        IIndexed<string, IHelperDescriptor<BlockHelperOptions>> IHelpersRegistry.GetBlockHelpers() => BlockHelpers;
+    }
+}
+namespace HandlebarsDotNet.PathStructure
+{
+    public static class PathResolver
+    {
+        public static object ResolvePath(BindingContext context, PathInfo pathInfo)
+        {
+            if (!pathInfo.HasValue) return null;
+            if (pathInfo.IsPureThis) return context.Value;
+            var instance = context.Value;
+            var throwOnUnresolvedBindingExpression = context!.Configuration.ThrowOnUnresolvedBindingExpression;
+            var segments = pathInfo.Segments;
+            for (var segmentIndex = 0; segmentIndex < segments.Length; segmentIndex++)
+            {
+                var segment = segments[segmentIndex];
+                if (segment.IsThis) continue;
+                if (segment.IsParent)
+                {
+                    context = context!.ParentContext;
+                    if (context == null)
+                    {
+                        instance = UndefinedBindingResult.Create("..");
+                        goto undefined;
+                    }
+                    instance = context.Value;
+                    throwOnUnresolvedBindingExpression = context.Configuration.ThrowOnUnresolvedBindingExpression;
+                    continue;
+                }
+                var pathChain = segment.PathChain;
+                if (!TryResolveValue(pathInfo.IsVariable, context, pathChain[0], instance, out instance))
+                {
+                    instance = UndefinedBindingResult.Create(pathChain[0]);
+                    goto undefined;
+                }
+                for (var index = 1; index < pathChain.Length; index++)
+                {
+                    if (TryAccessMember(context, instance, pathChain[index], out instance)) continue;
+                    instance = UndefinedBindingResult.Create(pathChain[index]);
+                    goto undefined;
+                }
+            }
+            return instance;
+            undefined:
+            if (throwOnUnresolvedBindingExpression)
+            {
+                Throw.Undefined(pathInfo, (UndefinedBindingResult) instance);
+            }
+            return instance;
+        }
+        private static bool TryResolveValue(bool isVariable, BindingContext context, ChainSegment chainSegment, object instance, out object value)
+        {
+            if (isVariable)
+            {
+                return context.TryGetContextVariable(chainSegment, out value);
+            }
+            if (chainSegment.IsThis)
+            {
+                value = context.Value;
+                return true;
+            }
+            if (context.TryGetVariable(chainSegment, out value)
+                || !ReferenceEquals(context.Value, instance) && TryAccessMember(context, instance, chainSegment, out value))
+            {
+                return true;
+            }
+            return chainSegment.IsValue && context.TryGetContextVariable(chainSegment, out value);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryAccessMember(BindingContext context, object instance, ChainSegment chainSegment, out object value)
+        {
+            if (instance == null)
+            {
+                value = null;
+                return false;
+            }
+            chainSegment = ResolveMemberName(instance, chainSegment, context.Configuration);
+            return new ObjectAccessor(instance).TryGetValue(chainSegment, out value);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ChainSegment ResolveMemberName(object instance, ChainSegment memberName, ICompiledHandlebarsConfiguration configuration)
+        {
+            var resolver = configuration.ExpressionNameResolver;
+            if (resolver == null) return memberName;
+            return resolver.ResolveExpressionName(instance, memberName.TrimmedValue);
+        }
+        private static class Throw
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static void Undefined(PathInfo pathInfo, UndefinedBindingResult undefinedBindingResult) => throw new HandlebarsUndefinedBindingException(pathInfo, undefinedBindingResult);
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.PathStructure
+{
+    /// <summary>
+    /// Represents parts of single <see cref="PathSegment"/> separated with dots.
+    /// </summary>
+    public sealed partial class ChainSegment : IEquatable<ChainSegment>
+    {
+        private static readonly Dictionary<string, WellKnownVariable> WellKnownVariables = Enum
+            .GetNames(typeof(WellKnownVariable))
+            .ToDictionary(o => o, o => (WellKnownVariable) Enum.Parse(typeof(WellKnownVariable), o), StringComparer.OrdinalIgnoreCase);
+        public static ChainSegmentEqualityComparer EqualityComparer { get; } = new ChainSegmentEqualityComparer();
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ChainSegment Create(string value) => ChainSegmentStore.Current?.Create(value) ?? new ChainSegment(value);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ChainSegment Create(object value)
+        {
+            if (value is ChainSegment segment) return segment;
+            var sValue = value as string ?? value.ToString();
+            return ChainSegmentStore.Current?.Create(sValue) ?? new ChainSegment(sValue);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ChainSegment Create(string value, WellKnownVariable variable)
+        {
+            return ChainSegmentStore.Current?.Create(value, variable) ?? new ChainSegment(value, variable);
+        }
+        public static ChainSegment Index { get; } = Create(nameof(Index), WellKnownVariable.Index);
+        public static ChainSegment First { get; } = Create(nameof(First), WellKnownVariable.First);
+        public static ChainSegment Last { get; } = Create(nameof(Last), WellKnownVariable.Last);
+        public static ChainSegment Value { get; } = Create(nameof(Value), WellKnownVariable.Value);
+        public static ChainSegment Key { get; } = Create(nameof(Key), WellKnownVariable.Key);
+        public static ChainSegment Root { get; } = Create(nameof(Root), WellKnownVariable.Root);
+        public static ChainSegment Parent { get; } = Create(nameof(Parent), WellKnownVariable.Parent);
+        public static ChainSegment This { get; } = Create(nameof(This), WellKnownVariable.This);
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly int _hashCode;
+        [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+        private readonly string _value;
+        /// <summary>
+        ///  
+        /// </summary>
+        internal ChainSegment(string value, WellKnownVariable wellKnownVariable = WellKnownVariable.None)
+        {
+            WellKnownVariable = wellKnownVariable;
+            var isNullOrEmpty = string.IsNullOrEmpty(value);
+            var segmentValue = isNullOrEmpty ? new Substring("this") : new Substring(value);
+            var segmentTrimmedValue = TrimSquareBrackets(segmentValue);
+            _value = value;
+            IsThis = isNullOrEmpty || string.Equals(value, "this", StringComparison.OrdinalIgnoreCase);
+            TrimmedValue = segmentTrimmedValue.ToString();
+            LowerInvariant = TrimmedValue.ToLowerInvariant();
+            IsValue = LowerInvariant == "value";
+            _hashCode = GetHashCodeImpl();
+            if (IsThis) WellKnownVariable = WellKnownVariable.This;
+            if (IsValue) WellKnownVariable = WellKnownVariable.Value;
+            if (WellKnownVariable == WellKnownVariable.None && WellKnownVariables.TryGetValue(LowerInvariant, out wellKnownVariable))
+            {
+                WellKnownVariable = wellKnownVariable;
+            }
+        }
+        /// <summary>
+        /// Value with trimmed '[' and ']'
+        /// </summary>
+        public readonly string TrimmedValue;
+        /// <summary>
+        /// Indicates whether <see cref="ChainSegment"/> is <c>this</c> or <c>.</c>
+        /// </summary>
+        public readonly bool IsThis;
+        internal readonly string LowerInvariant;
+        internal readonly bool IsValue;
+        internal readonly WellKnownVariable WellKnownVariable;
+        /// <summary>
+        /// Returns string representation of current <see cref="ChainSegment"/>
+        /// </summary>
+        public override string ToString() => _value;
+        /// <inheritdoc />
+        public bool Equals(ChainSegment other)
+        {
+            if (ReferenceEquals(null, other)) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return EqualsImpl(other);
+        }
+        /// <inheritdoc />
+        public override bool Equals(object obj)
+        {
+            if (ReferenceEquals(null, obj)) return false;
+            if (ReferenceEquals(this, obj)) return true;
+            if (!(obj is ChainSegment segment)) return false;
+            return EqualsImpl(segment);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool EqualsImpl(ChainSegment other)
+        {
+            return _hashCode == other._hashCode 
+                   && IsThis == other.IsThis 
+                   && LowerInvariant == other.LowerInvariant;
+        }
+        /// <inheritdoc />
+        public override int GetHashCode() => _hashCode;
+        private int GetHashCodeImpl()
+        {
+            unchecked
+            {
+                var hashCode = IsThis.GetHashCode();
+                hashCode = (hashCode * 397) ^ (LowerInvariant.GetHashCode());
+                return hashCode;
+            }
+        }
+        /// <inheritdoc cref="Equals(HandlebarsDotNet.PathStructure.ChainSegment)"/>
+        public static bool operator ==(ChainSegment a, ChainSegment b) => Equals(a, b);
+        /// <inheritdoc cref="Equals(HandlebarsDotNet.PathStructure.ChainSegment)"/>
+        public static bool operator !=(ChainSegment a, ChainSegment b) => !Equals(a, b);
+        /// <inheritdoc cref="ToString"/>
+        public static implicit operator string(ChainSegment segment) => segment._value;
+        public static implicit operator ChainSegment(string segment) => Create(segment);
+        private static Substring TrimSquareBrackets(Substring key)
+        {
+            //Only trim a single layer of brackets.
+            if (Substring.StartsWith(key, '[') && Substring.EndsWith(key, ']'))
+            {
+                return new Substring(key, 1, key.Length - 2);
+            }
+            return key;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.PathStructure
+{
+    public enum PathType
+    {
+        None,
+        Empty,
+        Variable,
+        Inversion,
+        BlockHelper,
+        BlockClose
+    }
+    /// <summary>
+    /// Represents path expression
+    /// </summary>
+    public sealed partial class PathInfo : IEquatable<PathInfo>
+    {
+        internal readonly bool IsValidHelperLiteral;
+        internal readonly bool HasValue;
+        internal readonly bool IsThis;
+        internal readonly bool IsPureThis;
+        internal readonly bool IsInversion;
+        internal readonly bool IsBlockHelper;
+        internal readonly bool IsBlockClose;
+        private readonly int _hashCode;
+        private readonly int _trimmedHashCode;
+        private readonly int _trimmedInvariantHashCode;
+        public static readonly PathInfo Empty = new PathInfo(PathType.Empty, "null", false, ArrayEx.Empty<PathSegment>());
+        private PathInfo(
+            PathType pathType,
+            string path,
+            bool isValidHelperLiteral,
+            PathSegment[] segments)
+        {
+            IsValidHelperLiteral = isValidHelperLiteral;
+            HasValue = pathType != PathType.Empty;
+            Path = path;
+            _hashCode = (Path.GetHashCode() * 397) ^ HasValue.GetHashCode();
+            if(!HasValue) return;
+            IsVariable = pathType == PathType.Variable;
+            IsInversion = pathType == PathType.Inversion;
+            IsBlockHelper = pathType == PathType.BlockHelper;
+            IsBlockClose = pathType == PathType.BlockClose;
+            var plainSegments = segments.Where(o => !o.IsParent && o.IsNotEmpty).ToArray();
+            IsThis = string.Equals(path, "this", StringComparison.OrdinalIgnoreCase) || path == "." || plainSegments.Any(o => o.IsThis);
+            IsPureThis = string.Equals(path, "this", StringComparison.OrdinalIgnoreCase) || path == ".";
+            Segments = segments;
+            using var container = StringBuilderPool.Shared.Use();
+            var builder = container.Value;
+            var segmentsLastIndex = Segments.Length - 1;
+            for (var segmentIndex = 0; segmentIndex <= segmentsLastIndex; segmentIndex++)
+            {
+                var segment = Segments[segmentIndex];
+                var pathChainLastIndex = segment.PathChain.Length - 1;
+                var pathChain = segment.PathChain;
+                for (var pathChainIndex = 0; pathChainIndex <= pathChainLastIndex; pathChainIndex++)
+                {
+                    builder.Append(pathChain[pathChainIndex].TrimmedValue);
+                    if (pathChainIndex != pathChainLastIndex) builder.Append('.');
+                }
+                if (segmentIndex != segmentsLastIndex) builder.Append('/');
+            }
+            TrimmedPath = builder.ToString();
+            _trimmedHashCode = TrimmedPath.GetHashCode();
+            _trimmedInvariantHashCode = TrimmedPath.ToLowerInvariant().GetHashCode();
+        }
+        /// <summary>
+        /// Indicates whether <see cref="PathInfo"/> is part of <c>@</c> variable
+        /// </summary>
+        public readonly bool IsVariable;
+        public readonly PathSegment[] Segments;
+        public readonly string Path;
+        public readonly string TrimmedPath;
+        /// <inheritdoc />
+        public bool Equals(PathInfo other)
+        {
+            if (ReferenceEquals(null, other)) return false;
+            if (ReferenceEquals(this, other)) return true;
+            return HasValue == other.HasValue && string.Equals(Path, other.Path, StringComparison.Ordinal);
+        }
+        /// <inheritdoc />
+        public override bool Equals(object obj)
+        {
+            if (ReferenceEquals(null, obj)) return false;
+            if (ReferenceEquals(this, obj)) return true;
+            if (obj is PathInfo pathInfo) return Equals(pathInfo);
+            return false;
+        }
+        /// <inheritdoc />
+        public override int GetHashCode() => _hashCode;
+        /// <summary>
+        /// Returns string representation of current <see cref="PathInfo"/>
+        /// </summary>
+        public override string ToString() => Path;
+        /// <inheritdoc cref="ToString"/>
+        public static implicit operator string(PathInfo pathInfo) => pathInfo.Path;
+        public static implicit operator PathInfo(string path) => PathInfoStore.Current?.GetOrAdd(path) ?? Parse(path);
+        public static PathInfo Parse(string path)
+        {
+            if (path == "null") return Empty;
+            var originalPath = path;
+            var pathType = GetPathType(path);
+            var pathSubstring = new Substring(path);
+            var isValidHelperLiteral = true;
+            var isVariable = pathType == PathType.Variable;
+            var isInversion = pathType == PathType.Inversion;
+            var isBlockHelper = pathType == PathType.BlockHelper;
+            if (isVariable || isBlockHelper || isInversion)
+            {
+                isValidHelperLiteral = isBlockHelper || isInversion;
+                pathSubstring = new Substring(pathSubstring, 1);
+            }
+            var segments = new List<PathSegment>();
+            var pathParts = Substring.Split(pathSubstring, '/');
+            var extendedEnumerator = ExtendedEnumerator<Substring>.Create(pathParts);
+            using var container = StringBuilderPool.Shared.Use();
+            var buffer = container.Value;
+            var bufferHasOpenEscapeBlock = false;
+            while (extendedEnumerator.MoveNext())
+            {
+                var segment = extendedEnumerator.Current.Value;
+                if (buffer.Length != 0)
+                {
+                    buffer.Append('/');
+                    buffer.Append(in segment);
+                    if(Substring.LastIndexOf(segment, ']', out var index) 
+                       && !Substring.LastIndexOf(segment, '[', index, out _))
+                    {
+                        bufferHasOpenEscapeBlock = false;
+                        var chainSegment = GetPathChain(buffer.ToString());
+                        if (chainSegment.Length > 1) isValidHelperLiteral = false;
+                        segments.Add(new PathSegment(segment, chainSegment));
+                        buffer.Length = 0;
+                        continue;
+                    }
+                }
+                if(Substring.LastIndexOf(segment, '[', out var startIndex) 
+                   && !Substring.LastIndexOf(segment, ']', startIndex, out _))
+                {
+                    if (!bufferHasOpenEscapeBlock) buffer.Append(in segment);
+                    bufferHasOpenEscapeBlock = true;
+                    continue;
+                }
+                switch (segment.Length)
+                {
+                    case 2 when segment[0] == '.' && segment[1] == '.':
+                        isValidHelperLiteral = false;
+                        segments.Add(new PathSegment(segment, ArrayEx.Empty<ChainSegment>()));
+                        continue;
+                    case 1 when segment[0] == '.':
+                        isValidHelperLiteral = false;
+                        segments.Add(new PathSegment(segment, ArrayEx.Empty<ChainSegment>()));
+                        continue;
+                }
+                var chainSegments = GetPathChain(segment);
+                if (chainSegments.Length > 1 && pathType != PathType.BlockHelper) isValidHelperLiteral = false;
+                if (!bufferHasOpenEscapeBlock) segments.Add(new PathSegment(segment, chainSegments));
+            }
+            if (isValidHelperLiteral && segments.Count > 1) isValidHelperLiteral = false;
+            return new PathInfo(pathType, originalPath, isValidHelperLiteral, segments.ToArray());
+        }
+        private static ChainSegment[] GetPathChain(Substring segmentString)
+        {
+            var insideEscapeBlock = false;
+            var pathChainParts = Substring.Split(segmentString, '.', StringSplitOptions.RemoveEmptyEntries);
+            var extendedEnumerator = ExtendedEnumerator<Substring>.Create(pathChainParts);
+            if (!extendedEnumerator.Any && segmentString == ".") return new[] { ChainSegment.This };
+            var chainSegments = new List<ChainSegment>();
+            while (extendedEnumerator.MoveNext())
+            {
+                var next = extendedEnumerator.Current.Value;
+                if (insideEscapeBlock)
+                {
+                    if (Substring.EndsWith(next, ']'))
+                    {
+                        insideEscapeBlock = false;
+                    }
+                    chainSegments[chainSegments.Count - 1] = ChainSegment.Create($"{chainSegments[chainSegments.Count - 1]}.{next.ToString()}");
+                    continue;
+                }
+                if (Substring.StartsWith(next, '['))
+                {
+                    insideEscapeBlock = true;
+                }
+                if (Substring.EndsWith(next,']'))
+                {
+                    insideEscapeBlock = false;
+                }
+                chainSegments.Add(ChainSegment.Create(next.ToString()));
+            }
+            return chainSegments.ToArray();
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static PathType GetPathType(string path)
+        {
+            return path[0] switch
+            {
+                '@' => PathType.Variable,
+                '^' => PathType.Inversion,
+                '#' => PathType.BlockHelper,
+                '/' => PathType.BlockClose,
+                _ => PathType.None
+            };
+        }
+    }
+}
+namespace HandlebarsDotNet.PathStructure
+{
+    public class PathInfoStore
+    {
+        private static readonly Func<string, DeferredValue<string, PathInfo>> ValueFactory = s =>
+        {
+            return new DeferredValue<string, PathInfo>(s, pathString =>
+            {
+                return PathInfo.Parse(pathString);
+            });
+        };
+        public static PathInfoStore Current => AmbientContext.Current?.PathInfoStore;
+        private readonly LookupSlim<string, DeferredValue<string, PathInfo>, StringEqualityComparer> _paths 
+            = new LookupSlim<string, DeferredValue<string, PathInfo>, StringEqualityComparer>(new StringEqualityComparer(StringComparison.Ordinal));
+        internal PathInfoStore(){}
+        public PathInfo GetOrAdd(string path)
+        {
+            var pathInfo = _paths.GetOrAdd(path, ValueFactory).Value;
+            var trimmedPath = pathInfo.TrimmedPath;
+            if (pathInfo.IsBlockHelper || pathInfo.IsInversion)
+            {
+                _paths.GetOrAdd(trimmedPath, ValueFactory);
+            }
+            return pathInfo;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.PathStructure
+{
+    public sealed class ChainSegmentStore
+    {
+        private static readonly Func<string, WellKnownVariable, DeferredValue<CreationProperties, ChainSegment>> ValueFactory = (s, v) =>
+        {
+            return new DeferredValue<CreationProperties, ChainSegment>(new CreationProperties(s, v), properties => new ChainSegment(properties.String, properties.KnownVariable));
+        };
+        public static ChainSegmentStore Current => AmbientContext.Current?.ChainSegmentStore;
+        private readonly LookupSlim<string, DeferredValue<CreationProperties, ChainSegment>, StringEqualityComparer> _lookup = new LookupSlim<string, DeferredValue<CreationProperties, ChainSegment>, StringEqualityComparer>(new StringEqualityComparer(StringComparison.Ordinal));
+        internal ChainSegmentStore()
+        {
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(string value) => _lookup.GetOrAdd(value, ValueFactory, WellKnownVariable.None).Value;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(object value)
+        {
+            if (value is ChainSegment segment) return segment;
+            return _lookup.GetOrAdd(value as string ?? value.ToString(), ValueFactory, WellKnownVariable.None).Value;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ChainSegment Create(string value, WellKnownVariable variable) => _lookup.GetOrAdd(value, ValueFactory, variable).Value;
+        internal readonly struct CreationProperties
+        {
+            public readonly string String;
+            public readonly WellKnownVariable KnownVariable;
+            public CreationProperties(string @string, WellKnownVariable knownVariable = WellKnownVariable.None)
+            {
+                String = @string;
+                KnownVariable = knownVariable;
+            }
+        }
+    }
+}﻿using System;
+namespace HandlebarsDotNet
+{
+    public static class HandlebarsUtils
+    {
+        /// <summary>
+        /// Implementation of JS's `==`
+        /// </summary>
+        /// <param name="value"></param>
+        /// <returns></returns>
+        public static bool IsTruthy(object value)
+        {
+            return !IsFalsy(value);
+        }
+        /// <summary>
+        /// Implementation of JS's `!=`
+        /// </summary>
+        /// <param name="value"></param>
+        /// <returns></returns>
+        public static bool IsFalsy(object value)
+        {
+            switch (value)
+            {
+                case UndefinedBindingResult _:
+                case null:
+                    return true;
+                case bool b:
+                    return !b;
+                case string s:
+                    return s == string.Empty;
+            }
+            if (IsNumber(value))
+            {
+                return !Convert.ToBoolean(value);
+            }
+            return false;
+        }
+        public static bool IsTruthyOrNonEmpty(object value)
+        {
+            return !IsFalsyOrEmpty(value);
+        }
+        public static bool IsFalsyOrEmpty(object value)
+        {
+            if(IsFalsy(value))
+            {
+                return true;
+            }
+            return value is IEnumerable enumerable && !enumerable.Any();
+        }
+        private static bool IsNumber(object value)
+        {
+            return value is sbyte
+                || value is byte
+                || value is short
+                || value is ushort
+                || value is int
+                || value is uint
+                || value is long
+                || value is ulong
+                || value is float
+                || value is double
+                || value is decimal;
+        }
+    }
+}
+namespace HandlebarsDotNet.PathStructure
+{
+    public sealed partial class ChainSegment
+    {
+        public readonly struct ChainSegmentEqualityComparer : IEqualityComparer<ChainSegment>
+        {
+            [DebuggerStepThrough]
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool Equals(ChainSegment x, ChainSegment y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (ReferenceEquals(x, null)) return false;
+                if (ReferenceEquals(y, null)) return false;
+                return x._hashCode == y._hashCode && x.IsThis == y.IsThis && x.LowerInvariant == y.LowerInvariant;
+            }
+            [DebuggerStepThrough]
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public int GetHashCode(ChainSegment obj) => obj._hashCode;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.EqualityComparers
+{
+    internal readonly struct IntegerEqualityComparer : IEqualityComparer<int>
+    {
+        public bool Equals(int x, int y) => x == y;
+        public int GetHashCode(int obj) => obj;
+    }
+}using System;
+namespace HandlebarsDotNet.PathStructure
+{
+    public sealed partial class PathInfo
+    {
+        internal readonly struct TrimmedPathEqualityComparer : IEqualityComparer<PathInfo>
+        {
+            private readonly bool _countParts;
+            private readonly bool _ignoreCase;
+            private readonly StringComparison _stringComparison;
+            public TrimmedPathEqualityComparer(bool countParts = true, bool ignoreCase = true)
+            {
+                _ignoreCase = ignoreCase;
+                _countParts = countParts;
+                _stringComparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            }
+            public bool Equals(PathInfo x, PathInfo y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (ReferenceEquals(x, null)) return false;
+                if (ReferenceEquals(y, null)) return false;
+                return (!_countParts || x.Segments.Length == y.Segments.Length) 
+                       && string.Equals(x.TrimmedPath, y.TrimmedPath, _stringComparison);
+            }
+            public int GetHashCode(PathInfo obj)
+            {
+                return _ignoreCase ? obj._trimmedInvariantHashCode : obj._trimmedHashCode;
+            }
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet
+{
+    public readonly partial struct PathInfoLight
+    {
+        internal readonly struct PathInfoLightEqualityComparer : IEqualityComparer<PathInfoLight>
+        {
+            private readonly PathInfo.TrimmedPathEqualityComparer _comparer;
+            public PathInfoLightEqualityComparer(bool countParts = true, bool ignoreCase = true)
+            {
+                _comparer = new PathInfo.TrimmedPathEqualityComparer(countParts, ignoreCase);
+            }
+            public bool Equals(PathInfoLight x, PathInfoLight y)
+            {
+                return x._comparerTag == y._comparerTag && _comparer.Equals(x.PathInfo, y.PathInfo);
+            }
+            public int GetHashCode(PathInfoLight obj)
+            {
+                return _comparer.GetHashCode(obj.PathInfo);
+            }
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.EqualityComparers
+{
+    public readonly struct ReferenceEqualityComparer<T> : IEqualityComparer<T>
+        where T: class
+    {
+        public bool Equals(T x, T y) => ReferenceEquals(x, y);
+        public int GetHashCode(T obj) => obj.GetHashCode();
+    }
+}using System;
+namespace HandlebarsDotNet.EqualityComparers
+{
+    internal readonly struct StringEqualityComparer : IEqualityComparer<string>
+    {
+        private readonly StringComparison _stringComparison;
+        public StringEqualityComparer(StringComparison stringComparison) => _stringComparison = stringComparison;
+        public bool Equals(string x, string y) => string.Equals(x, y, _stringComparison);
+        public int GetHashCode(string obj) => obj.GetHashCode();
+    }
+}using System;
+namespace HandlebarsDotNet
+{
+    public readonly partial struct PathInfoLight : 
+        IEquatable<PathInfoLight>, 
+        IEquatable<PathInfo>
+    {
+        private readonly int _comparerTag;
+        public readonly PathInfo PathInfo;
+        public PathInfoLight(PathInfo pathInfo)
+        {
+            PathInfo = pathInfo;
+            _comparerTag = 0;
+        }
+        private PathInfoLight(PathInfo pathInfo, int comparerTag)
+        {
+            PathInfo = pathInfo;
+            _comparerTag = comparerTag;
+        }
+        internal static PathInfoLightEqualityComparer PlainPathComparer { get; } = new PathInfoLightEqualityComparer(countParts: false, ignoreCase: true);
+        internal static PathInfoLightEqualityComparer PlainPathWithPartsCountComparer { get; } = new PathInfoLightEqualityComparer(countParts: true, ignoreCase: true);
+        /// <summary>
+        /// Used for special handling of Relaxed Helper Names
+        /// </summary>
+        [Pure]
+        internal PathInfoLight TagComparer()
+        {
+            return new PathInfoLight(PathInfo, _comparerTag + 1);
+        }
+        public bool Equals(PathInfoLight other)
+        {
+            return _comparerTag == other._comparerTag && Equals(PathInfo, other.PathInfo);
+        }
+        public bool Equals(PathInfo other)
+        {
+            return Equals(PathInfo, other);
+        }
+        public override bool Equals(object obj)
+        {
+            return obj is PathInfoLight other && Equals(other);
+        }
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                return (_comparerTag * 397) ^ (PathInfo != null ? PathInfo.GetHashCode() : 0);
+            }
+        }
+        public override string ToString() => PathInfo.ToString();
+        public static implicit operator PathInfoLight(PathInfo pathInfo) => new PathInfoLight(pathInfo);
+        public static implicit operator PathInfoLight(string path) => new PathInfoLight(PathInfoStore.Current?.GetOrAdd(path) ?? PathInfo.Parse(path));
+        public static implicit operator PathInfo(PathInfoLight pathInfo) => pathInfo.PathInfo;
+    }
+}

@@ -1,0 +1,1 @@
+- [ExpressionShortcuts closure scope pitfall](expressionshortcuts-closure-scope.md) — captured ExpressionContainer locals must share one C# scope, else args silently become default

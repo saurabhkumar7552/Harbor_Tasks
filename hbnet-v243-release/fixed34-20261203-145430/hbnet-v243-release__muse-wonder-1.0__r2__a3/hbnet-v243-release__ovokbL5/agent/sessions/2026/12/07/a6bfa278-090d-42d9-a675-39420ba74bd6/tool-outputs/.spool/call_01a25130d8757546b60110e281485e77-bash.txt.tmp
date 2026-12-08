@@ -1,0 +1,397 @@
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet.Iterators
+{
+    public sealed class ObjectIterator : IIterator
+    {
+        private readonly ObjectDescriptor _descriptor;
+
+        public ObjectIterator(ObjectDescriptor descriptor)
+        {
+            _descriptor = descriptor;
+        }
+
+        public void Iterate(
+            in EncodedTextWriter writer, 
+            BindingContext context,
+            ChainSegment[] blockParamsVariables,
+            object input,
+            TemplateDelegate template,
+            TemplateDelegate ifEmpty
+        )
+        {
+            using var innerContext = context.CreateFrame();
+            var iterator = new IteratorValues(innerContext);
+            var blockParamsValues = new BlockParamsValues(innerContext, blockParamsVariables);
+            
+            blockParamsValues.CreateProperty(0, out var _0);
+            blockParamsValues.CreateProperty(1, out var _1);
+            
+            var properties = (ChainSegment[]) _descriptor.GetProperties(_descriptor, input);
+            
+            iterator.First = BoxedValues.True;
+            iterator.Last = BoxedValues.False;
+
+            var index = 0;
+            var lastIndex = properties.Length - 1;
+            var accessor = new ObjectAccessor(input, _descriptor);
+            for(; index < properties.Length; index++)
+            {
+                var iteratorKey = properties[index];
+                iterator.Key = iteratorKey;
+                
+                if (index == 1) iterator.First = BoxedValues.False;
+                if (index == lastIndex) iterator.Last = BoxedValues.True;
+                
+                iterator.Index = BoxedValues.Int(index);
+                
+                var resolvedValue = accessor[iteratorKey];
+                
+                blockParamsValues[_0] = resolvedValue;
+                blockParamsValues[_1] = iteratorKey;
+                
+                iterator.Value = resolvedValue;
+                innerContext.Value = resolvedValue;
+
+                template(writer, innerContext);
+            }
+            
+            if (index == 0)
+            {
+                innerContext.Value = context.Value;
+                ifEmpty(writer, innerContext);
+            }
+        }
+    }
+}using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.ValueProviders
+{
+    public readonly ref struct BlockParamsValues
+    {
+        private readonly ChainSegment[] _variables;
+        private readonly FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> _values;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BlockParamsValues(BindingContext context, ChainSegment[] variables)
+        {
+            _variables = variables;
+            _values = context?.BlockParamsObject;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CreateProperty(in int variableIndex, out EntryIndex<ChainSegment> index)
+        {
+            var variable = GetVariable(variableIndex);
+            if (ReferenceEquals(variable, null))
+            {
+                index = new EntryIndex<ChainSegment>(-1, 0);
+                return;
+            }
+            var value = UndefinedBindingResult.Create(variable);
+            
+            _values.AddOrReplace(variable, value, out index);
+        }
+        
+        public object this[in EntryIndex<ChainSegment> index]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set
+            {
+                if(_values == null) return;
+                _values[index] = value;
+            }
+        }
+        
+        public object this[int variableIndex]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set
+            {
+                if(_values == null) return;
+                var variable = GetVariable(variableIndex);
+                if (ReferenceEquals(variable, null)) return;
+                _values.AddOrReplace(variable, value, out _);
+            }
+        }
+
+        private ChainSegment GetVariable(int index)
+        {
+            if (_variables == null || _variables.Length == 0 || index >= _variables.Length) return null;
+            return _variables[index];
+        }
+    }
+}using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.ValueProviders
+{
+    public readonly ref struct DataValues
+    {
+        private readonly EntryIndex<ChainSegment>[] _wellKnownVariables;
+        private readonly FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> _data;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public DataValues(BindingContext context)
+        {
+            _data = context.ContextDataObject;
+            _wellKnownVariables = context.WellKnownVariables;
+        }
+
+        public T Value<T>(ChainSegment segment) => (T) this[segment];
+
+        public object this[ChainSegment segment]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get
+            {
+                var knownVariableIndex = (int) segment.WellKnownVariable;
+                if (segment.WellKnownVariable != WellKnownVariable.None && _wellKnownVariables[knownVariableIndex].IsNotEmpty)
+                {
+                    return _data[_wellKnownVariables[knownVariableIndex]];
+                }
+                
+                return _data.TryGetValue(segment, out var value) ? value : null;
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set
+            {
+                var knownVariableIndex = (int) segment.WellKnownVariable;
+                if (segment.WellKnownVariable != WellKnownVariable.None)
+                {
+                    _data.AddOrReplace(segment, value, out _wellKnownVariables[knownVariableIndex]);
+                    return;
+                }
+                
+                _data.AddOrReplace(segment, value, out _);
+            }
+        }
+
+        public object this[in EntryIndex<ChainSegment> entryIndex]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => _data[entryIndex];
+            
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set => _data[entryIndex] = value;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CreateProperty(ChainSegment variable, out EntryIndex<ChainSegment> index)
+        {
+            var value = UndefinedBindingResult.Create(variable);
+            _data.AddOrReplace(variable, value, out index);
+            
+            if (variable.WellKnownVariable != WellKnownVariable.None)
+            {
+                _wellKnownVariables[(int) variable.WellKnownVariable] = index;
+            }
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CreateProperty(ChainSegment variable, object defaultValue, out EntryIndex<ChainSegment> index)
+        {
+            _data.AddOrReplace(variable, defaultValue, out index);
+            
+            if (variable.WellKnownVariable != WellKnownVariable.None)
+            {
+                _wellKnownVariables[(int) variable.WellKnownVariable] = index;
+            }
+        }
+    }
+}using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.ValueProviders
+{
+    public readonly ref struct IteratorValues
+    {
+        private readonly FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> _data;
+
+        private readonly EntryIndex<ChainSegment>[] _wellKnownVariables;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public IteratorValues(BindingContext bindingContext) : this()
+        {
+            _data = bindingContext.ContextDataObject;
+            _wellKnownVariables = bindingContext.WellKnownVariables;
+            
+            _data.AddOrReplace(ChainSegment.Value, null, out _wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.First, BoxedValues.True, out _wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.Last, BoxedValues.False, out _wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.Index, BoxedValues.Zero, out _wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.Key, null, out _wellKnownVariables[(int)ChainSegment.Key.WellKnownVariable]);
+        }
+
+        public object Value
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]] = value;
+        }
+
+        public object First
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]] = value;
+        }
+
+        public object Index
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]] = value;
+        }
+
+        public object Key
+        {
+            get => _data[_wellKnownVariables[(int)ChainSegment.Key.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int)ChainSegment.Key.WellKnownVariable]] = value;
+        }
+
+        public object Last
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]] = value;
+        }
+    }
+}using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+using System;
+
+namespace HandlebarsDotNet.ValueProviders
+{
+    [Obsolete("Use IteratorValues")]
+    public readonly ref struct ObjectIteratorValues
+    {
+        private readonly FixedSizeDictionary<ChainSegment, object, ChainSegment.ChainSegmentEqualityComparer> _data;
+
+        private readonly EntryIndex<ChainSegment>[] _wellKnownVariables;
+
+        public ObjectIteratorValues(BindingContext bindingContext) : this()
+        {
+            _data = bindingContext.ContextDataObject;
+            _wellKnownVariables = bindingContext.WellKnownVariables;
+            _data.AddOrReplace(ChainSegment.Last, BoxedValues.False, out _wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]);
+            
+            _data.AddOrReplace(ChainSegment.Key, null, out _wellKnownVariables[(int) ChainSegment.Key.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.Value, null, out _wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.First, BoxedValues.True, out _wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]);
+            _data.AddOrReplace(ChainSegment.Index, BoxedValues.Zero, out _wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]);
+        }
+
+        public object Key
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Key.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Key.WellKnownVariable]] = value;
+        }
+
+        public object Value
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Value.WellKnownVariable]] = value;
+        }
+
+        public object First
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.First.WellKnownVariable]] = value;
+        }
+
+        public object Index
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Index.WellKnownVariable]] = value;
+        }
+
+        public object Last
+        {
+            get => _data[_wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]];
+            set => _data[_wellKnownVariables[(int) ChainSegment.Last.WellKnownVariable]] = value;
+        }
+    }
+}using System;
+using System.Collections;
+using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public class EnumerableMemberAccessor : IMemberAccessor
+    {
+        public static EnumerableMemberAccessor Create(Type type)
+        {
+            if (type.IsAssignableToGenericType(typeof(IList<>), out var genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            if (type.IsAssignableToGenericType(typeof(IReadOnlyList<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ReadOnlyListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            if (type.IsAssignableToGenericType(typeof(IEnumerable<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(EnumerableMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            return new EnumerableMemberAccessor();
+        }
+        
+        protected EnumerableMemberAccessor() { }
+        
+        public virtual bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            if (int.TryParse(memberName.LowerInvariant, out var index) && index >= 0) 
+                return TryGetValueInternal(instance, index, out value);
+            
+            value = null;
+            return false;
+        }
+
+        protected virtual bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            switch (instance)
+            {
+                case IList list when list.Count > index:
+                    value = list[index];
+                    return true;
+
+                case IEnumerable enumerable:
+                    var e = enumerable.GetEnumerator();
+                    while (e.MoveNext())
+                    {
+                        if (index-- != 0) continue;
+                        
+                        value = e.Current;
+                        return true;
+                    }
+
+                    value = null;
+                    return false;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}

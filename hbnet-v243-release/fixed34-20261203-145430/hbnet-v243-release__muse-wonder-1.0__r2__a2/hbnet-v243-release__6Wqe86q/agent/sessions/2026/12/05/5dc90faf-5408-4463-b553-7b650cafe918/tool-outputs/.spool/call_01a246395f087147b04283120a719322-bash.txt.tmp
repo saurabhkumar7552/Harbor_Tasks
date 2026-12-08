@@ -1,0 +1,162 @@
+158:        public IReadOnlyDictionary<string, object> Hash
+163:                if (Length == 0) return HashParameterDictionary.Empty;
+164:                return this[Length - 1] as HashParameterDictionary ?? HashParameterDictionary.Empty;
+193:            get => Hash?[name];
+242:        public override int GetHashCode()
+250:                    hashCode = (hashCode * 397) ^ (enumerator.Current?.GetHashCode() ?? 0);
+            var obj = this[index];
+            if (obj is null) return default;
+            if (obj is T value) return value;
+
+            var converter = TypeDescriptor.GetConverter(obj.GetType());
+            return (T) converter.ConvertTo(obj, typeof(T));
+        }
+        
+        public static implicit operator Arguments(object[] array)
+        {
+            return array.Length == 0 
+                ? new Arguments(0) 
+                : new Arguments(array);
+        }
+
+        public bool Equals(Arguments other)
+        {
+            if (_useArray && _useArray == other._useArray)
+            {
+                if (Length != other.Length || _array.Length != other._array.Length) return false;
+                for (int i = 0; i < _array.Length; i++)
+                {
+                    if (!_array[i].Equals(other._array[i])) return false;
+                }
+
+                return true;
+            }
+        
+            return Length == other.Length
+                   && Equals(_element0, other._element0)
+                   && Equals(_element1, other._element1)
+                   && Equals(_element2, other._element2)
+                   && Equals(_element3, other._element3)
+                   && Equals(_element4, other._element4)
+                   && Equals(_element5, other._element5);
+        }
+        
+        public override bool Equals(object obj)
+        {
+            return obj is Arguments other && Equals(other);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hashCode = Length;
+                using var enumerator = GetEnumerator();
+                while (enumerator.MoveNext())
+                {
+                    hashCode = (hashCode * 397) ^ (enumerator.Current?.GetHashCode() ?? 0);
+                }
+                
+                return hashCode;
+            }
+        }
+
+        private sealed class Enumerable : IEnumerable<object>
+        {
+            private readonly Arguments _arguments;
+            
+            public Enumerable(in Arguments arguments) => _arguments = arguments;
+
+            public IEnumerator<object> GetEnumerator() => Enumerator.Create(_arguments);
+
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+            
+        }
+        
+        private sealed class Enumerator : IEnumerator<object>
+        {
+            private static readonly InternalObjectPool<Enumerator, Policy> Pool = new InternalObjectPool<Enumerator, Policy>(new Policy());
+
+            public static Enumerator Create(in Arguments arguments)
+            {
+                var enumerator = Pool.Get();
+                enumerator._index = -1;
+                enumerator._arguments = arguments;
+
+                return enumerator;
+            }
+            
+            private Arguments _arguments;
+
+            private int _index;
+            
+            private Enumerator()
+            {
+            }
+            
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool MoveNext() => ++_index < _arguments.Length;
+
+            public void Reset() => _index = -1;
+
+            public object Current
+            {
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                get
+                {
+                    if (_index == -1) return null;
+                    if(_arguments._useArray) return _arguments._array[_index];
+
+                    return _index switch
+                    {
+                        0 => _arguments._element0,
+                        1 => _arguments._element1,
+                        2 => _arguments._element2,
+                        3 => _arguments._element3,
+                        4 => _arguments._element4,
+                        5 => _arguments._element5,
+                        _ => Throw.IndexOutOfRangeException()
+                    };
+                }
+            }
+
+            public void Dispose()
+            {
+                _arguments = new Arguments();
+                Pool.Return(this);
+            }
+            
+            private struct Policy : IInternalObjectPoolPolicy<Enumerator>
+            {
+                public Enumerator Create() => new Enumerator();
+
+                public bool Return(Enumerator item)
+                {
+                    item.Reset();
+                    return true;
+                }
+            }
+        }
+        
+        private static class Throw
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public static object IndexOutOfRangeException(string message = null) => throw new IndexOutOfRangeException(message);
+        }
+    }
+}using System;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.Compiler
+{
+    public class HashParameterDictionary : Dictionary<string, object>
+    {
+        internal static readonly IReadOnlyDictionary<string, object> Empty = new HashParameterDictionary();
+        
+        public HashParameterDictionary()
+            :base(StringComparer.OrdinalIgnoreCase)
+        {
+            
+        }
+    }
+}

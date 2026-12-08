@@ -1,0 +1,1 @@
+- [Handlebars.Net upgrade notes](handlebars-net-upgrade-notes.md) — pitfalls/decisions from 2.1.6→2.4.3 upgrade (ExpressionShortcuts quirk, partial indent)

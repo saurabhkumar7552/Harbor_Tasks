@@ -1,0 +1,101 @@
+                    (uint)i < (uint)entries.Length; i = entries[i].Next)
+            {
+                if (_comparer.Equals(key, entries[i].Key))
+                {
+                    value = entries[i].Value;
+                    return true;
+                }
+                if (collisionCount == entries.Length)
+                {
+                    // The chain of entries forms a loop; which means a concurrent update has happened.
+                    // Break out of the loop and throw, rather than looping forever.
+                    Throw.ConcurrentOperationsNotSupported();
+                }
+                collisionCount++;
+            }
+
+            value = default;
+            return false;
+        }
+
+        public TValue this[in TKey key]
+        {
+            get => TryGetValue(key, out var value) ? value : throw new KeyNotFoundException($"{key}");
+            set => AddOrReplace(key, value);
+        }
+
+        public void AddOrReplace(in TKey key, in TValue value)
+        {
+            if (key == null) throw new ArgumentNullException(nameof(key));
+            var entries = _entries;
+            var collisionCount = 0;
+            var bucketIndex = _comparer.GetHashCode(key) & (_buckets.Length - 1);
+            for (var i = _buckets[bucketIndex] - 1;
+                (uint)i < (uint)entries.Length; i = entries[i].Next)
+            {
+                if (_comparer.Equals(key, entries[i].Key))
+                    entries[i].Value = value;
+                if (collisionCount == entries.Length)
+                {
+                    // The chain of entries forms a loop; which means a concurrent update has happened.
+                    // Break out of the loop and throw, rather than looping forever.
+                    Throw.ConcurrentOperationsNotSupported();
+                }
+                collisionCount++;
+            }
+
+            AddValue(key, value, bucketIndex);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void AddValue(TKey key, TValue value, int bucketIndex)
+        {
+            var entries = _entries;
+            int entryIndex;
+            if (_freeList != -1)
+            {
+                entryIndex = _freeList;
+                _freeList = -3 - entries[_freeList].Next;
+            }
+            else
+            {
+                if (_count == entries.Length || entries.Length == 1)
+                {
+                    entries = Resize();
+                    bucketIndex = _comparer.GetHashCode(key) & (_buckets.Length - 1);
+                    // entry indexes were not changed by Resize
+                }
+                entryIndex = _count;
+            }
+
+            entries[entryIndex].Key = key;
+            entries[entryIndex].Next = _buckets[bucketIndex] - 1;
+            _buckets[bucketIndex] = entryIndex + 1;
+            _count++;
+            entries[entryIndex].Value = value;
+        }
+
+        private Entry[] Resize()
+        {
+            var count = _count;
+            var newSize = _entries.Length * 2;
+            if ((uint)newSize > (uint)int.MaxValue) // uint cast handles overflow
+                throw new InvalidOperationException("capacity overflow");
+
+            var entries = new Entry[newSize];
+            Array.Copy(_entries, 0, entries, 0, count);
+
+            var newBuckets = new int[entries.Length];
+            while (count-- > 0)
+            {
+                var bucketIndex = _comparer.GetHashCode(entries[count].Key) & (newBuckets.Length - 1);
+                entries[count].Next = newBuckets[bucketIndex] - 1;
+                newBuckets[bucketIndex] = count + 1;
+            }
+
+            _buckets = newBuckets;
+            _entries = entries;
+
+            return entries;
+        }
+

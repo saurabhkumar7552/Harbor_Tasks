@@ -1,0 +1,191 @@
+using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet
+{
+    public readonly partial struct PathInfoLight
+    {
+        internal readonly struct PathInfoLightEqualityComparer : IEqualityComparer<PathInfoLight>
+        {
+            private readonly PathInfo.TrimmedPathEqualityComparer _comparer;
+
+            public PathInfoLightEqualityComparer(bool countParts = true, bool ignoreCase = true)
+            {
+                _comparer = new PathInfo.TrimmedPathEqualityComparer(countParts, ignoreCase);
+            }
+            
+            public bool Equals(PathInfoLight x, PathInfoLight y)
+            {
+                return x._comparerTag == y._comparerTag && _comparer.Equals(x.PathInfo, y.PathInfo);
+            }
+
+            public int GetHashCode(PathInfoLight obj)
+            {
+                return _comparer.GetHashCode(obj.PathInfo);
+            }
+        }
+    }
+}using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.Collections
+{
+    [DebuggerDisplay("Count = {Count}")]
+    public class ObservableIndex<TKey, TValue, TComparer> : 
+        IObservable<ObservableEvent<TValue>>,
+        IObserver<ObservableEvent<TValue>>,
+        IIndexed<TKey, TValue>
+        where TComparer: IEqualityComparer<TKey>
+    {
+        private readonly ReaderWriterLockSlim _observersLock = new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
+        private readonly ReaderWriterLockSlim _itemsLock = new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
+        
+        private readonly WeakCollection<IObserver<ObservableEvent<TValue>>> _observers;
+        private readonly DictionarySlim<TKey, TValue, TComparer> _inner;
+
+        public ObservableIndex(TComparer comparer, IReadOnlyIndexed<TKey, TValue> outer = null)
+        {
+            _inner = outer != null ? new DictionarySlim<TKey, TValue, TComparer>(outer, comparer) : new DictionarySlim<TKey, TValue, TComparer>(comparer);
+            _observers = new WeakCollection<IObserver<ObservableEvent<TValue>>>();
+            if (outer is IObservable<ObservableEvent<TValue>> observableDictionary)
+            {
+                observableDictionary.Subscribe(this);
+            }
+        }
+        
+        public IDisposable Subscribe(IObserver<ObservableEvent<TValue>> observer)
+        {
+            using (_observersLock.WriteLock())
+            {
+                _observers.Add(observer);
+            }
+
+            var disposableContainer = new DisposableContainer<WeakCollection<IObserver<ObservableEvent<TValue>>>, ReaderWriterLockSlim>(
+                _observers, _observersLock, (observers, @lock) =>
+                {
+                    using (@lock.WriteLock())
+                    {
+                        observers.Remove(this);
+                    }
+                }
+            );
+            
+            return disposableContainer;
+        }
+
+        private void Publish(ObservableEvent<TValue> @event)
+        {
+            using (_observersLock.ReadLock())
+            {
+                foreach (var observer in _observers)
+                {
+                    try
+                    {
+                        observer.OnNext(@event);
+                    }
+                    catch
+                    {
+                        // ignore
+                    }
+                }
+            }
+        }
+        
+        public int Count
+        {
+            get
+            {
+                using (_itemsLock.ReadLock())
+                {
+                    return _inner.Count;
+                }
+            }
+        }
+        
+        public void AddOrReplace(in TKey key, in TValue value)
+        {
+            using (_itemsLock.WriteLock())
+            {
+                _inner.AddOrReplace(key, value);
+            }
+            
+            Publish(new DictionaryAddedObservableEvent<TKey, TValue>(key, value));
+        }
+
+        public bool ContainsKey(in TKey key)
+        {
+            using (_itemsLock.ReadLock())
+            {
+                return _inner.ContainsKey(key);
+            }
+        }
+        
+        public bool TryGetValue(in TKey key, out TValue value)
+        {
+            using (_itemsLock.ReadLock())
+            {
+                return _inner.TryGetValue(key, out value);
+            }
+        }
+
+        public TValue this[in TKey key]
+        {
+            get => TryGetValue(key, out var value) ? value : default;
+            set => AddOrReplace(key, value);
+        }
+
+        public void Clear()
+        {
+            using (_itemsLock.WriteLock())
+            {
+                _inner.Clear();   
+            }
+            
+            Publish(new DictionaryClearedObservableEvent<TValue>());
+        }
+12:    public class ObservableIndex<TKey, TValue, TComparer> : 
+13-        IObservable<ObservableEvent<TValue>>,
+14-        IObserver<ObservableEvent<TValue>>,
+15-        IIndexed<TKey, TValue>
+16-        where TComparer: IEqualityComparer<TKey>
+17-    {
+18-        private readonly ReaderWriterLockSlim _observersLock = new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
+19-        private readonly ReaderWriterLockSlim _itemsLock = new ReaderWriterLockSlim(LockRecursionPolicy.NoRecursion);
+20-        
+21-        private readonly WeakCollection<IObserver<ObservableEvent<TValue>>> _observers;
+22-        private readonly DictionarySlim<TKey, TValue, TComparer> _inner;
+23-
+24-        public ObservableIndex(TComparer comparer, IReadOnlyIndexed<TKey, TValue> outer = null)
+25-        {
+26-            _inner = outer != null ? new DictionarySlim<TKey, TValue, TComparer>(outer, comparer) : new DictionarySlim<TKey, TValue, TComparer>(comparer);
+27-            _observers = new WeakCollection<IObserver<ObservableEvent<TValue>>>();
+28-            if (outer is IObservable<ObservableEvent<TValue>> observableDictionary)
+29-            {
+30-                observableDictionary.Subscribe(this);
+31-            }
+32-        }
+33-        
+34-        public IDisposable Subscribe(IObserver<ObservableEvent<TValue>> observer)
+35-        {
+36-            using (_observersLock.WriteLock())
+37-            {
+38-                _observers.Add(observer);
+39-            }
+40-
+41-            var disposableContainer = new DisposableContainer<WeakCollection<IObserver<ObservableEvent<TValue>>>, ReaderWriterLockSlim>(
+42-                _observers, _observersLock, (observers, @lock) =>
+43-                {
+44-                    using (@lock.WriteLock())
+45-                    {
+46-                        observers.Remove(this);
+47-                    }
+48-                }
+49-            );
+50-            
+51-            return disposableContainer;
+52-        }

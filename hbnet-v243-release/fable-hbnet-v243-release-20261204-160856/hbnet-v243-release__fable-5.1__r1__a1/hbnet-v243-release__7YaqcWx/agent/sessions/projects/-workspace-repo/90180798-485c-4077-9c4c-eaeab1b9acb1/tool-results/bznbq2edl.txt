@@ -1,0 +1,756 @@
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class DictionaryMemberAccessor : IMemberAccessor
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            value = null;
+            // Check if the instance is IDictionary (ie, System.Collections.Hashtable)
+            // Only string keys supported - indexer takes an object, but no nice
+            // way to check if the hashtable check if it should be a different type.
+            var dictionary = (IDictionary) instance;
+            value = dictionary[memberName.LowerInvariant];
+            return true;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class DynamicMemberAccessor : IMemberAccessor
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            value = null;
+            //crude handling for dynamic objects that don't have metadata
+            var metaObjectProvider = (IDynamicMetaObjectProvider) instance;
+            try
+            {
+                value = GetProperty(metaObjectProvider, memberName.TrimmedValue);
+                return value != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        private static object GetProperty(object target, string name)
+        {
+            var site = System.Runtime.CompilerServices.CallSite<Func<System.Runtime.CompilerServices.CallSite, object, object>>.Create(Microsoft.CSharp.RuntimeBinder.Binder.GetMember(0, name, target.GetType(), new[] { Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo.Create(0, null) }));
+            return site.Target(site, target);
+        }
+    }
+}using HandlebarsDotNet.PathStructure;
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public interface IMemberAccessor
+    {
+        bool TryGetValue(object instance, ChainSegment memberName, out object value);
+    }
+}using HandlebarsDotNet.PathStructure;
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class MergedMemberAccessor : IMemberAccessor
+    {
+        private readonly IMemberAccessor[] _accessors;
+        public MergedMemberAccessor(params IMemberAccessor[] accessors)
+        {
+            _accessors = accessors;
+        }
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            for (var index = 0; index < _accessors.Length; index++)
+            {
+                if (_accessors[index].TryGetValue(instance, memberName, out value)) return true;
+            }
+            value = default;
+            return false;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class ReflectionMemberAccessor : IMemberAccessor
+    {
+        private static readonly Func<Type, DeferredValue<Type, RawObjectTypeDescriptor>> DescriptorsValueFactory =
+            key => new DeferredValue<Type, RawObjectTypeDescriptor>(key, type => new RawObjectTypeDescriptor(type));
+        private readonly LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>> _descriptors =
+            new LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+        private readonly IReadOnlyList<IMemberAliasProvider> _aliasProviders;
+        public ReflectionMemberAccessor(IReadOnlyList<IMemberAliasProvider> aliasProviders)
+        {
+            _aliasProviders = aliasProviders;
+        }
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var instanceType = instance.GetType();
+            if (TryGetValueImpl(instance, instanceType, memberName, out value)) return true;
+            for (var index = 0; index < _aliasProviders.Count; index++)
+            {
+                if (_aliasProviders[index].TryGetMemberByAlias(instance, instanceType, memberName, out value))
+                    return true;
+            }
+            value = null;
+            return false;
+        }
+        private bool TryGetValueImpl(object instance, Type instanceType, ChainSegment memberName, out object value)
+        {
+            if (!_descriptors.TryGetValue(instanceType, out var deferredValue))
+            {
+                deferredValue = _descriptors.GetOrAdd(instanceType, DescriptorsValueFactory);
+            }
+            var accessor = deferredValue.Value.GetOrCreateAccessor(memberName);
+            value = accessor?.Invoke(instance);
+            return accessor != null;
+        }
+        private sealed class RawObjectTypeDescriptor
+        {
+            private delegate TValue ValueTypeGetterDelegate<T, TValue>(ref T instance);
+            private static readonly MethodInfo CreateGetDelegateMethodInfo = typeof(RawObjectTypeDescriptor)
+                .GetMethod(nameof(CreateGetDelegate), BindingFlags.Static | BindingFlags.NonPublic);
+            private static readonly Func<KeyValuePair<ChainSegment, Type>, Func<object, object>> ValueGetterFactory = o => GetValueGetter(o.Key, o.Value);
+            private static readonly Func<ChainSegment, Type, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>>
+                ValueFactory = (key, state) => new DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>(new KeyValuePair<ChainSegment, Type>(key, state), ValueGetterFactory);
+            private readonly LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>
+                _accessors = new LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>(new ChainSegment.ChainSegmentEqualityComparer());
+            private Type Type { get; }
+            public RawObjectTypeDescriptor(Type type)
+            {
+                Type = type;
+            }
+            public Func<object, object> GetOrCreateAccessor(ChainSegment name)
+            {
+                return _accessors.TryGetValue(name, out var deferredValue)
+                    ? deferredValue.Value
+                    : _accessors.GetOrAdd(name, ValueFactory, Type).Value;
+            }
+            private static Func<object, object> GetValueGetter(ChainSegment name, Type type)
+            {
+                var property = type.GetProperties(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o =>
+                        o.GetIndexParameters().Length == 0 &&
+                        string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase)
+                );
+                if (property != null)
+                {
+                    return (Func<object, object>) CreateGetDelegateMethodInfo
+                        .MakeGenericMethod(type, property.PropertyType)
+                        .Invoke(null, new object[] {property});
+                }
+                var field = type.GetFields(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o => string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase));
+                if (field != null)
+                {
+                    return o => field.GetValue(o);
+                }
+                return null;
+            }
+            private static Func<object, object> CreateGetDelegate<T, TValue>(PropertyInfo property)
+            {
+                var typeInfo = property.DeclaringType.GetTypeInfo();
+                if (typeInfo.IsValueType)
+                {
+                    // Value types must be passed by reference
+                    var @delegate = (ValueTypeGetterDelegate<T, TValue>)property.GetMethod.CreateDelegate(typeof(ValueTypeGetterDelegate<T, TValue>));
+                    return o =>
+                    {
+                        var to = (T)o;
+                        return (object)@delegate(ref to);
+                    };
+                }
+                else
+                {
+                    var @delegate = (Func<T, TValue>) property.GetMethod.CreateDelegate(typeof(Func<T, TValue>));
+                    return o => (object) @delegate((T) o);
+                }
+            }
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class GenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyGenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyStringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class StringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public sealed class EnumerableMemberAccessor<T, TV> : EnumerableMemberAccessor
+        where T: class, IEnumerable<TV>
+    {
+        protected override bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            var list = (T) instance;
+            using var e = list.GetEnumerator();
+            while (e.MoveNext())
+            {
+                if (index-- != 0) continue;
+                value = e.Current;
+                return true;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public class EnumerableMemberAccessor : IMemberAccessor
+    {
+        public static EnumerableMemberAccessor Create(Type type)
+        {
+            if (type.IsAssignableToGenericType(typeof(IList<>), out var genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            if (type.IsAssignableToGenericType(typeof(IReadOnlyList<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ReadOnlyListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            if (type.IsAssignableToGenericType(typeof(IEnumerable<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(EnumerableMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            return new EnumerableMemberAccessor();
+        }
+        protected EnumerableMemberAccessor() { }
+        public virtual bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            if (int.TryParse(memberName.LowerInvariant, out var index) && index >= 0) 
+                return TryGetValueInternal(instance, index, out value);
+            value = null;
+            return false;
+        }
+        protected virtual bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            switch (instance)
+            {
+                case IList list when list.Count > index:
+                    value = list[index];
+                    return true;
+                case IEnumerable enumerable:
+                    var e = enumerable.GetEnumerator();
+                    while (e.MoveNext())
+                    {
+                        if (index-- != 0) continue;
+                        value = e.Current;
+                        return true;
+                    }
+                    value = null;
+                    return false;
+            }
+            value = null;
+            return false;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public sealed class ListMemberAccessor<T, TV> : EnumerableMemberAccessor
+        where T: IList<TV>
+    {
+        protected override bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            var list = (T) instance;
+            if (list.Count <= index)
+            {
+                value = null;
+                return false;
+            }
+            value = list[index];
+            return true;
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public sealed class ReadOnlyListMemberAccessor<T, TV> : EnumerableMemberAccessor
+        where T: IReadOnlyList<TV>
+    {
+        protected override bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            var list = (T) instance;
+            if (list.Count <= index)
+            {
+                value = null;
+                return false;
+            }
+            value = list[index];
+            return true;
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class ObjectDescriptor
+    {
+        public static readonly ObjectDescriptor Empty = new ObjectDescriptor();
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(object from)
+        {
+            return Create(from?.GetType());
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(Type from)
+        {
+            if (from == null) return Empty;
+            if (!ObjectDescriptorFactory.Current.TryGetDescriptor(@from, out var descriptor)) return Empty;
+            return descriptor;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(object from, out ObjectDescriptor descriptor)
+        {
+            return TryCreate(from?.GetType(), out descriptor);
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(Type @from, out ObjectDescriptor descriptor)
+        {
+            if (from == null)
+            {
+                descriptor = Empty;
+                return false;
+            }
+            return ObjectDescriptorFactory.Current.TryGetDescriptor(from, out descriptor);
+        }
+        public ObjectDescriptor(
+            Type describedType, 
+            IMemberAccessor memberAccessor,
+            Func<ObjectDescriptor, object, IEnumerable> getProperties,
+            Func<ObjectDescriptor, IIterator> iterator,
+            params object[] dependencies
+        ) : this()
+        {
+            DescribedType = describedType;
+            GetProperties = getProperties;
+            MemberAccessor = memberAccessor;
+            Dependencies = dependencies;
+            Iterator = iterator(this);
+        }
+        private ObjectDescriptor(){ }
+        public readonly IIterator Iterator;
+        public readonly object[] Dependencies;
+        public readonly Type DescribedType;
+        public readonly Func<ObjectDescriptor, object, IEnumerable> GetProperties;
+        public readonly IMemberAccessor MemberAccessor;
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public class ObjectDescriptorFactory : IObjectDescriptorProvider, IObserver<ObservableEvent<IObjectDescriptorProvider>>
+    {
+        private readonly ObservableList<IObjectDescriptorProvider> _providers;
+        private readonly LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>> _descriptorsCache = new LookupSlim<Type, DeferredValue<Type, ObjectDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+        private static readonly Func<Type, ObservableList<IObjectDescriptorProvider>, DeferredValue<Type, ObjectDescriptor>> ValueFactory = (key, providers) => new DeferredValue<Type, ObjectDescriptor>(key, t =>
+        {
+            for (var index = providers.Count - 1; index >= 0; index--)
+            {
+                if (!providers[index].TryGetDescriptor(t, out var descriptor)) continue;
+                return descriptor;
+            }
+            return ObjectDescriptor.Empty;
+        });
+        private readonly IObserver<ObservableEvent<IObjectDescriptorProvider>> _observer;
+        public static ObjectDescriptorFactory Current => AmbientContext.Current?.ObjectDescriptorFactory;
+        public ObjectDescriptorFactory(ObservableList<IObjectDescriptorProvider> providers = null)
+        {
+            _providers = new ObservableList<IObjectDescriptorProvider>();
+            if (providers != null) Append(providers);
+            _observer = ObserverBuilder<ObservableEvent<IObjectDescriptorProvider>>.Create(_descriptorsCache)
+                .OnEvent<AddedObservableEvent<IObjectDescriptorProvider>>((@event, state) => state.Clear())
+                .Build();
+            _providers.Subscribe(this);
+        }
+        public ObjectDescriptorFactory Append(ObservableList<IObjectDescriptorProvider> providers)
+        {
+            _providers.AddMany(providers);
+            providers.Subscribe(_providers);
+            return this;
+        }
+        public ObjectDescriptorFactory Append(ObjectDescriptorFactory factory)
+        {
+            _providers.AddMany(factory._providers);
+            factory._providers.Subscribe(_providers);
+            return this;
+        }
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            value = _descriptorsCache.GetOrAdd(type, ValueFactory, _providers).Value;
+            return !ReferenceEquals(value, ObjectDescriptor.Empty);
+        }
+        public void OnCompleted() => _observer.OnCompleted();
+        public void OnError(Exception error) => _observer.OnError(error);
+        public void OnNext(ObservableEvent<IObjectDescriptorProvider> value) => _observer.OnNext(value);
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class ObjectDescriptorProvider : IObjectDescriptorProvider
+    {
+        private readonly LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>> _membersCache = new LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+        private readonly ReflectionMemberAccessor _reflectionMemberAccessor;
+        public ObjectDescriptorProvider(IReadOnlyList<IMemberAliasProvider> aliasProviders)
+        {
+            _reflectionMemberAccessor = new ReflectionMemberAccessor(aliasProviders);
+        }
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            value = new ObjectDescriptor(
+                type,
+                _reflectionMemberAccessor,
+                GetProperties,
+                self => new ObjectIterator(self),
+                dependencies: _membersCache
+            );
+            return true;
+        }
+        private static readonly Func<ObjectDescriptor, object, IEnumerable<object>> GetProperties = (descriptor, o) =>
+        {
+            var cache = (LookupSlim<Type, DeferredValue<Type, ChainSegment[]>, ReferenceEqualityComparer<Type>>) descriptor.Dependencies[0];
+            return cache.GetOrAdd(descriptor.DescribedType, DescriptorValueFactory).Value;
+        };
+        private static readonly Func<Type, DeferredValue<Type, ChainSegment[]>> DescriptorValueFactory =
+            key =>
+            {
+                return new DeferredValue<Type, ChainSegment[]>(key, type =>
+                {
+                    var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                        .Where(o => o.CanRead && o.GetIndexParameters().Length == 0);
+                    var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                    return properties
+                        .Cast<MemberInfo>()
+                        .Concat(fields)
+                        .Select(o => o.Name)
+                        .Select(o => ChainSegment.Create(o))
+                        .ToArray();
+                });
+            };
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class DictionaryObjectDescriptor : IObjectDescriptorProvider
+    {
+        private static readonly Type Type = typeof(IDictionary);
+        private static readonly MethodInfo Factory = typeof(DictionaryObjectDescriptor)
+            .GetMethod(nameof(ObjectDescriptorFactory), BindingFlags.Static | BindingFlags.NonPublic);
+        private static readonly DictionaryMemberAccessor DictionaryMemberAccessor = new DictionaryMemberAccessor();
+        private static readonly Func<ObjectDescriptor, object, IEnumerable> GetProperties = (descriptor, arg) => ((IDictionary) arg).Keys;
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            if (!Type.IsAssignableFrom(type))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            value = (ObjectDescriptor) Factory.MakeGenericMethod(type).Invoke(null, ArrayEx.Empty<object>());
+            return true;
+        }
+        private static ObjectDescriptor ObjectDescriptorFactory<T>()
+            where T : class, IDictionary
+        {
+            return new ObjectDescriptor(typeof(T), DictionaryMemberAccessor, GetProperties, self => new DictionaryIterator<T>());
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class EnumerableObjectDescriptor : IObjectDescriptorProvider
+    {
+        private static readonly Type Type = typeof(IEnumerable);
+        private static readonly Type StringType = typeof(string);
+        private static readonly Type EnumerableObjectDescriptorType = typeof(EnumerableObjectDescriptor);
+        private static readonly BindingFlags BindingFlags = BindingFlags.NonPublic | BindingFlags.Static;
+        private static readonly MethodInfo ArrayObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ArrayObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo ListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ListObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo ReadOnlyListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ReadOnlyListObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo NonGenericListObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericListObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo CollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(CollectionObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo ReadOnlyCollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(ReadOnlyCollectionObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo NonGenericCollectionObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericCollectionObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo EnumerableObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(EnumerableObjectDescriptorFactory), BindingFlags);
+        private static readonly MethodInfo NonGenericEnumerableObjectDescriptorFactoryMethodInfo = EnumerableObjectDescriptorType
+            .GetMethod(nameof(NonGenericEnumerableObjectDescriptorFactory), BindingFlags);
+        private readonly ObjectDescriptorProvider _descriptorProvider;
+        public EnumerableObjectDescriptor(ObjectDescriptorProvider descriptorProvider)
+        {
+            _descriptorProvider = descriptorProvider;
+        }
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            if (!(type != StringType && Type.IsAssignableFrom(type)))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            if (!_descriptorProvider.TryGetDescriptor(type, out value))
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            var enumerableMemberAccessor = EnumerableMemberAccessor.Create(type);
+            var mergedMemberAccessor = new MergedMemberAccessor(enumerableMemberAccessor, value.MemberAccessor);
+            var parameters = new object[]{ mergedMemberAccessor, value };
+            return TryCreateArrayDescriptor(type, parameters, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IList<>), parameters, ListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IReadOnlyList<>), parameters, ReadOnlyListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(ICollection<>), parameters, CollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IReadOnlyCollection<>), parameters, ReadOnlyCollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptorFromOpenGeneric(type, typeof(IEnumerable<>), parameters, EnumerableObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(IList), parameters, NonGenericListObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(ICollection), parameters, NonGenericCollectionObjectDescriptorFactoryMethodInfo, out value)
+                   || TryCreateDescriptor(type, typeof(IEnumerable), parameters, NonGenericEnumerableObjectDescriptorFactoryMethodInfo, out value);
+        }
+        private static bool TryCreateArrayDescriptor(Type type, object[] parameters, out ObjectDescriptor value)
+        {
+            if (type.IsArray)
+            {
+                value = (ObjectDescriptor) ArrayObjectDescriptorFactoryMethodInfo
+                    .MakeGenericMethod(type.GetElementType())
+                    .Invoke(null, parameters);
+                return true;
+            }
+            value = ObjectDescriptor.Empty;
+            return false;
+        }
+        private static bool TryCreateDescriptorFromOpenGeneric(Type type, Type openGenericType, object[] parameters, MethodInfo method, out ObjectDescriptor descriptor)
+        {
+            if (type.IsAssignableToGenericType(openGenericType, out var genericType))
+            {
+                descriptor = (ObjectDescriptor) method
+                    .MakeGenericMethod(type, genericType.GenericTypeArguments[0])
+                    .Invoke(null, parameters);
+                return true;
+            }
+            descriptor = ObjectDescriptor.Empty;
+            return false;
+        }
+        private static bool TryCreateDescriptor(Type type, Type targetType, object[] parameters, MethodInfo method, out ObjectDescriptor descriptor)
+        {
+            if (targetType.IsAssignableFrom(type))
+            {
+                descriptor = (ObjectDescriptor) method
+                    .MakeGenericMethod(type)
+                    .Invoke(null, parameters);
+                return true;
+            }
+            descriptor = ObjectDescriptor.Empty;
+            return false;
+        }
+        private static ObjectDescriptor ArrayObjectDescriptorFactory<TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor)
+        {
+            return new ObjectDescriptor(typeof(TValue[]), accessor, descriptor.GetProperties, self => new ArrayIterator<TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor ListObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IList<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ListIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor ReadOnlyListObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IReadOnlyList<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ReadOnlyListIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor NonGenericListObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IList
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ListIterator<T>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor CollectionObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : ICollection<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new CollectionIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor ReadOnlyCollectionObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IReadOnlyCollection<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new ReadOnlyCollectionIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor NonGenericCollectionObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : ICollection
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new CollectionIterator<T>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor EnumerableObjectDescriptorFactory<T, TValue>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IEnumerable<TValue>
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new EnumerableIterator<T, TValue>(), descriptor.Dependencies);
+        }
+        private static ObjectDescriptor NonGenericEnumerableObjectDescriptorFactory<T>(IMemberAccessor accessor, ObjectDescriptor descriptor) 
+            where T : IEnumerable
+        {
+            return new ObjectDescriptor(typeof(T), accessor, descriptor.GetProperties, self => new EnumerableIterator<T>(), descriptor.Dependencies);
+        }
+    }
+}using System.Collections.Generic;
+namespace HandlebarsDotNet
+{
+    public readonly ref struct ObjectAccessor
+    {
+        private readonly object _data;
+        private readonly ObjectDescriptor _descriptor;
+        private readonly IMemberAccessor _memberAccessor;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data, ObjectDescriptor descriptor)
+        {
+            _data = data;
+            _descriptor = descriptor;
+            _memberAccessor = _descriptor.MemberAccessor;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data)
+        {
+            _data = data;
+            if (data == null || !ObjectDescriptorFactory.Current.TryGetDescriptor(data.GetType(), out _descriptor))
+            {
+                _descriptor = ObjectDescriptor.Empty;
+                _memberAccessor = null;
+            }
+            else
+            {
+                _memberAccessor = _descriptor.MemberAccessor;   
+            }
+        }
+        public IEnumerable<ChainSegment> Properties => _descriptor
+            .GetProperties(_descriptor, _data)
+            .OfType<object>()
+            .Select(ChainSegment.Create);
+        public object this[ChainSegment segment] =>
+            _memberAccessor != null && _memberAccessor.TryGetValue(_data, segment, out var value)
+                ? value
+                : null;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(ChainSegment segment, out object value)
+        {
+            if (_memberAccessor == null)
+            {
+                value = null;
+                return false;
+            }
+            return _memberAccessor.TryGetValue(_data, segment, out value);
+        }
+    }
+}using System;
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    public sealed class StringDictionaryObjectDescriptorProvider : IObjectDescriptorProvider
+    {
+        private static readonly object[] EmptyArray = ArrayEx.Empty<object>();
+        private static readonly MethodInfo CreateClassDescriptorMethodInfo = typeof(StringDictionaryObjectDescriptorProvider)
+            .GetMethod(nameof(CreateDescriptor), BindingFlags.NonPublic | BindingFlags.Static);
+        private readonly LookupSlim<Type, DeferredValue<Type, Type>, ReferenceEqualityComparer<Type>> _typeCache = new LookupSlim<Type, DeferredValue<Type, Type>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+        public bool TryGetDescriptor(Type type, out ObjectDescriptor value)
+        {
+            var interfaceType = _typeCache.GetOrAdd(type, InterfaceTypeValueFactory).Value;
+            if (interfaceType == null)
+            {
+                value = ObjectDescriptor.Empty;
+                return false;
+            }
+            var typeArgument = interfaceType.GetGenericArguments()[1];
+            var factory = CreateClassDescriptorMethodInfo;
+            var descriptorCreator = factory
+                .MakeGenericMethod(type, typeArgument);
+            value = (ObjectDescriptor) descriptorCreator.Invoke(null, EmptyArray);
+            return true;
+        }
+        private static readonly Func<Type, DeferredValue<Type, Type>> InterfaceTypeValueFactory = 
+            key => new DeferredValue<Type, Type>(key, type =>
+            {
+                return type.GetInterfaces()
+                    .FirstOrDefault(i =>
+                        i.GetTypeInfo().IsGenericType && i.GetGenericTypeDefinition() == typeof(IDictionary<,>) &&
+                        i.GetGenericArguments()[0] == typeof(string));
+            });
+        private static ObjectDescriptor CreateDescriptor<T, TV>() 
+            where T : class, IDictionary<string, TV>
+        {
+            return new ObjectDescriptor(
+                typeof(IDictionary<string, TV>),
+                new StringDictionaryAccessor<T, TV>(),
+                (descriptor, o) => ((T) o).Keys,
+                self => new DictionaryIterator<T, string, TV>()
+            );
+        }
+    }
+}

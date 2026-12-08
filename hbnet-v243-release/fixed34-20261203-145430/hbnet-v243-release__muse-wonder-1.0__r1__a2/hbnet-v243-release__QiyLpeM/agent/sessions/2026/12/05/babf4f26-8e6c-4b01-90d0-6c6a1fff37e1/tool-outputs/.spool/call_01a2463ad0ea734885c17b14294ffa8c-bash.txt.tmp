@@ -1,0 +1,317 @@
+﻿using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.IO;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.ValueProviders;
+
+namespace HandlebarsDotNet
+{
+    /// <summary>
+    /// Contains properties accessible withing <see cref="HandlebarsBlockHelper"/> function 
+    /// </summary>
+    public readonly struct BlockHelperOptions : IHelperOptions
+    {
+        internal readonly TemplateDelegate OriginalTemplate;
+        internal readonly TemplateDelegate OriginalInverse;
+        
+        public BindingContext Frame { get; }
+        
+        public readonly ChainSegment[] BlockVariables;
+
+        internal BlockHelperOptions(
+            PathInfo name,
+            TemplateDelegate template,
+            TemplateDelegate inverse,
+            ChainSegment[] blockParamsValues,
+            BindingContext frame
+        )
+        {
+            Name = name;
+            OriginalTemplate = template;
+            OriginalInverse = inverse;
+            Frame = frame;
+            BlockVariables = blockParamsValues;
+        }
+        
+        public DataValues Data => new DataValues(Frame);
+        
+        public PathInfo Name { get; }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Template()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalTemplate(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalTemplate(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalTemplate(writer, frame);
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, in Context context) => Template(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Template(in EncodedTextWriter writer, BindingContext context) => OriginalTemplate(writer, context);
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public string Inverse()
+        {
+            using var writer = ReusableStringWriter.Get();
+            using var encodedTextWriter = new EncodedTextWriter(writer, Frame.Configuration.TextEncoder, FormatterProvider.Current);
+            
+            OriginalInverse(encodedTextWriter, Frame);
+
+            return encodedTextWriter.ToString();
+        }
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, object context)
+        {
+            if (context is BindingContext bindingContext)
+            {
+                OriginalInverse(writer, bindingContext);
+                return;
+            }
+                
+            using var frame = Frame.CreateFrame(context);
+            OriginalInverse(writer, frame);
+        }
+
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, in Context context) => Inverse(writer, context.Value);
+        
+        /// <summary>
+        /// BlockHelper body
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Inverse(in EncodedTextWriter writer, BindingContext context) => OriginalInverse(writer, context);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(object value = null) => Frame.CreateFrame(value);
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BindingContext CreateFrame(Context value) => Frame.CreateFrame(value.Value);
+    }
+}
+
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet
+{
+    public readonly struct Context
+    {
+        private readonly DeferredValue<BindingContext, ObjectDescriptor> _descriptor;
+        
+        public readonly object Value;
+
+        public Context(BindingContext context)
+        {
+            Value = context.Value;
+            _descriptor = context.Descriptor;
+        }
+        
+        public Context(BindingContext context, object value)
+        {
+            Value = value;
+            _descriptor = context.Descriptor;
+        }
+
+        public IEnumerable<ChainSegment> Properties => 
+            _descriptor.Value
+                .GetProperties(_descriptor.Value, Value)
+                .OfType<object>()
+                .Select(o => ChainSegment.Create(o));
+
+        public object this[ChainSegment segment] =>
+            _descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var value) 
+                ? value 
+                : null;
+
+        public T GetValue<T>(ChainSegment segment)
+        {
+            if (!_descriptor.Value.MemberAccessor.TryGetValue(Value, segment, out var obj)) return default;
+            if (obj is T value) return value;
+
+            var converter = TypeDescriptor.GetConverter(obj.GetType());
+            return (T) converter.ConvertTo(obj, typeof(T));
+        }
+    }
+}using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class IteratorBinder : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+        
+        public IteratorBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitIteratorExpression(IteratorExpression iex)
+        {
+            var direction = iex.HelperName[0] switch
+            {
+                '#' => BlockHelperDirection.Direct,
+                '^' => BlockHelperDirection.Inverse,
+                _ => throw new HandlebarsCompilerException($"Tried to convert {iex.HelperName} expression to iterator block", iex.Context)
+            };
+            
+            var template = FunctionBuilder.Compile(new[] {iex.Template}, CompilationContext, out var directDecorators);
+            var ifEmpty = FunctionBuilder.Compile(new[] {iex.IfEmpty}, CompilationContext, out var inverseDecorators);
+
+            if (iex.Sequence is PathExpression pathExpression)
+            {
+                pathExpression.Context = PathExpression.ResolutionContext.Parameter;
+            }
+
+            switch (direction)
+            {
+                case BlockHelperDirection.Direct when directDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = directDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Inverse when inverseDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, ifEmpty, template)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = inverseDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Direct:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    return Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty));
+                }
+                case BlockHelperDirection.Inverse:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    return Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, ifEmpty, template));
+                }
+                default:
+                {
+                    throw new HandlebarsCompilerException($"Tried to convert {iex.HelperName} expression to iterator block", iex.Context);
+                }
+            }
+
+            ExpressionContainer<ChainSegment[]> CreateBlockParams()
+            {
+                var parameters = iex.BlockParams?.BlockParam?.Parameters;
+                if (parameters == null)
+                {
+                    parameters = ArrayEx.Empty<ChainSegment>();
+                }
+
+                return Arg(parameters);
+            }
+        }
+    }
+
+    internal static class Iterator
+    {
+        public static void Iterate(
+            BindingContext context,
+            EncodedTextWriter writer,
+            ChainSegment[] blockParamsVariables,
+            object target,
+            TemplateDelegate template,
+            TemplateDelegate ifEmpty)
+        {
+            if (!HandlebarsUtils.IsTruthy(target))
+            {
+                using var frame = context.CreateFrame(context.Value);
+                ifEmpty(writer, frame);
+                return;
+            }
+
+            if (!ObjectDescriptor.TryCreate(target, out var descriptor))
+            {
+                throw new HandlebarsRuntimeException($"Cannot create ObjectDescriptor for type {descriptor.DescribedType}");
+            }
+
+            if (descriptor.Iterator == null) throw new HandlebarsRuntimeException($"Type {descriptor.DescribedType} does not support iteration");
+            
+            descriptor.Iterator.Iterate(writer, context, blockParamsVariables, target, template, ifEmpty);
+        }
+    }
+}
+

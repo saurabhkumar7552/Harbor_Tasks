@@ -1,0 +1,523 @@
+===== source/Handlebars/ObjectDescriptors/ObjectDescriptor.cs
+using System;
+using System.Collections;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Iterators;
+using HandlebarsDotNet.MemberAccessors;
+
+namespace HandlebarsDotNet.ObjectDescriptors
+{
+    /// <summary>
+    /// Provides meta-information about <see cref="Type"/>
+    /// </summary>
+    public sealed class ObjectDescriptor
+    {
+        public static readonly ObjectDescriptor Empty = new ObjectDescriptor();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(object from)
+        {
+            return Create(from?.GetType());
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ObjectDescriptor Create(Type from)
+        {
+            if (from == null) return Empty;
+            if (!ObjectDescriptorFactory.Current.TryGetDescriptor(@from, out var descriptor)) return Empty;
+            return descriptor;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(object from, out ObjectDescriptor descriptor)
+        {
+            return TryCreate(from?.GetType(), out descriptor);
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryCreate(Type @from, out ObjectDescriptor descriptor)
+        {
+            if (from == null)
+            {
+                descriptor = Empty;
+                return false;
+            }
+            
+            return ObjectDescriptorFactory.Current.TryGetDescriptor(from, out descriptor);
+        }
+
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="describedType">Returns type described by this instance of <see cref="ObjectDescriptor"/></param>
+        /// <param name="memberAccessor"><see cref="IMemberAccessor"/> associated with the <see cref="ObjectDescriptor"/></param>
+        /// <param name="getProperties">Factory enabling receiving properties of specific instance</param>
+        /// <param name="iterator"></param>
+        /// <param name="dependencies"></param>
+        public ObjectDescriptor(
+            Type describedType, 
+            IMemberAccessor memberAccessor,
+            Func<ObjectDescriptor, object, IEnumerable> getProperties,
+            Func<ObjectDescriptor, IIterator> iterator,
+            params object[] dependencies
+        ) : this()
+        {
+            DescribedType = describedType;
+            GetProperties = getProperties;
+            MemberAccessor = memberAccessor;
+            Dependencies = dependencies;
+            Iterator = iterator(this);
+        }
+        
+        private ObjectDescriptor(){ }
+
+        /// <summary>
+        /// Iterator implementation for <see cref="DescribedType"/>
+        /// </summary>
+        public readonly IIterator Iterator;
+        
+        /// <summary>
+        /// Contains dependencies for <see cref="GetProperties"/> delegate
+        /// </summary>
+        public readonly object[] Dependencies;
+
+        /// <summary>
+        /// Returns type described by this instance of <see cref="ObjectDescriptor"/>
+        /// </summary>
+        public readonly Type DescribedType;
+
+        /// <summary>
+        /// Factory enabling receiving properties of specific instance   
+        /// </summary>
+        public readonly Func<ObjectDescriptor, object, IEnumerable> GetProperties;
+
+        /// <summary>
+        /// <see cref="IMemberAccessor"/> associated with the <see cref="ObjectDescriptor"/>
+        /// </summary>
+        public readonly IMemberAccessor MemberAccessor;
+    }
+}===== source/Handlebars/ObjectDescriptors/ObjectAccessor.cs
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.MemberAccessors;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet
+{
+    public readonly ref struct ObjectAccessor
+    {
+        private readonly object _data;
+        private readonly ObjectDescriptor _descriptor;
+        private readonly IMemberAccessor _memberAccessor;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data, ObjectDescriptor descriptor)
+        {
+            _data = data;
+            _descriptor = descriptor;
+            _memberAccessor = _descriptor.MemberAccessor;
+        }
+        
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ObjectAccessor(object data)
+        {
+            _data = data;
+            if (data == null || !ObjectDescriptorFactory.Current.TryGetDescriptor(data.GetType(), out _descriptor))
+            {
+                _descriptor = ObjectDescriptor.Empty;
+                _memberAccessor = null;
+            }
+            else
+            {
+                _memberAccessor = _descriptor.MemberAccessor;   
+            }
+        }
+
+        public IEnumerable<ChainSegment> Properties => _descriptor
+            .GetProperties(_descriptor, _data)
+            .OfType<object>()
+            .Select(ChainSegment.Create);
+
+        public object this[ChainSegment segment] =>
+            _memberAccessor != null && _memberAccessor.TryGetValue(_data, segment, out var value)
+                ? value
+                : null;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetValue(ChainSegment segment, out object value)
+        {
+            if (_memberAccessor == null)
+            {
+                value = null;
+                return false;
+            }
+            
+            return _memberAccessor.TryGetValue(_data, segment, out value);
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DictionaryMemberAccessor.cs
+using System.Collections;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class DictionaryMemberAccessor : IMemberAccessor
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            value = null;
+            // Check if the instance is IDictionary (ie, System.Collections.Hashtable)
+            // Only string keys supported - indexer takes an object, but no nice
+            // way to check if the hashtable check if it should be a different type.
+            var dictionary = (IDictionary) instance;
+            value = dictionary[memberName.LowerInvariant];
+            return true;
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DynamicMemberAccessor.cs
+using System;
+using System.Dynamic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class DynamicMemberAccessor : IMemberAccessor
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            value = null;
+            //crude handling for dynamic objects that don't have metadata
+            var metaObjectProvider = (IDynamicMetaObjectProvider) instance;
+
+            try
+            {
+                value = GetProperty(metaObjectProvider, memberName.TrimmedValue);
+                return value != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+            
+        private static object GetProperty(object target, string name)
+        {
+            var site = System.Runtime.CompilerServices.CallSite<Func<System.Runtime.CompilerServices.CallSite, object, object>>.Create(Microsoft.CSharp.RuntimeBinder.Binder.GetMember(0, name, target.GetType(), new[] { Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo.Create(0, null) }));
+            return site.Target(site, target);
+        }
+    }
+}===== source/Handlebars/MemberAccessors/IMemberAccessor.cs
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    /// <summary>
+    /// Describes mechanism to access members of object
+    /// </summary>
+    public interface IMemberAccessor
+    {
+        /// <summary>
+        /// Describes mechanism to access members of an object. Returns <see langword="true"/> if operation is successful and <paramref name="value"/> contains data, otherwise returns <see langword="false"/> 
+        /// </summary>
+        /// <param name="instance"></param>
+        /// <param name="memberName"></param>
+        /// <param name="value"></param>
+        /// <returns></returns>
+        bool TryGetValue(object instance, ChainSegment memberName, out object value);
+    }
+}===== source/Handlebars/MemberAccessors/MergedMemberAccessor.cs
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class MergedMemberAccessor : IMemberAccessor
+    {
+        private readonly IMemberAccessor[] _accessors;
+
+        public MergedMemberAccessor(params IMemberAccessor[] accessors)
+        {
+            _accessors = accessors;
+        }
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            for (var index = 0; index < _accessors.Length; index++)
+            {
+                if (_accessors[index].TryGetValue(instance, memberName, out value)) return true;
+            }
+
+            value = default;
+            return false;
+        }
+    }
+}===== source/Handlebars/MemberAccessors/ReflectionMemberAccessor.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HandlebarsDotNet.Collections;
+using HandlebarsDotNet.EqualityComparers;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Runtime;
+
+namespace HandlebarsDotNet.MemberAccessors
+{
+    public sealed class ReflectionMemberAccessor : IMemberAccessor
+    {
+        private static readonly Func<Type, DeferredValue<Type, RawObjectTypeDescriptor>> DescriptorsValueFactory =
+            key => new DeferredValue<Type, RawObjectTypeDescriptor>(key, type => new RawObjectTypeDescriptor(type));
+
+        private readonly LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>> _descriptors =
+            new LookupSlim<Type, DeferredValue<Type, RawObjectTypeDescriptor>, ReferenceEqualityComparer<Type>>(new ReferenceEqualityComparer<Type>());
+
+        private readonly IReadOnlyList<IMemberAliasProvider> _aliasProviders;
+
+        public ReflectionMemberAccessor(IReadOnlyList<IMemberAliasProvider> aliasProviders)
+        {
+            _aliasProviders = aliasProviders;
+        }
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var instanceType = instance.GetType();
+            if (TryGetValueImpl(instance, instanceType, memberName, out value)) return true;
+
+            for (var index = 0; index < _aliasProviders.Count; index++)
+            {
+                if (_aliasProviders[index].TryGetMemberByAlias(instance, instanceType, memberName, out value))
+                    return true;
+            }
+
+            value = null;
+            return false;
+        }
+
+        private bool TryGetValueImpl(object instance, Type instanceType, ChainSegment memberName, out object value)
+        {
+            if (!_descriptors.TryGetValue(instanceType, out var deferredValue))
+            {
+                deferredValue = _descriptors.GetOrAdd(instanceType, DescriptorsValueFactory);
+            }
+
+            var accessor = deferredValue.Value.GetOrCreateAccessor(memberName);
+            value = accessor?.Invoke(instance);
+            return accessor != null;
+        }
+
+        private sealed class RawObjectTypeDescriptor
+        {
+            private delegate TValue ValueTypeGetterDelegate<T, TValue>(ref T instance);
+
+            private static readonly MethodInfo CreateGetDelegateMethodInfo = typeof(RawObjectTypeDescriptor)
+                .GetMethod(nameof(CreateGetDelegate), BindingFlags.Static | BindingFlags.NonPublic);
+
+            private static readonly Func<KeyValuePair<ChainSegment, Type>, Func<object, object>> ValueGetterFactory = o => GetValueGetter(o.Key, o.Value);
+
+            private static readonly Func<ChainSegment, Type, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>>
+                ValueFactory = (key, state) => new DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>(new KeyValuePair<ChainSegment, Type>(key, state), ValueGetterFactory);
+
+            private readonly LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>
+                _accessors = new LookupSlim<ChainSegment, DeferredValue<KeyValuePair<ChainSegment, Type>, Func<object, object>>, ChainSegment.ChainSegmentEqualityComparer>(new ChainSegment.ChainSegmentEqualityComparer());
+
+            private Type Type { get; }
+
+            public RawObjectTypeDescriptor(Type type)
+            {
+                Type = type;
+            }
+
+            public Func<object, object> GetOrCreateAccessor(ChainSegment name)
+            {
+                return _accessors.TryGetValue(name, out var deferredValue)
+                    ? deferredValue.Value
+                    : _accessors.GetOrAdd(name, ValueFactory, Type).Value;
+            }
+
+            private static Func<object, object> GetValueGetter(ChainSegment name, Type type)
+            {
+                var property = type.GetProperties(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o =>
+                        o.GetIndexParameters().Length == 0 &&
+                        string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase)
+                );
+
+                if (property != null)
+                {
+                    return (Func<object, object>) CreateGetDelegateMethodInfo
+                        .MakeGenericMethod(type, property.PropertyType)
+                        .Invoke(null, new object[] {property});
+                }
+
+                var field = type.GetFields(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(o => string.Equals(o.Name, name.LowerInvariant, StringComparison.OrdinalIgnoreCase));
+
+                if (field != null)
+                {
+                    return o => field.GetValue(o);
+                }
+
+                return null;
+            }
+
+            private static Func<object, object> CreateGetDelegate<T, TValue>(PropertyInfo property)
+            {
+                var typeInfo = property.DeclaringType.GetTypeInfo();
+
+                if (typeInfo.IsValueType)
+                {
+                    // Value types must be passed by reference
+                    var @delegate = (ValueTypeGetterDelegate<T, TValue>)property.GetMethod.CreateDelegate(typeof(ValueTypeGetterDelegate<T, TValue>));
+                    return o =>
+                    {
+                        var to = (T)o;
+                        return (object)@delegate(ref to);
+                    };
+                }
+                else
+                {
+                    var @delegate = (Func<T, TValue>) property.GetMethod.CreateDelegate(typeof(Func<T, TValue>));
+                    return o => (object) @delegate((T) o);
+                }
+            }
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DictionaryAccessors/GenericDictionaryAccessor.cs
+using System.Collections.Generic;
+using System.ComponentModel;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class GenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DictionaryAccessors/ReadOnlyGenericDictionaryAccessor.cs
+using System.Collections.Generic;
+using System.ComponentModel;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyGenericDictionaryAccessor<T, TK, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<TK, TV>
+    {
+        private static readonly TypeConverter TypeConverter = TypeDescriptor.GetConverter(typeof(TK));
+
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var key = (TK) TypeConverter.ConvertFromString(memberName.TrimmedValue);
+            var dictionary = (T) instance;
+            if (key != null && dictionary.TryGetValue(key, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DictionaryAccessors/ReadOnlyStringDictionaryAccessor.cs
+using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class ReadOnlyStringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IReadOnlyDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}===== source/Handlebars/MemberAccessors/DictionaryAccessors/StringDictionaryAccessor.cs
+using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.DictionaryAccessors
+{
+    public sealed class StringDictionaryAccessor<T, TV> : IMemberAccessor
+        where T: IDictionary<string, TV>
+    {
+        public bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            var dictionary = (T) instance;
+            if (dictionary.TryGetValue(memberName.TrimmedValue, out var v))
+            {
+                value = v;
+                return true;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}===== source/Handlebars/EqualityComparers/ChainSegment.ChainSegmentEqualityComparer.cs
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+
+namespace HandlebarsDotNet.PathStructure
+{
+    public sealed partial class ChainSegment
+    {
+        public readonly struct ChainSegmentEqualityComparer : IEqualityComparer<ChainSegment>
+        {
+            [DebuggerStepThrough]
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool Equals(ChainSegment x, ChainSegment y)
+            {
+                if (ReferenceEquals(x, y)) return true;
+                if (ReferenceEquals(x, null)) return false;
+                if (ReferenceEquals(y, null)) return false;
+                
+                return x._hashCode == y._hashCode && x.IsThis == y.IsThis && x.LowerInvariant == y.LowerInvariant;
+            }
+
+            [DebuggerStepThrough]
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public int GetHashCode(ChainSegment obj) => obj._hashCode;
+        }
+    }
+}===== source/Handlebars/EqualityComparers/StringEqualityComparer.cs
+using System;
+using System.Collections.Generic;
+
+namespace HandlebarsDotNet.EqualityComparers
+{
+    internal readonly struct StringEqualityComparer : IEqualityComparer<string>
+    {
+        private readonly StringComparison _stringComparison;
+
+        public StringEqualityComparer(StringComparison stringComparison) => _stringComparison = stringComparison;
+
+        public bool Equals(string x, string y) => string.Equals(x, y, _stringComparison);
+
+        public int GetHashCode(string obj) => obj.GetHashCode();
+    }
+}

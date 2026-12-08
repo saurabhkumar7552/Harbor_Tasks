@@ -1,0 +1,141 @@
+ .../EnumerableAccessors/ListMemberAccessor.cs      |   3 +-
+ .../ReadOnlyListMemberAccessor.cs                  |   3 +-
+ .../Handlebars/MemberAccessors/IMemberAccessor.cs  |   3 +-
+ .../MemberAccessors/MergedMemberAccessor.cs        |   3 +-
+ .../MemberAccessors/ReflectionMemberAccessor.cs    |  36 ++++-
+ .../DictionaryObjectDescriptor.cs                  |   3 +-
+ .../ObjectDescriptors/DynamicObjectDescriptor.cs   |   3 +-
+ .../EnumerableObjectDescriptor.cs                  |   9 +-
+ .../GenericDictionaryObjectDescriptorProvider.cs   |   3 +-
+ .../ObjectDescriptors/IObjectDescriptorProvider.cs |   3 +-
+ .../Handlebars/ObjectDescriptors/ObjectAccessor.cs |   3 +-
+ .../ObjectDescriptors/ObjectDescriptor.cs          |   5 +-
+ .../ObjectDescriptors/ObjectDescriptorFactory.cs   |   3 +-
+ .../ObjectDescriptors/ObjectDescriptorProvider.cs  |  11 +-
+ ...nlyGenericDictionaryObjectDescriptorProvider.cs |   3 +-
+ ...OnlyStringDictionaryObjectDescriptorProvider.cs |   3 +-
+ .../StringDictionaryObjectDescriptorProvider.cs    |   3 +-
+ source/Handlebars/PathStructure/PathResolver.cs    |   5 +-
+ source/Handlebars/Runtime/BoxedValues.cs           |   2 +-
+ 76 files changed, 740 insertions(+), 179 deletions(-)
+diff --git a/source/Handlebars/Compiler/Translation/Expression/PathBinder.cs b/source/Handlebars/Compiler/Translation/Expression/PathBinder.cs
+index 33d1b23..f1fad3c 100755
+--- a/source/Handlebars/Compiler/Translation/Expression/PathBinder.cs
++++ b/source/Handlebars/Compiler/Translation/Expression/PathBinder.cs
+@@ -1,3 +1,4 @@
++using System;
+ using System.Linq.Expressions;
+ using Expressions.Shortcuts;
+ using HandlebarsDotNet.Helpers;
+@@ -46,6 +47,18 @@ namespace HandlebarsDotNet.Compiler
+                 helper = new Ref<IHelperDescriptor<HelperOptions>>(lateBindHelperDescriptor);
+                 configuration.Helpers.AddOrReplace(pathInfoLight, helper);
+             }
++            else if (!string.Equals(helper.Value.Name.TrimmedPath, pathInfo.TrimmedPath, StringComparison.Ordinal))
++            {
++                // Same spelling but different casing (e.g. `{{FOO}}` when only `foo` is registered):
++                // resolve each spelling independently instead of hijacking the helper.
++                pathInfoLight = pathInfoLight.TagComparer();
++                if (!configuration.Helpers.TryGetValue(pathInfoLight, out helper))
++                {
++                    var lateBindHelperDescriptor = new LateBindHelperDescriptor(pathInfo);
++                    helper = new Ref<IHelperDescriptor<HelperOptions>>(lateBindHelperDescriptor);
++                    configuration.Helpers.AddOrReplace(pathInfoLight, helper);
++                }
++            }
+             else if (configuration.Compatibility.RelaxedHelperNaming)
+             {
+                 pathInfoLight = pathInfoLight.TagComparer();
+diff --git a/source/Handlebars/HandlebarsUtils.cs b/source/Handlebars/HandlebarsUtils.cs
+index db1c453..64626fb 100755
+--- a/source/Handlebars/HandlebarsUtils.cs
++++ b/source/Handlebars/HandlebarsUtils.cs
+@@ -1,6 +1,7 @@
+ ﻿using System;
+ using HandlebarsDotNet.Compiler;
+ using System.Collections;
++using System.Text.Json;
+ 
+ namespace HandlebarsDotNet
+ {
+@@ -32,6 +33,8 @@ namespace HandlebarsDotNet
+                     return !b;
+                 case string s:
+                     return s == string.Empty;
++                case JsonElement element:
++                    return IsFalsyJsonElement(element);
+             }
+ 
+             if (IsNumber(value))
+@@ -40,6 +43,30 @@ namespace HandlebarsDotNet
+             }
+             return false;
+         }
++
++        private static bool IsFalsyJsonElement(JsonElement element)
++        {
++            switch (element.ValueKind)
++            {
++                case JsonValueKind.Undefined:
++                case JsonValueKind.Null:
++                    return true;
++                case JsonValueKind.False:
++                    return true;
++                case JsonValueKind.True:
++                    return false;
++                case JsonValueKind.String:
++                    return element.GetString() == string.Empty;
++                case JsonValueKind.Number:
++                    if (element.TryGetInt64(out var longValue)) return longValue == 0L;
++                    return element.TryGetDouble(out var doubleValue) && doubleValue == 0;
++                case JsonValueKind.Array:
++                    return element.GetArrayLength() == 0;
++                default:
++                    foreach (var _ in element.EnumerateObject()) return false;
++                    return true;
++            }
++        }
+         
+         public static bool IsTruthyOrNonEmpty(object value)
+         {
+@@ -56,6 +83,40 @@ namespace HandlebarsDotNet
+             return value is IEnumerable enumerable && !enumerable.Any();
+         }
+ 
++        public static bool IsTruthyOrNonEmptyIncludingZero(object value, object includeZero)
++        {
++            return !IsFalsyOrEmptyIncludingZero(value, includeZero);
++        }
++
++        public static bool IsFalsyOrEmptyIncludingZero(object value, object includeZero)
++        {
++            if (IsTruthy(includeZero) && IsNumber(value) && IsZero(value))
++            {
++                return false;
++            }
++
++            return IsFalsyOrEmpty(value);
++        }
++
++        private static bool IsZero(object value)
++        {
++            switch (value)
++            {
++                case sbyte v: return v == 0;
++                case byte v: return v == 0;
++                case short v: return v == 0;
++                case ushort v: return v == 0;
++                case int v: return v == 0;
++                case uint v: return v == 0;
++                case long v: return v == 0L;
++                case ulong v: return v == 0UL;
++                case float v: return v == 0;
++                case double v: return v == 0;
++                case decimal v: return v == 0m;
++                default: return false;
++            }
++        }
++
+         private static bool IsNumber(object value)
+         {
+             return value is sbyte

@@ -1,0 +1,266 @@
+using System;
+
+namespace HandlebarsDotNet.IO.Formatters.DefaultFormatters
+{
+    public class DefaultIntFormatter : IFormatter
+    {
+        public void Format<T>(T value, in EncodedTextWriter writer)
+        {
+            if(!(value is int v)) throw new ArgumentException(" supposed to be int", nameof(value));
+            writer.UnderlyingWriter.Write(v);
+        }
+    }
+}using System;
+
+namespace HandlebarsDotNet.IO.Formatters.DefaultFormatters
+{
+    public class DefaultBoolFormatter : IFormatter
+    {
+        public void Format<T>(T value, in EncodedTextWriter writer)
+        {
+            if(!(value is bool v)) throw new ArgumentException(" supposed to be bool", nameof(value));
+            writer.UnderlyingWriter.Write(v);
+        }
+    }
+}using System;
+
+namespace HandlebarsDotNet.IO
+{
+    public sealed class UndefinedFormatter : IFormatter, IFormatterProvider
+    {
+        public UndefinedFormatter(string formatString = null) => FormatString = formatString;
+
+        public string FormatString { get; set; }
+        
+        public bool TryCreateFormatter(Type type, out IFormatter formatter)
+        {
+            if (type != typeof(UndefinedBindingResult))
+            {
+                formatter = null;
+                return false;
+            }
+
+            formatter = this;
+            return true;
+        }
+        
+        public void Format<T>(T value, in EncodedTextWriter writer)
+        {
+            if (string.IsNullOrEmpty(FormatString)) return;
+            
+            writer.Write(FormatString, (value as UndefinedBindingResult)!.Value);
+        }
+    }
+}namespace HandlebarsDotNet.IO.Formatters.DefaultFormatters
+{
+    public class DefaultObjectFormatter : IFormatter
+    {
+        public void Format<T>(T value, in EncodedTextWriter writer)
+        {
+            writer.Write(value.ToString());
+        }
+    }
+}using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.ObjectDescriptors;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class IteratorBinder : HandlebarsExpressionVisitor
+    {
+        private CompilationContext CompilationContext { get; }
+        
+        public IteratorBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitIteratorExpression(IteratorExpression iex)
+        {
+            var direction = iex.HelperName[0] switch
+            {
+                '#' => BlockHelperDirection.Direct,
+                '^' => BlockHelperDirection.Inverse,
+                _ => throw new HandlebarsCompilerException($"Tried to convert {iex.HelperName} expression to iterator block", iex.Context)
+            };
+            
+            var template = FunctionBuilder.Compile(new[] {iex.Template}, CompilationContext, out var directDecorators);
+            var ifEmpty = FunctionBuilder.Compile(new[] {iex.IfEmpty}, CompilationContext, out var inverseDecorators);
+
+            if (iex.Sequence is PathExpression pathExpression)
+            {
+                pathExpression.Context = PathExpression.ResolutionContext.Parameter;
+            }
+
+            switch (direction)
+            {
+                case BlockHelperDirection.Direct when directDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = directDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Inverse when inverseDecorators.Count > 0:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    var templateDelegate = FunctionBuilder.Compile(
+                        new []
+                        {
+                            Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, ifEmpty, template)).Expression
+                        }, 
+                        CompilationContext, 
+                        out _
+                    );
+
+                    var decorator = inverseDecorators.Compile(CompilationContext);
+                    return Call(() => decorator.Invoke(writer, context, templateDelegate))
+                        .Call(f => f.Invoke(writer, context));
+                }
+                case BlockHelperDirection.Direct:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+                    var blockParamsValues = CreateBlockParams();
+                    return Call(() => Iterator.Iterate(context, writer, blockParamsValues, compiledSequence, template, ifEmpty));
+                }
+                case BlockHelperDirection.Inverse:
+                {
+                    var context = CompilationContext.Args.BindingContext;
+                    var writer = CompilationContext.Args.EncodedWriter;
+                    var compiledSequence = Arg<object>(FunctionBuilder.Reduce(iex.Sequence, CompilationContext, out _));
+=====
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using HandlebarsDotNet.Collections;
+
+namespace HandlebarsDotNet.Runtime
+{
+    /// <summary>
+    /// Provides cache for frequently used struct values to avoid unnecessary boxing. 
+    /// <para>Overuse may lead to memory leaks! Do not store one-time values here!</para>
+    /// <para>Usage example: indexes in iterators</para>
+    /// </summary>
+    public static class BoxedValues
+    {
+        private const int BoxedIntegersCount = 20;
+        private static readonly object[] BoxedIntegers = new object[BoxedIntegersCount];
+
+        static BoxedValues()
+        {
+            for (var index = 0; index < BoxedIntegers.Length; index++)
+            {
+                BoxedIntegers[index] = index;
+            }
+        }
+        
+        public static readonly object True = true;
+        public static readonly object False = false;
+        public static readonly object Zero = 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static object Int(int value)
+        {
+            if (value >= 0 && value < BoxedIntegersCount)
+            {
+                return BoxedIntegers[value];
+            }
+            
+            return value;
+        }
+    }
+}using System;
+using System.Collections;
+using System.Collections.Generic;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.MemberAccessors.EnumerableAccessors
+{
+    public class EnumerableMemberAccessor : IMemberAccessor
+    {
+        public static EnumerableMemberAccessor Create(Type type)
+        {
+            if (type.IsAssignableToGenericType(typeof(IList<>), out var genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            if (type.IsAssignableToGenericType(typeof(IReadOnlyList<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(ReadOnlyListMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            if (type.IsAssignableToGenericType(typeof(IEnumerable<>), out genericType))
+            {
+                var typeArgument = genericType.GenericTypeArguments[0];
+                var accessorType = typeof(EnumerableMemberAccessor<,>).MakeGenericType(genericType, typeArgument);
+
+                return (EnumerableMemberAccessor) Activator.CreateInstance(accessorType);
+            }
+            
+            return new EnumerableMemberAccessor();
+        }
+        
+        protected EnumerableMemberAccessor() { }
+        
+        public virtual bool TryGetValue(object instance, ChainSegment memberName, out object value)
+        {
+            if (int.TryParse(memberName.LowerInvariant, out var index) && index >= 0) 
+                return TryGetValueInternal(instance, index, out value);
+            
+            value = null;
+            return false;
+        }
+
+        protected virtual bool TryGetValueInternal(object instance, int index, out object value)
+        {
+            switch (instance)
+            {
+                case IList list when list.Count > index:
+                    value = list[index];
+                    return true;
+
+                case IEnumerable enumerable:
+                    var e = enumerable.GetEnumerator();
+                    while (e.MoveNext())
+                    {
+                        if (index-- != 0) continue;
+                        
+                        value = e.Current;
+                        return true;
+                    }
+
+                    value = null;
+                    return false;
+            }
+
+            value = null;
+            return false;
+        }
+    }
+}

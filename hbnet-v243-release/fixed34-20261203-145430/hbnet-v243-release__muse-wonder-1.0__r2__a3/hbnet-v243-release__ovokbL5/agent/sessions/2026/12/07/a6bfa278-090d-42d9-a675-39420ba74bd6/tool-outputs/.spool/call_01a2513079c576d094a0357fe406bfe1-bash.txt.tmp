@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.Linq.Expressions;
+using Expressions.Shortcuts;
+using HandlebarsDotNet.PathStructure;
+using HandlebarsDotNet.Polyfills;
+using static Expressions.Shortcuts.ExpressionShortcuts;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class PartialBinder : HandlebarsExpressionVisitor
+    {
+        private static string SpecialPartialBlockName = "@partial-block";
+
+        private CompilationContext CompilationContext { get; }
+        
+        public PartialBinder(CompilationContext compilationContext)
+        {
+            CompilationContext = compilationContext;
+        }
+        
+        protected override Expression VisitBlockHelperExpression(BlockHelperExpression bhex) => bhex;
+
+        protected override Expression VisitStatementExpression(StatementExpression sex) => sex.Body is PartialExpression ? Visit(sex.Body) : sex;
+
+        protected override Expression VisitPartialExpression(PartialExpression pex)
+        {
+            IReadOnlyList<DecoratorDefinition> decorators = ArrayEx.Empty<DecoratorDefinition>();
+            var partialBlockTemplate = pex.Fallback != null 
+                ? FunctionBuilder.Compile(new[] { pex.Fallback }, CompilationContext, out decorators) 
+                : null;
+            
+            if (decorators.Count > 0)
+            {
+                var bindingContext = CompilationContext.Args.BindingContext;
+                var writer = CompilationContext.Args.EncodedWriter;
+            
+                var parentContext = bindingContext;
+                if (pex.Argument != null || partialBlockTemplate != null)
+                {
+                    var value = pex.Argument != null
+                        ? Arg<object>(FunctionBuilder.Reduce(pex.Argument, CompilationContext, out _))
+                        : bindingContext.Property(o => o.Value);
+                
+                    var partialTemplate = Arg(partialBlockTemplate);
+                    bindingContext = bindingContext.Call(o => o.CreateChildContext(value, partialTemplate));
+                }
+
+                var partialName = Cast<string>(pex.PartialName);
+                var configuration = Arg(CompilationContext.Configuration);
+                var templateDelegate = FunctionBuilder.Compile(
+                    new []
+                    {
+                        Call(() =>
+                            InvokePartialWithFallback(partialName, bindingContext, writer, (ICompiledHandlebarsConfiguration) configuration)
+                        ).Expression
+                    }, 
+                    CompilationContext, 
+                    out _
+                );
+
+                var decorator = decorators.Compile(CompilationContext);
+                return Call(() => decorator.Invoke(writer, parentContext, templateDelegate))
+                    .Call(f => f.Invoke(writer, parentContext));
+            }
+            else
+            {
+                var bindingContext = CompilationContext.Args.BindingContext;
+                var writer = CompilationContext.Args.EncodedWriter;
+            
+                if (pex.Argument != null || partialBlockTemplate != null)
+                {
+                    var value = pex.Argument != null
+                        ? Arg<object>(FunctionBuilder.Reduce(pex.Argument, CompilationContext, out _))
+                        : bindingContext.Property(o => o.Value);
+                
+                    var partialTemplate = Arg(partialBlockTemplate);
+                    bindingContext = bindingContext.Call(o => o.CreateChildContext(value, partialTemplate));
+                }
+
+                var partialName = Cast<string>(pex.PartialName);
+                var configuration = Arg(CompilationContext.Configuration);
+                
+                return Call(() =>
+                    InvokePartialWithFallback(partialName, bindingContext, writer, (ICompiledHandlebarsConfiguration) configuration)
+                );
+            }
+        }
+
+        private static void InvokePartialWithFallback(
+            string partialName,
+            BindingContext context,
+            EncodedTextWriter writer,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            partialName = partialName != null ? ChainSegment.Create(partialName).TrimmedValue : null;
+            if (InvokePartial(partialName, context, writer, configuration)) return;
+            if (context.PartialBlockTemplate == null)
+            {
+                if (configuration.MissingPartialTemplateHandler == null)
+                    throw new HandlebarsRuntimeException($"Referenced partial name {partialName} could not be resolved");
+                
+                configuration.MissingPartialTemplateHandler.Handle(configuration, partialName, writer);
+                return;
+            }
+
+            context.PartialBlockTemplate(writer, context);
+        }
+
+        private static bool InvokePartial(
+            string partialName,
+            BindingContext context,
+            EncodedTextWriter writer,
+            ICompiledHandlebarsConfiguration configuration)
+        {
+            if (partialName.Equals(SpecialPartialBlockName))
+            {
+                if (context.PartialBlockTemplate == null)
+                {
+                    return false;
+                }
+
+                var partialBlockTemplate = context.PartialBlockTemplate;
+                try
+                {
+                    context.PartialBlockTemplate = context.ParentContext.PartialBlockTemplate;
+                    partialBlockTemplate(writer, context);
+                }
+                finally
+                {
+                    context.PartialBlockTemplate = partialBlockTemplate;
+                }
+                return true;
+            }
+
+            void IncreaseDepth()
+            {
+                if (++context.PartialDepth > configuration.PartialRecursionDepthLimit)
+                    throw new HandlebarsRuntimeException($"Runtime error while rendering partial '{partialName}', exceeded recursion depth limit of {configuration.PartialRecursionDepthLimit}");
+            }
+
+            //if we have an inline partial, skip the file system and RegisteredTemplates collection
+            if (context.InlinePartialTemplates.TryGetValue(partialName, out var partial))
+            {
+                IncreaseDepth();
+                try
+                {
+                    partial(writer, context);
+                }
+                finally
+                {
+                    context.PartialDepth--;
+                }
+                return true;
+            }
+            
+            // Partial is not found, so call the resolver and attempt to load it.
+            if (!configuration.RegisteredTemplates.ContainsKey(partialName))
+            {
+                var handlebars = Handlebars.Create(configuration);
+                if (configuration.PartialTemplateResolver == null 
+                    || !configuration.PartialTemplateResolver.TryRegisterPartial(handlebars, partialName, (string) context.Extensions.Optional("templatePath")))
+                {
+                    // Template not found.
+                    return false;
+                }
+            }
+
+            IncreaseDepth();
+            try
+            {
+                using var textWriter = writer.CreateWrapper();
+                configuration.RegisteredTemplates[partialName](textWriter, context);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                throw new HandlebarsRuntimeException($"Runtime error while rendering partial '{partialName}', see inner exception for more information", exception);
+            }
+            finally
+            {
+                context.PartialDepth--;
+            }
+        }
+    }
+}
+﻿using HandlebarsDotNet.Compiler;
+using HandlebarsDotNet.PathStructure;
+
+namespace HandlebarsDotNet.Decorators
+{
+    internal sealed class InlineBlockDecoratorDescriptor : IDecoratorDescriptor<BlockDecoratorOptions>
+    {
+        public TemplateDelegate Invoke(in TemplateDelegate function, in BlockDecoratorOptions options, in Context context, in Arguments arguments)
+        {
+            if (arguments.Length != 1)
+            {
+                throw new HandlebarsRuntimeException("{{*inline}} helper must have exactly one argument");
+            }
+
+            var bindingContext = options.Frame;
+            
+            if(arguments[0] is not string key) throw new HandlebarsRuntimeException("Inline argument is not valid");
+            
+            //Inline partials cannot use the Handlebars.RegisterTemplate method
+            //because it is static and therefore app-wide. To prevent collisions
+            //this helper will add the compiled partial to a dicionary
+            //that is passed around in the context without fear of collisions.
+            var template = options.OriginalTemplate;
+            bindingContext.InlinePartialTemplates.AddOrReplace(key, (writer, c) =>
+            {
+                template(writer, c);
+            });
+
+            return function;
+        }
+
+        public PathInfo Name { get; } = "*inline";
+    }
+}﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using HandlebarsDotNet.Compiler.Lexer;
+using System.Text.RegularExpressions;
+
+namespace HandlebarsDotNet.Compiler
+{
+    internal class WhitespaceRemover : TokenConverter
+    {
+        private static readonly Regex MatchLastStartsWithWhitespace = new Regex(@"^[ \t]*(\r?\n|$)", RegexOptions.Compiled);
+        private static readonly Regex MatchStartsWithWhitespace = new Regex(@"^[ \t]*\r?\n", RegexOptions.Compiled);
+        private static readonly Regex TrimStartRegex = new Regex(@"^[ \t]*\r?\n?", RegexOptions.Compiled);
+        private static readonly Regex MatchFirstEndsWithWhitespace = new Regex(@"(^|\r?\n)\s*?$", RegexOptions.Compiled);
+        private static readonly Regex MatchEndsWithWhitespace = new Regex(@"\r?\n\s*?$");
+        private static readonly Regex TrimEndRegex = new Regex(@"[ \t]+\z", RegexOptions.Compiled);
+        
+        private static readonly WhitespaceRemover Remover = new WhitespaceRemover();
+
+        public static IEnumerable<object> Remove(IEnumerable<object> sequence)
+        {
+            return Remover.ConvertTokens(sequence);
+        }
+
+        private WhitespaceRemover()
+        {
+        }
+
+        private static IList<object> ToList(IEnumerable<object> sequence)
+        {
+            //it's already IList<object> but let's pretend we don't know.
+            return sequence as IList<object> ?? sequence.ToArray();
+        }
+
+        public override IEnumerable<object> ConvertTokens(IEnumerable<object> sequence)
+        {
+            var list = ToList(sequence);
+
+            ProcessTokens(list);
+
+            return list;
+        }
+
+        private static void ProcessTokens(IList<object> list)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                var statement = list[i] as StatementExpression;
+                if (statement == null) continue;
+
+                if (statement.TrimBefore)
+                {
+                    TrimBefore(list, i, true);
+                }
+                if (statement.TrimAfter)
+                {
+                    TrimAfter(list, i, true);
+                }
+
+                if (IsStandalone(statement) && IsNextWhitespace(list, i) && IsPrevWhitespace(list, i))
+                {
+                    if (!statement.TrimBefore)
+                    {
+                        TrimBefore(list, i, false);
+                    }
+                    if (!statement.TrimAfter)
+                    {
+                        TrimAfter(list, i, false);
+                    }
+                }
+            }
+        }
+
+        private static bool IsNextWhitespace(IList<object> list, int index)
+        {
+            if (index >= list.Count - 1)
+            {
+                return true;
+            }
+
+            var next = list[index + 1] as StaticToken;
+
+            if (next == null)
+            {
+                return false;
+            }
+
+            var nextIsLast = index == list.Count - 2;
+
+            var regex = nextIsLast ? MatchLastStartsWithWhitespace : MatchStartsWithWhitespace;
+
+            return regex.IsMatch(next.Original);
+        }
+
+        private static void TrimAfter(IList<object> list, int index, bool multipleLines)
+        {
+            if (index >= list.Count - 1)
+            {
+                return;
+            }
+
+            if (!(list[index + 1] is StaticToken next))
+            {
+                return;
+            }
+
+            list[index + 1] = TrimStart(next, multipleLines);
+        }
+
+        private static Token TrimStart(StaticToken token, bool multipleLines)
+        {
+            var value = multipleLines
+                ? token.Value.TrimStart()
+                : TrimStartRegex.Replace(token.Value, String.Empty);
+
+            return token.GetModifiedToken(value);
+        }
+
+        private static bool IsPrevWhitespace(IList<object> list, int index)
+        {
+            if (index < 1)
+            {
+                return true;
+            }
+
+            if (!(list[index - 1] is StaticToken prev))
+            {
+                return false;
+            }
+
+            var prevIsFirst = index == 1;
+
+            var regex = prevIsFirst ? MatchFirstEndsWithWhitespace : MatchEndsWithWhitespace;
+
+            return regex.IsMatch(prev.Original);
+        }
+
+        private static void TrimBefore(IList<object> list, int index, bool multipleLines)
+        {
+            if (index < 1)
+            {
+                return;
+            }
+
+            if (!(list[index - 1] is StaticToken prev))
+            {
+                return;
+            }
+
+            list[index - 1] = TrimEnd(prev, multipleLines);
+        }
+
+        private static Token TrimEnd(StaticToken token, bool multipleLines)
+        {
+            var value = multipleLines
+                ? token.Value.TrimEnd()
+                : TrimEndRegex.Replace(token.Value, String.Empty);
+
+            return token.GetModifiedToken(value);
+        }
+
+        private static bool IsStandalone(StatementExpression statement)
+        {
+            return statement.Body is CommentExpression ||
+                   statement.Body is PartialExpression ||
+                   IsBlockStatement(statement);
+        }
+
+        private static bool IsBlockStatement(StatementExpression statement)
+        {
+            return IsBlockHelperOrInversion(statement.Body as HelperExpression) ||
+                   IsSectionOrClosingNode(statement.Body as PathExpression);
+        }
+
+        private static bool IsSectionOrClosingNode(PathExpression pathExpression)
+        {
+            return (pathExpression != null) && pathExpression.Path.IndexOfAny(new[] {'#', '/', '^'}) == 0;
+        }
+
+        private static bool IsBlockHelperOrInversion(HelperExpression helperExpression)
+        {
+            if (helperExpression == null) return false;
+
+            return helperExpression.HelperName.StartsWith("#") || helperExpression.HelperName.StartsWith("^") || (helperExpression.HelperName == "else");
+        }
+    }
+}

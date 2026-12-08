@@ -1,0 +1,73 @@
+source/Handlebars/IO/Formatters/FormatterProvider.cs:10:    public class FormatterProvider : IFormatterProvider
+source/Handlebars/IO/Formatters/FormatterProvider.cs:32:        public static FormatterProvider Current => AmbientContext.Current?.FormatterProvider;
+source/Handlebars/Runtime/AmbientContext.cs:11:    public sealed class AmbientContext : IDisposable
+source/Handlebars/Runtime/AmbientContext.cs:13:        private static readonly InternalObjectPool<AmbientContext, Policy> Pool = new(new Policy()); 
+source/Handlebars/Runtime/AmbientContext.cs:16:        private static Stack<AmbientContext> _local;
+source/Handlebars/Runtime/AmbientContext.cs:18:        private static Stack<AmbientContext> Local => 
+source/Handlebars/Runtime/AmbientContext.cs:19:            _local ??= new Stack<AmbientContext>();
+source/Handlebars/Runtime/AmbientContext.cs:21:        public static AmbientContext Current
+source/Handlebars/Runtime/AmbientContext.cs:27:        public static AmbientContext Create(
+source/Handlebars/Runtime/AmbientContext.cs:46:        public static AmbientContext Create(
+source/Handlebars/Runtime/AmbientContext.cs:47:            AmbientContext context,
+source/Handlebars/Runtime/AmbientContext.cs:66:        public static DisposableContainer Use(AmbientContext ambientContext)
+source/Handlebars/Runtime/AmbientContext.cs:73:        private AmbientContext()
+source/Handlebars/Runtime/AmbientContext.cs:89:        private struct Policy : IInternalObjectPoolPolicy<AmbientContext>
+source/Handlebars/Runtime/AmbientContext.cs:91:            public AmbientContext Create() => new();
+source/Handlebars/Runtime/AmbientContext.cs:93:            public bool Return(AmbientContext item)
+source/Handlebars/HandlebarsEnvironment.cs:29:        private readonly AmbientContext _ambientContext = AmbientContext.Create();
+source/Handlebars/HandlebarsEnvironment.cs:68:            using var container = AmbientContext.Use(_ambientContext);
+source/Handlebars/HandlebarsEnvironment.cs:75:            var localContext = AmbientContext.Create(
+source/Handlebars/HandlebarsEnvironment.cs:81:            using var localContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:99:                using var disposableContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:128:            using var container = AmbientContext.Use(_ambientContext);
+source/Handlebars/HandlebarsEnvironment.cs:135:            var localContext = AmbientContext.Create(
+source/Handlebars/HandlebarsEnvironment.cs:141:            using var localContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:149:                using var disposableContainer = AmbientContext.Use(localContext);
+source/Handlebars/HandlebarsEnvironment.cs:232:            return AmbientContext.Use(_ambientContext);
+using System;
+using System.Globalization;
+using System.IO;
+using HandlebarsDotNet.Pools;
+
+namespace HandlebarsDotNet
+{
+    public class ReusableStringWriter : StringWriter
+    {
+        private static readonly InternalObjectPool<ReusableStringWriter, Policy> Pool = new InternalObjectPool<ReusableStringWriter, Policy>(new Policy(16));
+        
+        private IFormatProvider _formatProvider;
+
+        public static ReusableStringWriter Get(IFormatProvider formatProvider = null)
+        {
+            var writer = Pool.Get();
+            writer._formatProvider = formatProvider ?? CultureInfo.CurrentCulture;
+            return writer;
+        }
+        
+        private ReusableStringWriter()
+        {
+        }
+
+        public override IFormatProvider FormatProvider => _formatProvider;
+
+        protected override void Dispose(bool disposing)
+        {
+            _formatProvider = null;
+            Pool.Return(this);
+        }
+
+        private readonly struct Policy : IInternalObjectPoolPolicy<ReusableStringWriter>
+        {
+            private readonly StringBuilderPool.StringBuilderPooledObjectPolicy _policy;
+
+            public Policy(int initialCapacity, int maximumRetainedCapacity = 4096)
+            {
+                _policy = new StringBuilderPool.StringBuilderPooledObjectPolicy(initialCapacity, maximumRetainedCapacity);
+            }
+
+            public ReusableStringWriter Create() => new ReusableStringWriter();
+
+            public bool Return(ReusableStringWriter item) => _policy.Return(item.GetStringBuilder());
+        }
+    }
+}
