@@ -1,0 +1,3216 @@
+===== cmarkit.mli meaningful diff lines: 1878 =====
+--- old/cmarkit.mli
++++ new/cmarkit.mli
+@@ -1,1875 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** CommonMark parser and abstract syntax tree.
+-
+-    See {{!page-index.quick}examples}.
+-
+-    {b References.}
+-    {ul
+-    {- John MacFarlane.
+-    {e {{:https://spec.commonmark.org/0.31.2/}
+-    CommonMark Spec}}. Version 0.30, 2021}}  *)
+-
+-(** {1:ast Abstract syntax tree} *)
+-
+-(** Text locations.
+-
+-    A text location identifies a text span in a given UTF-8 encoded file
+-    by an inclusive range of absolute {{!Textloc.type-byte_pos}byte} positions
+-    and the {{!Textloc.type-line_pos}line positions} on which those occur. *)
+-module Textloc : sig
+-
+-  (** {1:fpath File paths} *)
+-
+-  type fpath = string
+-  (** The type for file paths. *)
+-
+-  val file_none : fpath
+-  (** [file_none] is ["-"]. A file path to use when there is none. *)
+-
+-  (** {1:pos Positions} *)
+-
+-  (** {2:byte_pos Byte positions} *)
+-
+-  type byte_pos = int
+-  (** The type for zero-based, absolute, byte positions in text. If
+-      the text has [n] bytes, [0] is the first position and [n-1] is
+-      the last position. *)
+-
+-  val byte_pos_none : byte_pos
+-  (** [byte_pos_none] is [-1]. A position to use when there is none. *)
+-
+-  (** {2:lines Lines} *)
+-
+-  type line_num = int
+-  (** The type for one-based, line numbers in the text. Lines
+-      increment after a {e newline} which is either a line feed ['\n']
+-      (U+000A), a carriage return ['\r'] (U+000D) or a carriage return
+-      and a line feed ["\r\n"] (<U+000D,U+000A>). *)
+-
+-  val line_num_none : line_num
+-  (** [line_num_none] is [-1]. A line number to use when there is none. *)
+-
+-  (** {2:line_pos Line positions} *)
+-
+-  type line_pos = line_num * byte_pos
+-  (** The type for line positions. This identifies a line by its line
+-      number and the absolute byte position following its newline
+-      (or the start of text for the first line). That byte position:
+-      {ul
+-      {- Indexes the first byte of text of the line if the line is non-empty.}
+-      {- Indexes the first byte of the next newline if the line is empty.}
+-      {- Is out of bounds and equal to the text's length for a last empty
+-         line (this includes when the text is empty).}} *)
+-
+-  val line_pos_first : line_pos
+-  (** [line_pos_first] is [1, 0]. Note that this is the only line position
+-      of the empty text. *)
+-
+-  val line_pos_none : line_pos
+-  (** [line_pos_none] is [(line_none, pos_none)]. *)
+-
+-  (** {1:tloc Text locations} *)
+-
+-  type t
+-  (** The type for text locations. A text location identifies a text
+-      span in an UTF-8 encoded file by an inclusive range of absolute
+-      {{!type-byte_pos}byte positions} and the {{!type-line_pos}line positions}
+-      on which they occur.
+-
+-      If the first byte equals the last byte the range contains
+-      exactly that byte. If the first byte is greater than the last
+-      byte this represents an insertion point before the first byte. In
+-      this case information about the last position should be ignored:
+-      it can contain anything. *)
+-
+-  val none : t
+-  (** [none] is a position to use when there is none. *)
+-
+-  val v :
+-    file:fpath -> first_byte:byte_pos -> last_byte:byte_pos ->
+-    first_line:line_pos -> last_line:line_pos -> t
+-  (** [v ~file ~first_byte ~last_byte ~first_line ~last_line] is a text
+-      location with the given arguments, see corresponding accessors for
+-      the semantics. If you don't have a file use {!file_none}. *)
+-
+-  val file : t -> fpath
+-  (** [file l] is [l]'s file. *)
+-
+-  val first_byte : t -> byte_pos
+-  (** [first_byte l] is [l]'s first byte. Irrelevant if {!is_none} is
+-      [true]. *)
+-
+-  val last_byte : t -> byte_pos
+-  (** [last_byte l] is [l]'s last byte. Irrelevant if {!is_none} or {!is_empty}
+-      is [true]. *)
+-
+-  val first_line : t -> line_pos
+-  (** [first_line l] is the line position on which [first_byte l] lies.
+-      Irrelevant if {!is_none} is [true].*)
+-
+-  val last_line : t -> line_pos
+-  (** [last_line l] is the line position on which [last_byte l] lies.
+-      Irrelevant if {!is_none} or {!is_empty} is [true].*)
+-
+-  (** {2:preds Predicates and comparisons} *)
+-
+-  val is_none : t -> bool
+-  (** [is_none t] is [true] iff [first_byte < 0]. *)
+-
+-  val is_empty : t -> bool
+-  (** [is_empty t] is [true] iff [first_byte t > last_byte t]. *)
+-
+-  val equal : t -> t -> bool
+-  (** [equal t0 t1] is [true] iff [t0] and [t1] are equal. This checks
+-      that {!file}, {!first_byte} and {!last_byte} are equal. Line information
+-      is ignored. *)
+-
+-  val compare : t -> t -> int
+-  (** [compare t0 t1] orders [t0] and [t1]. The order is compatible
+-      with {!equal}. Comparison starts with {!file}, follows with {!first_byte}
+-      and ends, if needed, with {!last_byte}. Line information is ignored. *)
+-
+-  (** {2:shrink_and_stretch Shrink and stretch} *)
+-
+-  val set_first : t -> first_byte:byte_pos -> first_line:line_pos -> t
+-  (** [set_first l ~first_byte ~first_line] sets the the first position of
+-      [l] to given values. *)
+-
+-  val set_last : t -> last_byte:byte_pos -> last_line:line_pos -> t
+-  (** [set_last l ~last_byte ~last_line] sets the last position of [l]
+-      to given values. *)
+-
+-  val to_first : t -> t
+-  (** [to_first l] has both first and last positions set to [l]'s first
+-      position. The range spans {!first_byte}. See also {!before}. *)
+-
+-  val to_last : t -> t
+-  (** [to_last l] has both first and last positions set to [l]'s last
+-      position. The range spans {!last_byte}. See also {!after}. *)
+-
+-  val before : t -> t
+-  (** [before t] is the {{!is_empty}empty} text location starting at
+-      {!first_byte}. *)
+-
+-  val after : t -> t
+-  (** [after t] is the empty {{!is_empty}empty} location starting at
+-      [last_byte t + 1]; note that at the end of input this may be an
+-      invalid byte {e index}. The {!first_line} and {!last_line} of the
+-      result is [last_line t]. *)
+-
+-  val span : t -> t -> t
+-  (** [span l0 l1] is the span from the smallest byte position of [l0] and
+-      [l1] to the largest byte position of [l0] and [l1]. The file path is
+-      taken from the greatest byte position. *)
+-
+-  val reloc : first:t -> last:t -> t
+-  (** [reloc ~first ~last] uses the first position of [first], the
+-      last position of [last] and the file of [last]. *)
+-
+-  (** {2:fmt Formatting} *)
+-
+-  val pp_ocaml : Format.formatter -> t -> unit
+-  (** [pp_ocaml] formats text locations like the OCaml compiler. *)
+-
+-  val pp_gnu : Format.formatter -> t -> unit
+-  (** [pp_gnu] formats text locations according to the
+-      {{:https://www.gnu.org/prep/standards/standards.html#Errors}GNU
+-      convention}. *)
+-
+-  val pp : Format.formatter -> t -> unit
+-  (** [pp] is {!pp_gnu}. *)
+-
+-  val pp_dump : Format.formatter -> t -> unit
+-  (** [pp_dump] formats raw data for debugging. *)
+-end
+-
+-(** Node metadata.
+-
+-    Holds text locations and custom, client-defined metadata. *)
+-module Meta : sig
+-
+-  type id = int
+-  (** The type for non-negative metadata identifiers. *)
+-
+-  type t
+-  (** The type for abstract syntax tree node metadata. *)
+-
+-  val none : t
+-  (** [none] is metadata for when there is none, its {!textloc} is
+-      {!Textloc.none}. *)
+-
+-  val make : ?textloc:Textloc.t -> unit -> t
+-  (** [make textloc] is metadata with text location [textloc] (defaults
+-      to {!Textloc.none}) and a fresh identifier (see {!val-id}). *)
+-
+-  val id : t -> id
+-  (** [id m] is an identifier for the metadata. Depending on how you
+-      process the abstract syntax tree this may become non-unique but
+-      the metadata values in an abstract syntax tree returned by
+-      {!Doc.of_string} with [locs:true] have distinct identifiers. *)
+-
+-  val textloc : t -> Textloc.t
+-  (** [textloc m] is the source location of the syntactic construct [m]
+-      is attached to. *)
+-
+-  val with_textloc : keep_id:bool -> t -> Textloc.t -> t
+-  (** [with_textloc ~keep_id m textloc] is metadata [m] with text location
+-      [textloc] and a fresh id, unless [keep_id] is [true]. *)
+-
+-  (** {1:preds Predicates and comparisons} *)
+-
+-  val equal : t -> t -> bool
+-  (** [equal m0 m1] is [true] if [m0] and [m1] have the same {!val-id}.
+-      Note that they may have different {{!custom}metadata.} *)
+-
+-  val compare : t -> t -> int
+-  (** [compare m0 m1] is a total order on metadata {!val-id}s compatible with
+-      {!equal}. *)
+-
+-  val is_none : t -> bool
+-  (** [is_none m] is [equal none m]. *)
+-
+-  (** {1:custom Custom metadata}
+-
+-      {b Warning.} Operating on custom metadata never changes
+-      {!val-id}. It is possible for two meta values to have the same
+-      id and different metadata. *)
+-
+-  type 'a key
+-  (** The type for custom metadata keys. *)
+-
+-  val key : unit -> 'a key
+-  (** [key ()] is a new metadata key. *)
+-
+-  val mem : 'a key -> t -> bool
+-  (** [mem k m] is [true] iff [k] is bound in [m]. *)
+-
+-  val add : 'a key -> 'a -> t -> t
+-  (** [add k v m] is [m] with key [k] bound to [v]. *)
+-
+-  val tag : unit key -> t -> t
+-  (** [tag k m] is [add k () m]. *)
+-
+-  val remove : 'a key -> t -> t
+-  (** [remove k m] is [m] with key [k] unbound in [v]. *)
+-
+-  val find : 'a key -> t -> 'a option
+-  (** [find k m] the value of [k] in [m], if any. *)
+-end
+-
+-type 'a node = 'a * Meta.t
+-(** The type for abstract syntax tree nodes. The data of type ['a] and its
+-    metadata. *)
+-
+-(** Types for layout information.
+-
+-    Values of these types do not represent document data. They are
+-    used to recover document source layout informations when the
+-    abstract syntax tree cannot represent them.
+-    See {{!Cmarkit_commonmark.layout}source layout preservation}
+-    for more information.
+-
+-    For programmatically generated nodes, values of these types can be
+-    left empty or filled with a desired layout. Except for the
+-    {{!Cmarkit_commonmark}CommonMark renderer} these values are usually
+-    ignored.  *)
+-module Layout : sig
+-
+-  type blanks = string
+-  (** The type for blanks layout. This is only made of spaces and tabs. *)
+-
+-  type nonrec string = string
+-  (** The type for string layout. For example the art of thematic breaks
+-      or code fences. *)
+-
+-  type nonrec char = char
+-  (** The type for character layout. For example the character used for
+-      an emphasis or an unordered list marker. *)
+-
+-  type count = int
+-  (** The type for some kind of layout count. Usually a character
+-      count. *)
+-
+-  type indent = int
+-  (** The type for block indentation. Mostly between 0-3.  *)
+-
+-  val string : ?meta:Meta.t -> string -> string node
+-  (** [string s] is a layout string with meta data [meta]
+-      (defaults to {!Meta.none}). *)
+-
+-  val empty : string node
+-  (** [empty] is [string ""]. *)
+-end
+-
+-(** Block lines.
+-
+-    In CommonMark blocks, a "line" does not necessarily correspond to
+-    a line in the source plain text. For example the lines of a
+-    paragraph in a block quote are the lines stripped from the block
+-    quote markers.  We call the line resulting from stripping the
+-    block structure preceeding a given block a {e block line}. *)
+-module Block_line : sig
+-
+-  (** {1:lines Lines} *)
+-
+-  type t = string node
+-  (** The type for block lines. *)
+-
+-  val to_string : t -> string
+-  (** [to_string l] is (fst l). *)
+-
+-  val list_textloc : t list -> Textloc.t
+-  (** [list_textloc ls] is a text location spanning the lines [ls]
+-      This is {!Textloc.none} on [[]]. *)
+-
+-  val list_of_string : ?meta:Meta.t -> string -> t list
+-  (** [list_of_string s] cuts [s] on newlines. [meta] is used for
+-      all nodes, default to [Meta.none]. *)
+-
+-  (** {1:tight_lines Tight lines} *)
+-
+-  type tight = Layout.blanks * t
+-  (** The type for tight block lines. A block line with its
+-      initial blanks trimmed but kept for layout. *)
+-
+-  val tight_to_string : tight -> string
+-  (** [tight_to_string l] is [(fst (snd l))]. *)
+-
+-  val tight_list_textloc : tight list -> Textloc.t
+-  (** [tigh_list_textloc ls] is a text location spanning the lines [ls]
+-      This is {!Textloc.none} on [[]]. *)
+-
+-  val tight_list_of_string : ?meta:Meta.t -> string -> tight list
+-  (** [list_of_string s] cuts [s] on newlines and computes the blanks
+-      (except on the first line where they are part of the
+-      data). [meta] is used for all nodes, default to [Meta.none].  *)
+-
+-  (** {1:blank_lines Blank lines} *)
+-
+-  type blank = Layout.blanks node
+-  (** The type for blank block lines. *)
+-end
+-
+-(** Labels.
+-
+-    Labels are used by
+-    {{:https://spec.commonmark.org/0.31.2/#reference-link}reference links} to
+-    refer to the {{!Label.definitions}definitions} of
+-    {{:https://spec.commonmark.org/0.31.2/#link-reference-definitions}
+-    link reference definitions},
+-    {{!Cmarkit.ext_footnote_def}footnote definitions} and your own
+-    {{!Label.resolvers}interpretations}. *)
+-module Label : sig
+-
+-  (** {1:label Labels} *)
+-
+-  type key = string
+-  (** The type for label keys. These are
+-      {{:https://spec.commonmark.org/0.31.2/#link-label}link labels}
+-      normalized for {{:https://spec.commonmark.org/0.31.2/#matches}matching}. *)
+-
+-  type t
+-  (** The type for {{:https://spec.commonmark.org/0.31.2/#link-label}link
+-      labels}. *)
+-
+-  val make : ?meta:Meta.t -> key:string -> Block_line.tight list -> t
+-  (** [make key text] is a label with key [id] and unormalized text [text]. *)
+-
+-  val with_meta : Meta.t -> t -> t
+-  (** [with_meta m l] is [l] with meta [m]. *)
+-
+-  val meta : t -> Meta.t
+-  (** [meta k] is metadata for [k]. *)
+-
+-  val key : t -> key
+-  (** [key_id l] is the label's key. If [l] comes out of a parse this
+-      [l]'s normalized {!text}. *)
+-
+-  val text : t -> Block_line.tight list
+-  (** [text l] is the text of [l]. *)
+-
+-  val text_to_string : t -> string
+-  (** [text_to_string l] is the lines of {!text} separated
+-          by spaces. In contrast to {!val-key} this has not gone
+-          throught {{:https://spec.commonmark.org/0.31.2/#matches}normalization}.
+-  *)
+-
+-  val compare : t -> t -> int
+-  (** [compare l0 l1] is [String.compare (key l0) (key l1)]. *)
+-
+-  (** {1:definitions Definitions}
+-
+-      A label definition is the content referenced by its {!val-key}.
+-
+-      Labels are defined in documents via footnotes and link reference
+-      definitions. Additional label definitions can be added before
+-      parsing starts by using the [defs] argument of
+-      {!Doc.of_string}. They can also be manipulated and
+-      created on the fly during parsing by using a
+-      {{!resolvers}resolver}. *)
+-
+-  type def = ..
+-  (** The type for label definitions.
+-      See for example {!Link_definition.extension-Def} or
+-      {!Block.Footnote.extension-Def}. *)
+-
+-  (** Label key maps. *)
+-  module Map : Map.S with type key := key
+-
+-  type defs = def Map.t
+-  (** The type for label definitions. Maps label keys  to their definition. *)
+-
+-  (** {1:resolvers Resolvers}
+-
+-      To have more control over the label definitions used in a
+-      document, the [defs] argument of {!Doc.of_string} can be
+-      specified to pre-populate the label definitions used during parsing;
+-      for example with those of a previously parsed document.
+-
+-      In addition the [resolver] argument can be specified to:
+-      {ol
+-      {- Alter or suppress label definitions made by link reference definitions
+-         and footnote definitions. It can also be used to warn, by
+-         side effect, on multiple label definitions.}
+-      {- Alter, or suppress label references on reference links and images –
+-         which happen after all label definitions have been made. You can
+-         define the actual label that will be used for resolving
+-         the reference to its definition.}}
+-
+-      In particular 2. can be used to create synthetic label definitions
+-      on undefined label references. This provides the ability to treat
+-      the very liberal
+-      {{:https://spec.commonmark.org/0.31.2/#link-label}link label}
+-      syntax as a domain specific language of yours (e.g. for data binding).
+-
+-      Note that parsing is not finished when resolvers are invoked
+-      this is the reason why you don't get access to the definition's
+-      data during resolution.
+-
+-      See {{!resolver_example}an example}. *)
+-
+-  type context =
+-  [ `Def of t option * t (** Label definitions *)
+-  | `Ref of [ `Link | `Image ] * t * t option (** Label references *) ]
+-  (** The type for resolver contexts. See {!type-resolver}. *)
+-
+-  type resolver = context -> t option
+-  (** The type for resolvers. [context] is:
+-      {ul
+-      {- [`Def (prev, current)] when we just hit a
+-         {{:https://spec.commonmark.org/0.31.2/#link-reference-definitions}
+-         link reference definition} or
+-         {{!Cmarkit.ext_footnote_def}footnote definition} that defines
+-         the label [current]. If there is already a definition for
+-         [current]'s {!val-key} it is provided in [prev] (whose {!meta} has
+-         the location of the definition if you parse with locations).
+-         If [None] is returned the [current] definition is ignored,
+-         and definition [prev] (if any) is kept for the document.  If
+-         [Some l] is returned [l]'s key will be bound to the parsed
+-         definition for [current] in {!Doc.defs} at the end of parsing.
+-         The result of the resolver is stored in the abstract syntax tree and
+-         available via {!Link_definition.defined_label} and
+-         {!Block.Footnote.defined_label}.}
+-      {- [`Ref (kind, ref, def)] when we just hit a link or image
+-         referencing label [ref]. [def] is the label defining [ref]'s {!val-key}
+-         in the document (if any). The result of the resolver is the label
+-         stored for resolving the reference to its definition in the resulting
+-         {!Inline.module-Link} node;
+-         [None] means that [label] is undefined and the inline becomes
+-         {!Inline.extension-Text} like in CommonMark.}}
+-
+-      See {{!resolver_example}an example} and the {!default_resolver}. *)
+-
+-  val default_resolver : resolver
+-  (** [default_resolver] is the default resolver.
+-
+-      This resolves according to the CommonMark specification.
+-      The first label definition always takes over subsequent
+-      ones and resolution is left untouched (i.e. a label has to be
+-      defined in the document to be used):
+-{[
+-let default_resolver = function
+-| `Def (None, l) -> Some l
+-| `Def (Some _, _) -> None (* Previous takes over *)
+-| `Ref (_, _, def) -> def
+-]} *)
+-
+-  (** {1:resolver_example Resolver example}
+-
+-      In this example we assume references to undefined labels denote
+-      links to pages or media in our wiki and want to process them
+-      them later via a {{!Mapper}tree transformation} or in a
+-      {{!Cmarkit_renderer.example}renderer extension}.
+-
+-      We devise a resolver to create synthetic labels on any undefined
+-      label so that the CommonMark parser does not turn them into text.
+-{[
+-let wikilink = Cmarkit.Meta.key () (* A meta key to recognize them *)
+-
+-let make_wikilink label = (* Just a placeholder label definition *)
+-  let meta = Cmarkit.Meta.tag wikilink (Cmarkit.Label.meta label) in
+-  Cmarkit.Label.with_meta meta label
+-
+-let with_wikilinks = function
+-| `Def _ as ctx -> Cmarkit.Label.default_resolver ctx
+-| `Ref (_, _, (Some _ as def)) -> def (* As per doc definition *)
+-| `Ref (_, ref, None) -> Some (make_wikilink ref)
+-]}
+-  *)
+-end
+-
+-(** Link definitions. *)
+-module Link_definition : sig
+-
+-  (** {1:layout Layout} *)
+-
+-  type layout =
+-    { indent : Layout.indent; (** Amount of indentation, [0] on inline links. *)
+-      angled_dest : bool; (** [true] if destination is between [<…>]. *)
+-      before_dest : Block_line.blank list; (** Blanks to destination. *)
+-      after_dest : Block_line.blank list; (** Blanks after destination. *)
+-      title_open_delim : Layout.char;
+-      (** Title open delimiter (['\"'], ['('], …)  *)
+-      after_title : Block_line.blank list;
+-      (** Blanks after title (inline links). *) }
+-  (** The type for link reference layout. *)
+-
+-  val layout_for_dest : string -> layout
+-  (** [layout_for_dest d] computes a layout value for destination [d]. This
+-      just determines if [angled_dest] needs to be [true]. *)
+-
+-  (** {1:link_defs Link definitions} *)
+-
+-  type t
+-  (** The type for representing
+-      {{:https://spec.commonmark.org/0.31.2/#link-reference-definitions}
+-      link references definitions} and
+-      {{:https://spec.commonmark.org/0.31.2/#inline-link}inline links}. *)
+-
+-  val make :
+-    ?layout:layout -> ?defined_label:Label.t option -> ?label:Label.t ->
+-    ?dest:string node -> ?title:Block_line.tight list -> unit -> t
+-  (** [make ()] is a link reference with given parameters. If [dest] is
+-      given and [layout] is not, the latter is computed with
+-      {!layout_for_dest}. [label] is a label if the link is defined
+-      via a link reference definition. [defined_label] defaults to
+-      [label]. *)
+-
+-  val layout : t -> layout
+-  (** [layout ld] is the layout of [ld]. *)
+-
+-  val label : t -> Label.t option
+-  (** [label ld] is [None] if this is a link definition for an inline
+-      link.  It is [Some l], if [ld] is a link reference
+-      definition. [l] is the label as found in the text. The result
+-      of the resolver is in {!defined_label}. *)
+-
+-  val defined_label : t -> Label.t option
+-  (** [defined_label ld] is the label determined by the {!Label.type-resolver}
+-      for the link definition reference. The label as found
+-      in the source text is in {!label}. If this is [None] either
+-      it's a link definition for an inline link or the resolver deleted
+-      the label definition. *)
+-
+-  val dest : t -> string node option
+-  (** [dest ld] is the link destination of [ld]. [None] means
+-      there was no destination. CommonMark renders that as an empty
+-      [href] in HTML. *)
+-
+-  val title : t -> Block_line.tight list option
+-  (** [title ld] is the title of the reference, if any. *)
+-
+-  (** {1:labeldef As label definitions} *)
+-
+-  type Label.def += Def of t node (** *)
+-  (** A label definition for links. *)
+-end
+-
+-(** Inlines.
+-
+-    {b Note.} Document data in inline nodes is always stored
+-    {{:https://spec.commonmark.org/0.31.2/#backslash-escapes}unescaped} and
+-    with {{:https://spec.commonmark.org/0.31.2/#entity-and-numeric-character-references}entity and character references} resolved. *)
+-module Inline : sig
+-
+-  (** {1:inlines Inlines} *)
+-
+-  type t = ..
+-  (** The type for inlines. *)
+-
+-  (** Autolinks. *)
+-  module Autolink : sig
+-    type t
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#autolink}autolinks}. *)
+-
+-    val make : string node -> t
+-    (** [autolink link] is an autolink for [link]
+-        which must be a CommonMark
+-        {{:https://spec.commonmark.org/0.31.2/#absolute-uri}absolute URI}
+-        or a CommonMark
+-        {{:https://spec.commonmark.org/0.31.2/#email-address}email
+-        address}. *)
+-
+-    val is_email : t -> bool
+-    (** [is_email a] is [true] iff {!link}[ a] is
+-        a CommonMark
+-        {{:https://spec.commonmark.org/0.31.2/#email-address}email
+-        address}. *)
+-
+-    val link : t -> string node
+-    (** [link a] is the CommonMark
+-        {{:https://spec.commonmark.org/0.31.2/#absolute-uri}absolute URI} or
+-        {{:https://spec.commonmark.org/0.31.2/#email-address}email address}. *)
+-  end
+-
+-  (** Hard and soft breaks *)
+-  module Break : sig
+-
+-    type type' =
+-      [ `Hard (** {{:https://spec.commonmark.org/0.31.2/#hard-line-breaks}
+-                  Hard line break.} *)
+-      | `Soft (** {{:https://spec.commonmark.org/0.31.2/#soft-line-breaks}
+-                  Soft line break.} *) ]
+-    (** The type for types of line breaks. *)
+-
+-    type t
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#hard-line-breaks}hard}
+-        and
+-        {{:https://spec.commonmark.org/0.31.2/#soft-line-breaks}soft}
+-        line breaks. *)
+-
+-    val make :
+-      ?layout_before:Layout.string node -> ?layout_after:Layout.blanks node ->
+-      type' -> t
+-    (** [make type'] is a new break of type [type']. Layout values default
+-        to {!Layout.empty}. *)
+-
+-    val type' : t -> type'
+-    (** [type' b] is the type of [b]. *)
+-
+-    val layout_before : t -> Layout.string node
+-    (** [layout_before b] is the layout before the newline, spaces
+-        or possibly ['\'] for hard breaks. *)
+-
+-    val layout_after : t -> Layout.blanks node
+-    (** [layout_after] are blanks on the new {e block line}. *)
+-  end
+-
+-  (** Code spans. *)
+-  module Code_span : sig
+-
+-    type t
+-    (** The type for
+-          {{:https://spec.commonmark.org/0.31.2/#code-spans}code spans}. *)
+-
+-    val make : backtick_count:Layout.count -> Block_line.tight list -> t
+-    (** [make ~backtick_count code_layout] is a code span with given
+-        parameters.
+-
+-        {b Warning.} Nothing is made to ensure correctness of the
+-        data, use {!of_string} to compute the right amount of
+-        backticks. *)
+-
+-    val of_string : ?meta:Meta.t -> string -> t
+-    (** [of_string s] is a code span for [s]. [s] can start with or
+-        include backticks; the appropriate minimal backtick count and
+-        possible needed leading and trailing space are computed
+-        accordingly. If [s] contains newlines, blanks after newlines
+-        are treated as layout like during parsing. [meta] is used for
+-        the lines of the resulting code layout (see {!code_layout}). *)
+-
+-    val backtick_count : t -> Layout.count
+-    (** [backtick_count cs] is the number of delimiting backticks. *)
+-
+-    val code : t -> string
+-    (** [code cs] computes from {!code_layout} the code in the span [cs]. *)
+-
+-    val code_layout : t -> Block_line.tight list
+-    (** [code_layout cs] is the code data in a form that allows layout
+-        preservation.
+-
+-        The actual code data is the tight block lines concatenated and
+-        separated by space and if the result starts and ends with a
+-        space and is not only made of spaces, these should be
+-        dropped. The {!code} function does all that for you. *)
+-  end
+-
+-  (** Emphasis and strong emphasis. *)
+-  module Emphasis : sig
+-
+-    type inline := t
+-
+-    type t
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#emphasis-and-strong-emphasis}
+-        emphasis and strong emphasis}. *)
+-
+-    val make : ?delim:Layout.char -> inline -> t
+-    (** [make i] is an emphasis on [i]. [delim] is the delimiter
+-        used it should be either ['*'] or ['_']. *)
+-
+-    val inline : t -> inline
+-    (** [inline e] is the emphasised inline. *)
+-
+-    val delim : t -> Layout.char
+-    (** [delim e] is the delimiter used for emphasis, should be
+-        either ['*'] or ['_']. *)
+-  end
+-
+-  (** Links. *)
+-  module Link : sig
+-
+-    type inline := t
+-
+-    type reference_layout =
+-    [ `Collapsed
+-      (** {{:https://spec.commonmark.org/0.31.2/#collapsed-reference-link}
+-          Collapsed reference link} *)
+-    | `Full
+-      (** {{:https://spec.commonmark.org/0.31.2/#full-reference-link}
+-          Full reference link} *)
+-    | `Shortcut
+-      (** {{:https://spec.commonmark.org/0.31.2/#shortcut-reference-link}
+-          Shortcut reference link} *) ]
+-    (** The type for reference link layouts. *)
+-
+-    type reference =
+-    [ `Inline of Link_definition.t node
+-       (** {{:https://spec.commonmark.org/0.31.2/#inline-link}Inline link} *)
+-    | `Ref of reference_layout * Label.t * Label.t
+-       (** {{:https://spec.commonmark.org/0.31.2/#reference-link}Reference
+-           links}. First label is the label of the reference, second
+-           label is the label of the referenced definition. *) ]
+-    (** The type for references. *)
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#links}links}
+-        and {{:https://spec.commonmark.org/0.31.2/#images}images}.  *)
+-
+-    val make : inline -> reference -> t
+-    (** [make i ref] is a link for text [i] and link reference [ref].
+-
+-        If you plan to render to CommonMark and this is not an inline
+-        reference you should include a
+-        {!Block.extension-Link_reference_definition} (or
+-        {!Block.extension-Ext_footnote_definition}) for [ref]
+-        somewhere in the document, otherwise the reference will not
+-        parse back. *)
+-
+-    val text : t -> inline
+-    (** [text l] is the text of the link. *)
+-
+-    val reference : t -> reference
+-    (** [reference l] is the reference of the link. *)
+-
+-    val referenced_label : t -> Label.t option
+-    (** [referenced_label l] is the label referenced by the label of [l].
+-        This is the second label of [`Ref _] or [None] on inline
+-        references.*)
+-
+-    val reference_definition : Label.defs -> t -> Label.def option
+-    (** [reference_definition defs l] is the definition of [l]'s
+-        reference. If [l] is an [`Inline] reference this returns its
+-        link definition wrapped in a {!Link_definition.Def}. If [l] is
+-        [`Ref] this looks up the {!referenced_label} in [defs]. *)
+-
+-    val is_unsafe : string -> bool
+-    (** [is_unsafe url] is [true] if [url] is deemed unsafe. This is
+-        the case if [url] starts with a caseless match of
+-        [javascript:], [vbscript:], [file:] or [data:] except if
+-        [data:image/{gif,png,jpeg,webp}]. These rules were taken from
+-        {{:https://github.com/commonmark/cmark}[cmark]}, the C
+-        reference implementation of CommonMark and are likely
+-        incomplete. If you are trying to prevent XSS you should
+-        post-process rendering outputs with a dedicated HTML sanitizer. *)
+-  end
+-
+-  (** Raw HTML. *)
+-  module Raw_html : sig
+-
+-    type t = Block_line.tight list
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#raw-html}inline raw
+-        HTML} (can span multiple lines).
+-
+-        {b Warning.} If you create HTML blocks using
+-        {!Block_line.tight_list_of_string} you should make sure the
+-        resulting lines satisfy the contraints of CommonMark raw HTML
+-        (one way is to parse them instead). *)
+-  end
+-
+-  (** Text. *)
+-  module Text : sig
+-    type t = string
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#textual-content}textual content}.
+-
+-        Normally these strings should not contain newlines. This can
+-        however happen if the source had newlines as
+-        {{:https://spec.commonmark.org/0.31.2/#entity-and-numeric-character-references}character references}. *)
+-  end
+-
+-  type t +=
+-  | Autolink of Autolink.t node
+-  | Break of Break.t node
+-  | Code_span of Code_span.t node
+-  | Emphasis of Emphasis.t node
+-  | Image of Link.t node
+-  | Inlines of t list node (** Splicing *)
+-  | Link of Link.t node
+-  | Raw_html of Raw_html.t node
+-  | Strong_emphasis of Emphasis.t node
+-  | Text of Text.t node (** *)
+-  (** The
+-      CommonMark {{:https://spec.commonmark.org/0.31.2/#inlines}inlines}. *)
+-
+-  val empty : t
+-  (** [empty] is [Inlines ([], Meta.none)]. *)
+-
+-  (** {1:exts Extensions}
+-
+-      See the description of {{!Cmarkit.extensions}extensions}. *)
+-
+-  (** Strikethrough. *)
+-  module Strikethrough : sig
+-    type inline := t
+-
+-    type t
+-    (** The type for {{!Cmarkit.ext_strikethrough}strikethrough}. *)
+-
+-    val make : inline -> t
+-    (** [make i] is [i] with a strikethrough. *)
+-
+-    val inline : t -> inline
+-    (** [inline s] is the inline with a strikethrough. *)
+-  end
+-
+-  (** Math span. *)
+-  module Math_span : sig
+-    type t
+-    (** The type for {{!Cmarkit.ext_math_inline}math spans}. *)
+-
+-    val make : display:bool -> Block_line.tight list -> t
+-    (** [make tex_layout] is an inline or display math span with given
+-        T{_E}X code.  *)
+-
+-    val display : t -> bool
+-    (** [display ms] is [true] if the span should be on its own line. *)
+-
+-    val tex : t -> string
+-    (** [tex ms] is the inline math T{_E}X code of [ms] *)
+-
+-    val tex_layout : t -> Block_line.tight list
+-    (** [tex_layout ms] is inline math T{_E}X code in a form that
+-        allows layout preservation.
+-
+-        The acual code data is the tight block lines concatenated and
+-        separated by space. The {!tex} function does that for you. *)
+-  end
+-
+-  type t +=
+-  | Ext_strikethrough of Strikethrough.t node
+-  | Ext_math_span of Math_span.t node (** *)
+-  (** The supported inline extensions. These inlines are only parsed when
+-      {!Doc.of_string} is called with [strict:false]. *)
+-
+-  (** {1:funs Functions} *)
+-
+-  val is_empty : t -> bool
+-  (** [is_empty i] is [true] if [i] is [Inline ([], _)] or [Text ("", _)]. *)
+-
+-  val meta : ?ext:(t -> Meta.t) -> t -> Meta.t
+-  (** [meta ~ext i] is the metadata of [i].
+-
+-      [ext] is called on cases not defined in this module. The default
+-      raises [Invalid_argument]. *)
+-
+-  val normalize : ?ext:(t -> t) -> t -> t
+-  (** [normalize i] has the same content as [i] but is such that for any
+-      occurence of [Inlines (is, _)] in [i] the list of inlines [is]:
+-      {ol
+-      {- [is] is not a singleton list.}
+-      {- Has no two consecutive [Text _] cases. If that occurs the texts are
+-       concatenated, the meta of the first one is kept and its text
+-       location extended to include the second one.}
+-      {- Has no [Inlines _] case. The meta is dropped and the nested
+-       inlines are spliced in [is] where the case occurs.}}
+-
+-      [ext] is called on cases not defined in this module. The default
+-      raises [Invalid_argument].  *)
+-
+-  val to_plain_text :
+-    ?ext:(break_on_soft:bool -> t -> t) -> break_on_soft:bool ->
+-    t -> string list list
+-    (** [to_plain_text ~ext ~break_on_soft i] has the plain text of [i]
+-        as a sequence of lines represented by a list of strings to be
+-        concatenated. If [break_on_soft] is [true] soft line breaks
+-        are turned into hard line breaks. To turn the result [r]
+-        in a single string apply:
+-
+-        {[ String.concat "\n" (List.map (String.concat "") r) ]}
+-
+-        [ext] is called on cases not defined in this module, it should
+-        compile extensions to one of these cases. The default raises
+-        [Invalid_argument]. *)
+-
+-  val id : ?buf:Buffer.t -> ?ext:(break_on_soft:bool -> t -> t) -> t -> string
+-  (** [id ?buf i] derives an identifier for inline [i] using [buf] as
+-      scratch space (one is created if unspecified).
+-
+-      This converts [i] to plain text using {!Inline.to_plain_text},
+-      then applies the same
+-      {{:https://spec.commonmark.org/0.31.2/#matches}normalization}
+-      performed on labels, maps spaces to character [-] (U+002D),
+-      drops {{:https://spec.commonmark.org/0.31.2/#unicode-punctuation-character}
+-      Unicode punctuation characters} except [-] (U+002D) and [_] ([U+005F]).
+-
+-      [ext] is given to {!Inline.to_plain_text}. *)
+-end
+-
+-(** Blocks. *)
+-module Block : sig
+-
+-  (** {1:blocks Blocks} *)
+-
+-  type t = ..
+-  (** The type for blocks. *)
+-
+-  (** Blank lines. *)
+-  module Blank_line : sig
+-    type t = Layout.blanks
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#blank-lines}blank lines}.
+-        These can be ignored during rendering, they are kept for layout. *)
+-  end
+-
+-  (** Block quotes. *)
+-  module Block_quote : sig
+-
+-    type block := t
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#block-quotes}
+-        block quotes}. *)
+-
+-    val make : ?indent:Layout.indent -> block -> t
+-    (** [make b] quotes block [b]. *)
+-
+-    val indent : t -> Layout.indent
+-    (** [indent bq] is the indentation to the block quote
+-        marker found on the first line. *)
+-
+-    val block : t -> block
+-    (** [block bq] is the quoted block. *)
+-  end
+-
+-  (** Code blocks. *)
+-  module Code_block : sig
+-
+-    type fenced_layout =
+-      { indent : Layout.indent; (** Indent to opening fence *)
+-        opening_fence : Layout.string node;
+-        (** Opening fence (before info string). *)
+-        closing_fence : Layout.string node option;
+-        (** Closing fence (if any). *) }
+-    (** The type for fenced code block layouts. *)
+-
+-    type layout = [ `Indented | `Fenced of fenced_layout ]
+-    (** The type for code block layouts. *)
+-
+-    type t
+-    (** The type for
+-        {{:https://spec.commonmark.org/0.31.2/#indented-code-block}
+-        indented} and
+-        {{:https://spec.commonmark.org/0.31.2/#fenced-code-blocks}fenced}
+-        code blocks. *)
+-
+-    val make :
+-      ?layout:layout -> ?info_string:string node -> Block_line.t list -> t
+-    (** [make ?layout ?info_string code] is a code block with given
+-        parameters. [layout] defaults to a fenced layout. If [layout]
+-        is [`Indented] and an [info_string] is provided, the layout is
+-        switched to [`Fenced]. *)
+-
+-    val layout : t -> layout
+-    (** [layout cb] is the layout of [cb]. *)
+-
+-    val info_string : t -> string node option
+-    (** [info_string cb] is the
+-        {{:https://spec.commonmark.org/0.31.2/#info-string}info string}
+-        of [cb], if any. *)
+-
+-    val code : t -> Block_line.t list
+-    (** [code cb] are the code lines of [cb]. *)
+-
+-    val make_fence : t -> Layout.char * Layout.count
+-    (** [make_fence cb] is a fence character and count suitable for [cb]. *)
+-
+-    val language_of_info_string : string -> (string * string) option
+-    (** [language_of_info_string s] extracts a (non-empty) language,
+-        the first word of [s] and a trimmed remainder. Assumes [s] is
+-        {!String.trim}ed which is what {!info_string} gives you. *)
+-  end
+-
+-  (** Headings. *)
+-  module Heading : sig
+-
+-    type atx_layout =
+-      { indent : Layout.indent; (** Indent to ['#']. *)
+-        after_opening : Layout.blanks; (** Blanks after ['#']. *)
+-        closing : Layout.string; (** Closing sequence of ['#'] and blanks. *) }
+-    (** The type for ATX heading layout. *)
+-
+-    type setext_layout =
+-      { leading_indent : Layout.indent; (** Of heading first line. *)
+-        trailing_blanks : Layout.blanks; (** Of heading last line. *)
+-        underline_indent : Layout.indent; (** Indentation of underline. *)
+-        underline_count : Layout.count node; (** Underline char count. *)
+-        underline_blanks : Layout.blanks; (** Underline trailing blanks. *) }
+-    (** The type for setext heading layout. *)
+-
+-    type layout = [ `Atx of atx_layout | `Setext of setext_layout ]
+-    (** The type for heading layouts. *)
+-
+-    type id =
+-    [ `Auto of string (** Automatically derived. *)
+-    | `Id of string (** Explicitely specified in another way. *) ]
+-    (** The type for heading identifiers. This notion does not
+-        exist in CommonMark. *)
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#atx-headings}
+-        ATX} and {{:https://spec.commonmark.org/0.31.2/#setext-headings}Setext}
+-        headings. *)
+-
+-    val make : ?id:id -> ?layout:layout -> level:int -> Inline.t -> t
+-    (** [make ~level text] is a heading with given
+-        parameters. [layout] defaults to [`Atx] so you should make
+-        sure [text] has no breaks. [level] is clamped to 1-6 or 1-2
+-        depending on [layout]. [id] is an identifier for the heading. *)
+-
+-    val layout : t -> layout
+-    (** [layout h] is the layout of [h]. *)
+-
+-    val level : t -> int
+-    (** [level h] is the level of [h], from [1] to [6]. *)
+-
+-    val inline : t -> Inline.t
+-    (** [inline h] is the contents of the heading. *)
+-
+-    val id : t -> id option
+-    (** [id h] is the heading identifier (if any). Can be automatically
+-        derived at parse time from the heading {!inline} if
+-        {{!Doc.of_string}[heading_auto_ids:true]}.
+-        Can also be derived later via {!Inline.id}. *)
+-  end
+-
+-  (** HTML blocks. *)
+-  module Html_block : sig
+-    type t = Block_line.t list
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#html-blocks}HTML
+-        blocks}.
+-
+-        {b Warning.} If you create HTML blocks using
+-        {!Block_line.list_of_string} you should make sure the resulting
+-        lines satisfy the contraints of CommonMark HTML blocks.
+-        (one way is to parse them instead). *)
+-  end
+-
+-  (** List items. *)
+-  module List_item : sig
+-
+-    type block := t
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#list-items}list
+-        items}. *)
+-
+-    val make :
+-      ?before_marker:Layout.indent -> ?marker:Layout.string node ->
+-      ?after_marker:Layout.indent -> ?ext_task_marker:Uchar.t node ->
+-      block -> t
+-    (** [make b] is a list item for block [b] with given parameters, see
+-        corresponding accessors for semantics. *)
+-
+-    val block : t -> block
+-    (** [block i] is the contents of [i]. *)
+-
+-    val before_marker : t -> Layout.indent
+-    (** [before_marker i] is the indentation before the list marker. *)
+-
+-    val marker : t -> Layout.string node
+-    (** [marker i] is the item marker layout of [i]. *)
+-
+-    val after_marker : t -> Layout.indent
+-    (** [after_marker i] is the indentation after the marker. *)
+-
+-    (** {1:ext_task_item Task items} *)
+-
+-    val ext_task_marker : t -> Uchar.t node option
+-    (** [ext_task_marker i] is a task marker, only occurs in non-strict
+-        parsing mode, see see extension
+-        {{!Cmarkit.ext_list_task_items}list task items}.*)
+-
+-    val task_status_of_task_marker :
+-      Uchar.t -> [ `Unchecked | `Checked | `Cancelled | `Other of Uchar.t ]
+-    (** [task_status_of_task_marker u] is a status for marker [u], see extension
+-        {{!ext_list_task_items}list task item}. *)
+-  end
+-
+-  (** Lists. *)
+-  module List' : sig
+-
+-    type type' =
+-    [ `Unordered of Layout.char (** with given marker. *)
+-    | `Ordered of int * Layout.char
+-      (** starting at given integer, markers ending with given character
+-          ([')'] or ['.']). *) ]
+-    (** The type for list types. *)
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#lists}lists}. *)
+-
+-    val make : ?tight:bool -> type' -> List_item.t node list -> t
+-    (** [make ?tight t items] is a list with given parameters.
+-        tight default to [true], but should be computed from [items]
+-        in practice. *)
+-
+-    val type' : t -> type'
+-    (** [type' l] is the list type of [l]. *)
+-
+-    val tight : t -> bool
+-    (** [tight l] is [true] iff the list is
+-        {{:https://spec.commonmark.org/0.31.2/#tight}tight}. *)
+-
+-    val items : t -> List_item.t node list
+-    (** [items l] are the items of [l]. *)
+-  end
+-
+-  (** Paragraphs. *)
+-  module Paragraph : sig
+-
+-    type t
+-    (** The type for
+-          {{:https://spec.commonmark.org/0.31.2/#paragraphs}paragraphs}. *)
+-
+-    val make :
+-      ?leading_indent:Layout.indent -> ?trailing_blanks:Layout.blanks ->
+-      Inline.t -> t
+-      (** [make inline] is a paragraph with given parameters. *)
+-
+-    val inline : t -> Inline.t
+-    (** [inline p] is the paragraph content. *)
+-
+-    val leading_indent : t -> Layout.indent
+-    (** [leading_indent p] is the indent on the first line (0-3). *)
+-
+-    val trailing_blanks : t -> Layout.blanks
+-    (** [trailing_blanks] are trailing blanks on the last line. *)
+-  end
+-
+-  (** Thematic breaks. *)
+-  module Thematic_break : sig
+-
+-    type t
+-    (** The type for {{:https://spec.commonmark.org/0.31.2/#thematic-break}
+-        thematic breaks}. *)
+-
+-    val make : ?indent:Layout.indent -> ?layout:Layout.string -> unit -> t
+-    (** [make ()] is a thematic break with given parameters. [layout]
+-        defaults to ["---"]. *)
+-
+-    val indent : t -> Layout.indent
+-    (** [indent t] is the thematic break indent (0-3). *)
+-
+-    val layout : t -> Layout.string
+-    (** [layout t] is the thematic break art, including trailing blanks. *)
+-  end
+-
+-  type t +=
+-  | Blank_line of Blank_line.t node
+-  | Block_quote of Block_quote.t node
+-  | Blocks of t list node (** Splicing *)
+-  | Code_block of Code_block.t node
+-  | Heading of Heading.t node
+-  | Html_block of Html_block.t node
+-  | Link_reference_definition of Link_definition.t node
+-    (** {{:https://spec.commonmark.org/0.31.2/#link-reference-definitions}
+-        Link reference definitions}, kept for layout *)
+-  | List of List'.t node
+-  | Paragraph of Paragraph.t node
+-  | Thematic_break of Thematic_break.t node
+-    (** {{:https://spec.commonmark.org/0.31.2/#paragraphs}Thematic break} *)
+-  (** The CommonMark {{:https://spec.commonmark.org/0.31.2/#leaf-blocks}leaf}
+-      and {{:https://spec.commonmark.org/0.31.2/#container-blocks}container}
+-      blocks. *)
+-
+-  val empty : t
+-  (** [empty] is [Blocks ([], Meta.none)]. *)
+-
+-  (** {1:exts Extensions}
+-
+-      See the description of {{!Cmarkit.extensions}extensions}. *)
+-
+-  (** Tables. *)
+-  module Table : sig
+-
+-    type align = [ `Left | `Center | `Right ]
+-    (** The type for column alignments. *)
+-
+-    type sep = align option * Layout.count
+-    (** The type for separators. The column aligment and the number of
+-        [-] for layout preservation. *)
+-
+-    type cell_layout = Layout.blanks * Layout.blanks
+-    (** The type for cell layout, initial and trailing blanks. *)
+-
+-    type row =
+-    [ `Header of (Inline.t * cell_layout) list
+-    | `Sep of sep node list
+-    | `Data of (Inline.t * cell_layout) list ]
+-    (** The type for rows. The lists only have entries for columns as
+-        found in rows in the document. You need to pad them on the
+-        right with more columns to reach the table's {!col_count}. *)
+-
+-    type t
+-    (** The type for {{!Cmarkit.ext_tables}tables}. *)
+-
+-    val make : ?indent:Layout.indent -> (row node * Layout.blanks) list -> t
+-    (** [make rows] is a table row [rows]. *)
+-
+-    val indent : t -> Layout.indent
+-    (** [indent t] is the indentation to the first pipe found on the
+-        first row. *)
+-
+-    val col_count : t -> int
+-    (** [col_count t] is the number of columns in the table. *)
+-
+-    val rows : t -> (row node * Layout.blanks) list
+-    (** [rows t] are the table's rows. *)
+-  end
+-
+-  (** Footnotes. *)
+-  module Footnote : sig
+-
+-    (** {1:footnotes Footnotes} *)
+-
+-    type block := t
+-
+-    type t
+-    (** The type for {{!Cmarkit.ext_footnotes}footnotes}. *)
+-
+-    val make :
+-      ?indent:Layout.indent -> ?defined_label:Label.t option -> Label.t ->
+-      block -> t
+-    (** [make label b] is a footnote for label [label] with content [b].
+-        [defined_label] defaults to [label]. *)
+-
+-    val indent : t -> Layout.indent
+-    (** [indent fn] is the indentation to the label found on the first line. *)
+-
+-    val label : t -> Label.t
+-    (** [label fn] is the footnote definition label as found in the
+-        source text. It includes the [^]. See also {!defined_label}. *)
+-
+-    val defined_label : t -> Label.t option
+-    (** [defined_label fn] is the label determined by the {!Label.type-resolver}
+-        for the footnote. The label as found in the source text is in {!label}.
+-        If this is [None] the resolver deleted the label definition. *)
+-
+-    val block : t -> block
+-    (** [block fn] is the footnote content. *)
+-
+-    (** {1:labeldef As label definitions} *)
+-
+-    type Label.def += Def of t node (** *)
+-    (** A label definition for footnotes. *)
+-  end
+-
+-  type t +=
+-  | Ext_math_block of Code_block.t node
+-    (** {{!Cmarkit.ext_math_display}display math}*)
+-  | Ext_table of Table.t node (** *)
+-  | Ext_footnote_definition of Footnote.t node (** *)
+-  (** The supported block extensions. These blocks are only parsed when
+-      {!Doc.of_string} is called with [strict:false]. *)
+-
+-  (** {1:funs Functions on blocks} *)
+-
+-  val meta : ?ext:(t -> Meta.t) -> t -> Meta.t
+-  (** [meta ~ext b] is the metadata of [b].
+-
+-      [ext] is called on cases not defined in this module. The default
+-      raies [Invalid_argument]. *)
+-
+-  val normalize : ?ext:(t -> t) -> t -> t
+-  (** [normalize b] has the same content as [b] but is such that for any
+-      occurence of [Blocks (bs, _)] in [b] the list of blocks [bs]:
+-
+-      {ol
+-      {- [bs] is not a singleton list.}
+-      {- Has no [Blocks _] case. The meta is dropped and the nested
+-         blocks are spliced in [bs] where the case occurs.}}
+-
+-      [ext] is called on cases not defined in this module. The default raises
+-      [Invalid_argument]. *)
+-
+-  val defs :
+-    ?ext:(Label.defs -> t -> Label.defs) -> ?init:Label.defs -> t ->
+-    Label.defs
+-  (** [defs b] collects [b]'s {!Link_reference_definition} and
+-      {!Ext_footnote_definition} and for those that have a label
+-      definition (see {!Link_definition.defined_label} and
+-      {!Footnote.defined_label})
+-      adds them to [init] (defaults to {!Label.Map.empty}).
+-
+-      [ext] is called on cases not defined in this module. The default
+-      raises [Invalid_argument]. *)
+-end
+-
+-(** Documents (and parser). *)
+-module Doc : sig
+-
+-  (** {1:docs Documents} *)
+-
+-  type t
+-  (** The type for CommonMark documents. *)
+-
+-  val nl : t -> Layout.string
+-  (** [nl d] is the first newline found in the text during parsing
+-      or ["\n"] if there was none. *)
+-
+-  val block : t -> Block.t
+-  (** [block d] is the document's contents as a block. *)
+-
+-  val defs : t -> Label.defs
+-  (** [defs d] are the label definitions resulting from parsing [d].
+-      The result depends on the label definitions found in the
+-      source and the [defs] and [resolver] values specified on
+-      {!Doc.of_string}. *)
+-
+-  val make : ?nl:Layout.string -> ?defs:Label.defs -> Block.t -> t
+-  (** [make ~nl ~defs b] is a document for block [b] with newline
+-      [nl] (defaults to ["\n"]), label definition [defs]
+-      (defaults to {!Label.Map.empty}). *)
+-
+-  val empty : t
+-  (** [empty] is an empty document. *)
+-
+-  (** {1:parsing Parsing} *)
+-
+-  val of_string :
+-    ?defs:Label.defs -> ?resolver:Label.resolver -> ?nested_links:bool ->
+-    ?heading_auto_ids:bool -> ?layout:bool -> ?locs:bool ->
+-    ?file:Textloc.fpath -> ?strict:bool -> string -> t
+-    (** [of_string md] is a document from the UTF-8 encoded CommonMark
+-        document [md].
+-
+-    {ul
+-    {- If [strict] is [true] (default) the CommonMark specification is
+-       followed. If [false] these {{!extensions}extensions} are enabled.}
+-    {- [file] is the file path from which [s] is assumed to have been read
+-       (defaults to {!Textloc.file_none}), used in the {!Textloc.t}
+-       values iff [locs] is [true].}
+-    {- If [locs] is [true] locations are stored in nodes of the abstract
+-       syntax tree in individually {{!Meta.val-id}identified} {!Meta.t}
+-       values. If [false] (default) node meta values are all {!Meta.none}
+-       whose text location is {!Textloc.none}.}
+-    {- If [layout] is [false] (default) layout values cannot be relied
+-       upon and do not in general represent source layout, some fields
+-       may be normalized. The {!Block.extension-Blank_line},
+-        {!Block.extension-Link_reference_definition},
+-        {!Block.extension-Ext_footnote_definition},
+-        layout block values are present in the result regardless of this
+-        parameter.}
+-    {- If [heading_auto_ids] is [true] (defaults to [false]) then [`Auto]
+-       {{!Block.Heading.type-id}heading identifiers} are generated
+-       during parsing from the header text
+-       with {!Inline.id} (at that point no [ext] argument is needed)
+-       and made accessible in {!Block.Heading.val-id}. Note that the identifiers
+-       may not be unique, we leave it to the backends to handle this
+-       problem.}
+-   {- If [nested_links] is [true] (defaults to [false]) there is no
+-       restriction on having links in link text, which is forbidden by
+-       CommonMark and HTML. This can be useful for
+-       embedding DSLs in link labels or destinations. Note that image
+-       links already allow link nesting as per CommonMark
+-       specification.}
+-   {- If [resolver] is provided this is used resolve label definitions
+-      and references. See {{!Label.resolvers}here} for details. Defaults to
+-      {!Label.default_resolver}.}
+-    {- If [defs] adds these label definitions to the document
+-        (defaults to {!Label.Map.empty}). Think of them
+-        as being prepended to [md]. If [resolver] is
+-        {!Label.default_resolver}, these take over the same labels
+-        defined in [md] (first definition takes over in CommonMark).}}
+-
+-    UTF-8 decoding errors and U+0000 are turned into {!Uchar.rep}
+-    characters. Inlines of the result should be {!Inline.normalize}d.
+-    Blocks of the result should be {!Block.normalize}d.
+-
+-    {b Note.} For simple renders parsing with [layout:false] and
+-    [locs:false] is generally faster; having these to [true]
+-    allocates quite a bit. *)
+-
+-  (** {1:versions Versions} *)
+-
+-  val unicode_version : string
+-  (** [unicode_version] is the Unicode version known to {!of_string}. *)
+-
+-  val commonmark_version : string
+-  (** [commonmark_version] is the CommonMark version known to {!of_string}. *)
+-end
+-
+-(** {1:maps_and_folds Maps and folds} *)
+-
+-(** Abstract syntax tree mappers.
+-
+-    Mappers help with pushing abstract syntax tree transformations in every
+-    node with a minimal amount of code by defaulting the cases you
+-    don't handle. The default map maps leaves to themselves and
+-    otherwise propagates the map to all childrens.
+-
+-    This map has the form of {!List.filter_map}, however it is akin
+-    to {!List.concat_map} as it allows:
+-
+-    {ul
+-    {- Node deletion by mapping to [None]}
+-    {- Node transformation by mapping to [Some _]}
+-    {- Node expansion by mapping to [Some (Inlines _)] or [Some (Blocks _)]}}
+-
+-    See an {{!Mapper.example}example}. *)
+-module Mapper : sig
+-
+-  (** {1:results Map results} *)
+-
+-  type 'a filter_map = 'a option
+-  (** The type for maps. [None] is for node deletion. [Some n] is a map
+-      to [n]. *)
+-
+-  type 'a result =
+-  [ `Default (** Do the default map. *) | `Map of 'a filter_map ]
+-  (** The type for mapper results. *)
+-
+-  val default : 'a result
+-  (** [default] is [`Default]. *)
+-
+-  val delete : 'a result
+-  (** [delete] is [`Map None]. *)
+-
+-  val ret : 'a -> 'a result
+-  (** [ret v] is [`Map (Some v)]. *)
+-
+-  (** {1:mappers Mappers} *)
+-
+-  type t
+-  (** The type for abstract syntax tree mappers. *)
+-
+-  type 'a map = t -> 'a -> 'a filter_map
+-  (** The type for maps on values of type ['a]. *)
+-
+-  type 'a mapper = t -> 'a -> 'a result
+-  (** The type for mappers on values of type ['a].
+-
+-      This is what you specify. Return [`Default] if you are not
+-      interested in handling the given case. Use {!map_inline} or
+-      {!map_block} with the given mapper if you need to call the
+-      mapper recursively. *)
+-
+-  val make :
+-    ?inline_ext_default:Inline.t map -> ?block_ext_default:Block.t map ->
+-    ?inline:Inline.t mapper -> ?block:Block.t mapper -> unit -> t
+-  (** [make ?inline ?block ()] is a mapper using [inline] and [block]
+-      to map the abstract syntax tree. Both default to [fun _ _ -> `Default].
+-
+-      The mapper knows how to default the built-in abstract syntax
+-      tree and the built-in {{!extensions}extensions}. It maps
+-      them in document and depth-first order.
+-
+-      If you extend the abstract syntax tree you need to indicate how to default
+-      these new cases by providing [inline_ext_default] or
+-      [block_ext_default] functions. By default these functions raise
+-      [Invalid_argument]. *)
+-
+-  (** {1:mapping Mapping} *)
+-
+-  val map_inline : Inline.t map
+-  (** [map_inline m i] maps [i] with [m]. *)
+-
+-  val map_block : Block.t map
+-  (** [map_block m b] maps [b] with [m]. *)
+-
+-  val map_doc : t -> Doc.t -> Doc.t
+-  (** [map_doc m d] maps [Doc.block d] with [m]. If the document
+-      block maps to [None] is replaced by {!Block.empty}.
+-
+-      {b Warning unstable.} The following may change in the future.
+-      This function also maps the blocks present {!Block.Footnote.Def}
+-      label definitions but will not map inline or block data in
+-      {!Label.def} cases unknown to [Cmarkit]. If the block maps to
+-      [None] for the footnote it is replaced by {!Block.empty}.
+-
+-      Also note that if these label definitions were defined in [d]'s
+-      abstract syntax tree, they will also already be
+-      mapped in {!Block.Link_reference_definition} and
+-      {!Block.Ext_footnote_definition} cases. It is possible to collect
+-      these mapped definitions via {!Block.defs} on the resulting
+-      document's block. *)
+-
+-  (** {1:accessors Accessors} *)
+-
+-  val inline_mapper : t -> Inline.t mapper
+-  (** [inline m] is the inline mapper of [m]. *)
+-
+-  val block_mapper : t -> Block.t mapper
+-  (** [block m] is the block mapper of [m]. *)
+-
+-  val inline_ext_default : t -> Inline.t map
+-  (** [inline_ext_default m] is the inline extensions defaulter of [m] *)
+-
+-  val block_ext_default : t -> Block.t map
+-  (** [block_ext_default m] is the block extensions defaulter of [m]. *)
+-
+-  (** {1:example Example}
+-
+-      This example sets all code blocks of document [doc] without info string
+-      to [lang].
+-      {[
+-let set_unknown_code_block_lang ~lang doc =
+-  let open Cmarkit in
+-  let default = lang, Meta.none in
+-  let block m = function
+-  | Block.Code_block (cb, meta)
+-    when Option.is_none (Block.Code_block.info_string cb) ->
+-      let layout = Block.Code_block.layout cb in
+-      let code = Block.Code_block.code cb in
+-      let cb = Block.Code_block.make ~layout ~info_string:default code in
+-      Mapper.ret (Block.Code_block (cb, meta))
+-  | _ ->
+-      Mapper.default (* let the mapper thread the map *)
+-  in
+-  let mapper = Mapper.make ~block () in
+-  Mapper.map_doc mapper doc
+-]}
+-  *)
+-end
+-
+-(** Abstract syntax tree folders.
+-
+-    Folders help with pushing abstract syntax tree folds in every node
+-    with a minimal amount of code by defaulting the cases you don't handle.
+-    The default fold returns the accumulator unchanged on leaves and otherwise
+-    propagates the fold to all children.
+-
+-    See an {{!Folder.example}example}. *)
+-module Folder : sig
+-
+-  (** {1:results Fold results} *)
+-
+-  type 'a result = [ `Default (** Do the default fold *) | `Fold of 'a ]
+-  (** The type for folder results. The [`Default] case indicates the folder
+-      to perform the default fold. *)
+-
+-  val default : 'a result
+-  (** [default] is [`Default]. *)
+-
+-  val ret : 'a -> 'a result
+-  (** [ret v] is [`Fold v]. *)
+-
+-  (** {1:folders Folders} *)
+-
+-  type 'a t
+-  (** The type for abstract syntax tree folders with result values of type
+-      ['a]. *)
+-
+-  type ('a, 'b) fold = 'b t -> 'b -> 'a -> 'b
+-  (** The type for folds on values of type ['a]. *)
+-
+-  type ('a, 'b) folder = 'b t -> 'b -> 'a -> 'b result
+-  (** The type for folders on value of type ['a].
+-
+-      This is what you specify. Return [`Default] if you are not
+-      interested in handling the given case. Use {!fold_inline} or
+-      {!fold_block} with the given folder if you need to call the
+-      folder recursively. *)
+-
+-  val make :
+-    ?inline_ext_default:(Inline.t, 'a) fold ->
+-    ?block_ext_default:(Block.t, 'a) fold ->
+-    ?inline:(Inline.t, 'a) folder -> ?block:(Block.t, 'a) folder -> unit -> 'a t
+-  (** [make ?inline ?block ()] is a folder using [inline] and [block]
+-      to fold the abstract syntax tree. Both default to
+-      [fun _ _ _ -> `Default].
+-
+-      The folder knows how to default the built-in abstract syntax tree
+-      and the built-in {{!extensions}extensions}. It folds
+-      them in document and depth-first order.
+-
+-      If you extend the abstract syntax tree you need to indicate how
+-      to default these new cases by providing [inline_ext_default] or
+-      [block_ext_default] functions. By default these functions raise
+-      [Invalid_argument]. *)
+-
+-  (** {1:folding Folding} *)
+-
+-  val fold_inline : 'a t -> 'a -> Inline.t -> 'a
+-  (** [fold_inline f acc i] folds [i] with [f] starting with [acc]. *)
+-
+-  val fold_block : 'a t -> 'a -> Block.t -> 'a
+-  (** [fold_block f acc b] folds [b] with [f] starting with [acc]. *)
+-
+-  val fold_doc : 'a t -> 'a -> Doc.t -> 'a
+-  (** [fold_doc f acc d] folds [Doc.block d] with [f] starting with [acc].
+-
+-      {b Warning.} Blocks present in [d]'s {!Doc.defs} is not folded
+-      over. Note however that if these definitions were defined by
+-      [d]'s abstract syntax tree, they will already have been folded
+-      over on {!Block.Link_reference_definition} and
+-      {!Block.Ext_footnote_definition} cases. *)
+-
+-  (** {1:acesssors Accessors} *)
+-
+-  val inline_folder : 'a t -> (Inline.t, 'a) folder
+-  (** [inline_folder f] is the inline folder of [f]. *)
+-
+-  val block_folder : 'a t -> (Block.t, 'a) folder
+-  (** [block_folder f] is the block folder of [f]. *)
+-
+-  val inline_ext_default : 'a t -> (Inline.t, 'a) fold
+-  (** [inline_ext_default f] is the inline extension defaulter of [f]. *)
+-
+-  val block_ext_default : 'a t -> (Block.t, 'a) fold
+-  (** [block_ext_default f] is the block extension defaulter of [f]. *)
+-
+-  (** {1:example Example}
+-
+-      This example collects the languages present in the code blocks
+-      of a document.
+-{[
+-let code_block_langs doc =
+-  let open Cmarkit in
+-  let module String_set = Set.Make (String) in
+-  let block m acc = function
+-  | Block.Code_block (cb, _) ->
+-      let acc = match Block.Code_block.info_string cb with
+-      | None -> acc
+-      | Some (info, _) ->
+-          match Block.Code_block.language_of_info_string info with
+-          | None -> acc
+-          | Some (lang, _) -> String_set.add lang acc
+-      in
+-      Folder.ret acc
+-  | _ ->
+-      Folder.default (* let the folder thread the fold *)
+-  in
+-  let folder = Folder.make ~block () in
+-  let langs = Folder.fold_doc folder String_set.empty doc in
+-  String_set.elements langs
+-]} *)
+-end
+-
+-(** {1:extensions Extensions}
+-
+-    For some documents, bare CommonMark just misses it. The extensions
+-    are here to make it hit the mark. To enable them use
+-    {!Doc.of_string} with [strict:false].
+-
+-    Please note the following:
+-    {ol
+-    {- There is no plan to provide an extension mechanism at the
+-       parsing level. A lot can already be achieved by using
+-       {{!Label.resolvers}reference resolvers},
+-       abusing code fences, post-processing the abstract syntax tree, or
+-       {{!Cmarkit_renderer.example}extending} the renderers.}
+-    {- In order to minimize dialects and extension interaction
+-       oddities, there is no plan to allow to selectively
+-       enable extensions.}
+-    {- If one day the CommonMark specification standardizes a set
+-       of extensions. [Cmarkit] will support those.}
+-    {- In the short term, there is no plan to support more extensions than
+-       those that are listed here.}}
+-
+-    {2:ext_strikethrough Strikethrough}
+-
+-    According to {{:https://pandoc.org/MANUAL.html#strikeout}[pandoc]}.
+-
+-    {v Strikethrough your ~~perfect~~ imperfect thoughts. v}
+-
+-    Inline text delimited between two [~~] gets into an
+-    {!Inline.extension-Ext_strikethrough} node.
+-
+-    The text delimited by [~~] cannot start or end with
+-    {{:https://spec.commonmark.org/0.31.2/#unicode-whitespace-character}
+-    Unicode whitespace}. When a closer can close multiple openers, the
+-    neareast opener is closed. Strikethrough inlines can be nested.
+-
+-    {2:ext_math Math}
+-
+-    According to a mix of
+-    {{:https://pandoc.org/MANUAL.html#extension-tex_math_dollars}
+-    [pandoc]}, {{:https://docs.gitlab.com/ee/user/markdown.html#math}GLFM},
+-    {{:https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/writing-mathematical-expressions}GFM}.
+-
+-    {3:ext_math_inline Inline math}
+-
+-    {v This is an inline $\sqrt(x - 1)$ math expression. v}
+-
+-    Inline text delimited between [$] gets into an
+-    {!Inline.extension-Ext_math_span} node.
+-
+-    The text delimited by [$] cannot start and end with
+-    {{:https://spec.commonmark.org/0.31.2/#unicode-whitespace-character}
+-    Unicode whitespace}. Inline math cannot be nested, after an opener
+-    the nearest (non-escaped) closing delimiter matches. Otherwise it
+-    is parsed in essence like a
+-    {{:https://spec.commonmark.org/0.31.2/#code-spans}code span}.
+-
+-    {3:ext_math_display Display math}
+-
+-    {v
+-It's better to get that $$ \left( \sum_{k=1}^n a_k b_k \right)^2 $$
+-on its own line. A math block may also be more convenient:
+-
+-```math
+-\left( \sum_{k=1}^n a_k b_k \right)^2 < \Phi
+-```
+-v}
+-
+-    Inline text delimited by [$$] gets into a
+-    {!Inline.extension-Ext_math_span} with the
+-    {!Inline.Math_span.display} property set to [true]. Alternatively
+-    code blocks whose
+-    {{!Block.Code_block.language_of_info_string}language} is [math]
+-    get into in {!Block.Ext_math_block} blocks.
+-
+-    In contrast to [$], the text delimited by [$$] can start and end
+-    with whitespace, however it can't contain a blank line. Display
+-    math cannot be nested, after an opener the nearest (non-escaped)
+-    closing delimiter matches. Otherwise it's parsed in essence like
+-    a {{:https://spec.commonmark.org/0.31.2/#code-spans}code span}.
+-
+-    {2:ext_list_task_items List task items}
+-
+-    According to a mix of
+-    {{:https://github.com/mity/md4c/blob/master/test/tasklists.txt}md4c},
+-    {{:https://docs.gitlab.com/ee/user/markdown.html#task-lists}GLFM},
+-    {{:https://github.github.com/gfm/#task-list-item}GFM} and personal
+-    ad-hoc brewery.
+-
+-{v
+-* [ ] That's unchecked.
+-* [x] That's checked.
+-* [~] That's cancelled.
+-v}
+-
+-    If a list item starts with up to three space, followed by followed
+-    by [\[], a single Unicode character, [\]] and a space (the space
+-    can be omitted if the line is empty, but subsequent indentation
+-    considers there was one). The Unicode character gets stored in
+-    {!Block.List_item.ext_task_marker} and counts as one column
+-    regardless of the character's render width. The task marker
+-    including the final space is considered part of the list marker as
+-    far as subsequent indentation is concerned.
+-
+-    The Unicode character indicates the status of the task. That's up
+-    to the client but the function
+-    {!Block.List_item.task_status_of_task_marker} which is used by the
+-    built-in renderers makes the following choices:
+-
+-    {ul
+-    {- Unchecked: [' '] (U+0020).}
+-    {- Checked: ['x'] (U+0078), ['X'] (U+0058), ['✓'] (U+2713, CHECK MARK),
+-       ['✔'] (U+2714, HEAVY CHECK MARK), ['𐄂'] (U+10102, AEGEAN CHECK MARK),
+-       ['🗸'] (U+1F5F8, LIGHT CHECK MARK).}
+-    {- Cancelled: ['~'] (U+007E).}
+-    {- Other: any other character, interpretation left to clients or
+-       renderers (built-in ones equate it with done).}}
+-
+-    {2:ext_tables Tables}
+-
+-    According to {{:https://htmlpreview.github.io/?https://github.com/jgm/djot/blob/master/doc/syntax.html#pipe-table}djot}.
+-
+-{v
+-| # |      Name | Description           |                    Link |
+-|:-:|----------:|:----------------------|------------------------:|
+-| 1 |     OCaml | The OCaml website     |     <https://ocaml.org> |
+-| 2 |   Haskell | The Haskell website   |   <https://haskell.org> |
+-| 3 |       MDN | Web dev docs | <https://developer.mozilla.org/> |
+-| 4 | Wikipedia | The Free Encyclopedia | <https://wikipedia.org> |
+-v}
+-
+-    A table is a sequence of rows, each row starts and ends with a
+-    (non-escaped) pipe [|] character. The first row can't be indented
+-    by more than three spaces of indentation, subsequent rows can be
+-    arbitrarily indented. Blanks after the final pipe are allowed.
+-
+-    Each row of the table contains cells separated by (non-escaped)
+-    pipe [|] characters. Pipes embedded in inlines constructs do not
+-    count as separators (the parsing strategy is to parse the row as
+-    an inline, split the result on the [|] present in {e toplevel}
+-    text nodes and strip initial and trailing blanks in cells). The
+-    number of [|] separators plus 1 determines the number of columns
+-    of a row. The number of columns of a table is the greatest number
+-    of columns of its rows.
+-
+-    A separator line is a row in which every cell content is made only
+-    of one or more [-] optionally prefixed and suffixed by [:]. These
+-    rows are not data, they indicate alignment of data in their cell
+-    for subsequent rows (multiple separator lines in a single table
+-    are allowed) and that the previous line (if any) was a row of
+-    column headers. [:-] is left aligned [-:] is right aligned, [:-:]
+-    is centered. If there's no alignement specified it's left
+-    aligned.
+-
+-    Tables are stored in {!Block.extension-Ext_table} nodes.
+-
+-    {2:ext_footnotes Footnotes}
+-
+-    According to {{:https://htmlpreview.github.io/?https://github.com/jgm/djot/blob/master/doc/syntax.html#footnotes}djot} for the footnote contents.
+-
+-{v
+-This is a footnote in history[^1] with mutiple references[^1].
+-Footnotes are not [very special][^1] references.
+-
+- [^1]: Footnotes can have
+-lazy continuation lines and multiple paragraphs.
+-
+-  If you start one column after the left bracket, blocks still get
+-  into the footnote.
+-
+- But this is no longer the footnote.
+-v}
+-
+-    Footnotes go through the label resolution mecanism and share the
+-    same namespace as link references (including the [^]). They end up
+-    being defined in the {!Doc.defs} as {!Block.Footnote.Def}
+-    definitions. Footnote references are simply made by using
+-    {!Inline.extension-Link} with the corresponding labels.
+-
+-    {3:ext_footnote_def Definition}
+-
+-    A footnote definition starts with a (single line)
+-    {{:https://spec.commonmark.org/0.31.2/#link-label}link label}
+-    followed by [:]. The label must start with a [^]. Footnote labels
+-    go through the label {{!Label.resolvers}resolution} mechanism.
+-
+-    All subsequent lines indented one column further than the start of
+-    the label (i.e. starting on the [^]) get into the footnote. Lazy
+-    continuation lines are supported.
+-
+-    The result is stored in the document's {!Doc.defs} in
+-    {!Block.Footnote.Def} cases and it's position in the documentation
+-    witnessed by a {!Block.extension-Ext_footnote_definition} node which
+-    is kept for layout.
+-
+-    {3:ext_footnote_ref References}
+-
+-    Footnote references are simply reference links with the footnote
+-    label. Linking text on footnotes is allowed. Shortcut and
+-    collapsed references to footnotes are rendered specially by
+-    {!Cmarkit_html}. *)
+-
+
+===== cmarkit_base.mli meaningful diff lines: 388 =====
+--- old/cmarkit_base.mli
++++ new/cmarkit_base.mli
+@@ -1,385 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Low-level internal tools. *)
+-
+-(** Heterogeneous dictionaries.
+-
+-    Used by {!Cmarkit.Meta}. *)
+-module Dict : sig
+-  type 'a key
+-  val key : unit -> 'a key
+-  type t
+-  val empty : t
+-  val mem : 'a key -> t -> bool
+-  val add : 'a key -> 'a -> t -> t
+-  val tag : unit key -> t -> t
+-  val remove : 'a key -> t -> t
+-  val find : 'a key -> t -> 'a option
+-end
+-
+-(** Text locations.
+-
+-   See {!Cmarkit.Textloc} for documentation. *)
+-module Textloc : sig
+-  type fpath = string
+-  val file_none : fpath
+-
+-  type byte_pos = int
+-  val byte_pos_none : byte_pos
+-
+-  type line_num = int
+-  val line_num_none : line_num
+-
+-  type line_pos = line_num * byte_pos
+-  val line_pos_first : line_pos
+-  val line_pos_none : line_pos
+-
+-  type t
+-  val none : t
+-  val v :
+-    file:fpath -> first_byte:byte_pos -> last_byte:byte_pos ->
+-    first_line:line_pos -> last_line:line_pos -> t
+-
+-  val file : t -> fpath
+-  val first_byte : t -> byte_pos
+-  val last_byte : t -> byte_pos
+-  val first_line : t -> line_pos
+-  val last_line : t -> line_pos
+-  val is_none : t -> bool
+-  val is_empty : t -> bool
+-  val equal : t -> t -> bool
+-  val compare : t -> t -> int
+-  val set_first : t -> first_byte:byte_pos -> first_line:line_pos -> t
+-  val set_last : t -> last_byte:byte_pos -> last_line:line_pos -> t
+-  val to_first : t -> t
+-  val to_last : t -> t
+-  val before : t -> t
+-  val after : t -> t
+-  val span : t -> t -> t
+-  val reloc : first:t -> last:t -> t
+-  val pp_ocaml : Format.formatter -> t -> unit
+-  val pp_gnu : Format.formatter -> t -> unit
+-  val pp : Format.formatter -> t -> unit
+-  val pp_dump : Format.formatter -> t -> unit
+-end
+-
+-(** Node metadata.
+-
+-   See {!Cmarkit.Meta} for documentation. *)
+-module Meta : sig
+-  type id = int
+-  type t
+-
+-  val none : t
+-  val make : ?textloc:Textloc.t -> unit -> t
+-  val id : t -> id
+-
+-  val textloc : t -> Textloc.t
+-  val with_textloc : keep_id:bool -> t -> Textloc.t -> t
+-
+-  val equal : t -> t -> bool
+-  val compare : t -> t -> int
+-  val is_none : t -> bool
+-
+-  type 'a key
+-  val key : unit -> 'a key
+-  val mem : 'a key -> t -> bool
+-  val add : 'a key -> 'a -> t -> t
+-  val tag : unit key -> t -> t
+-  val remove : 'a key -> t -> t
+-  val find : 'a key -> t -> 'a option
+-end
+-
+-type line_span =
+-  { line_pos : Textloc.line_pos;
+-    first : Textloc.byte_pos;
+-    last : Textloc.byte_pos }
+-(** The type for line spans. A line position, the first and last
+-    bytes of the span. If the former is greater than the latter,
+-    the span is empty. *)
+-
+-type line_start = Textloc.byte_pos
+-(** The type for denoting a line start inside
+-    a CommonMark container (i.e. may not match the text line's first
+-    character). *)
+-
+-type rev_spans = (line_start * line_span) list
+-(** A reversed list of line spans, tupled with the byte position on
+-    where the line starts (inside a CommonMark container).  The
+-    [line_start] is the start of line in the container, the
+-    [line_span] has the actual data. The characters in the
+-    \[[line_start];[line_span.first - 1]\] are blanks. *)
+-
+-type 'a next_line = 'a -> ('a * line_span) option
+-(** The type for getting a new line of input. This is used by certain
+-    multi-line matchers (e.g. raw HTML).  *)
+-
+-(** {1:ascii US-ASCII matching} *)
+-
+-(** US-ASCII matching. *)
+-module Ascii : sig
+-  val is_control : char -> bool
+-  val is_letter : char -> bool
+-  val is_upper : char -> bool
+-  val is_lower : char -> bool
+-  val is_digit : char -> bool
+-  val is_hex_digit : char -> bool
+-  val hex_digit_to_int : char -> int
+-  val is_alphanum : char -> bool
+-  val is_white : char -> bool
+-  val is_punct : char -> bool
+-  val is_blank : char -> bool
+-  val caseless_starts_with : prefix:string -> string -> bool
+-end
+-
+-(** {1:uchar Unicode matching} *)
+-
+-val prev_uchar : string -> first:int -> before:int -> Uchar.t
+-(** [prev_uchar s ~first ~before] is the first Unicode character before
+-    byte position [before] in the range \[[first];[before-1]\]. If
+-    [before <= first], U+0020 is returned (a Unicode whitespace character). *)
+-
+-val next_uchar : string -> last:int -> after:int -> Uchar.t
+-(** [next_uchar s ~last ~after] is the next Unicode character after
+-    byte position [after] in the range \[[after+1];[last]\]. If [after
+-    >= last], U+0020 is returned (a Unicode whitespace character). *)
+-
+-(** {1:content Textual content} *)
+-
+-(** Textual content.
+-
+-    Ensures UTF-8 validity, unescapes, resolves numeric and named character
+-    references. *)
+-module Text : sig
+-  val utf_8_clean_unesc_unref :
+-    Buffer.t -> string -> first:int -> last:int -> string
+-  (** [utf_8_clean_unesc_unref b s ~first ~last] unescapes CommonMark
+-      escapes, resolves HTML entity and character references in the
+-      given span and replaces U+0000 and UTF-8 decoding errors by
+-      {!Uchar.rep}. [b] is used as scratch space.  If [last > first]
+-      or [first] and [last] are not valid indices of [s] is [""].  *)
+-
+-  val utf_8_clean_unref :
+-    Buffer.t -> string -> first:int -> last:int -> string
+-  (** [utf_8_clean_unref b s ~first ~last] is like
+-      {!utf_8_clean_unesc_unref} but does not unsescape. *)
+-
+-  val utf_8_clean_raw :
+-    ?pad:int -> Buffer.t -> string -> first:int -> last:int -> string
+-  (** [utf_8_clean_raw b s ~first ~last] replaces U+0000 and UTF-8
+-      decoding errors by {!Uchar.rep}. [b] is used as scratch space.
+-      [pad] (defaults to [0]) specifies a number of U+0020 spaces to prepend.
+-      If [last > first] or [first] and [last] are not valid indices of
+-      [s] is either [""] or the padded string. *)
+-end
+-
+-(** {1:result Result types} *)
+-
+-type indent = int
+-(** The type for indentation magnitude. *)
+-
+-type byte_pos = Textloc.byte_pos
+-(** The type for positions. *)
+-
+-type first = Textloc.byte_pos
+-(** The type for the first first byte position of a parsed construct. *)
+-
+-type last = Textloc.byte_pos
+-(** The type for the last byte position of a parsed construct. *)
+-
+-type next = Textloc.byte_pos
+-(** The type for a byte position after a parsed construct. The byte position
+-    may be invalid (end of input range) or on the newline. *)
+-
+-type heading_level = int
+-(** The type for heading levels. *)
+-
+-(** {1:blanks Newlines, runs, blanks and indents} *)
+-
+-val run_of : char:char -> string -> last:byte_pos -> start:byte_pos -> last
+-(** [run_of ~char s ~last ~start] is the last byte position of a
+-    consecutive run of [char] in the range \[[start];[last]\] or
+-    [start - 1] if [start] is not [char]. *)
+-
+-val first_non_blank : string -> last:byte_pos -> start:byte_pos -> byte_pos
+-(** [first_non_blank s ~last ~start] is the first byte position in the
+-    range \[[start];[last]\] that is not blank and [last + 1] if there
+-    is none. *)
+-
+-val first_non_blank_in_span : string -> line_span -> byte_pos
+-(** [first_non_blank_in_span s span] is
+-    [first_non_blank s ~last:span.last ~start:span.first]. *)
+-
+-val last_non_blank : string -> first:byte_pos -> start:byte_pos -> byte_pos
+-(** [last_non_blank s ~first ~start] is the last position in the
+-    range \[[first];[start]\] that is non blank and [first - 1] if
+-    there is none. *)
+-
+-val rev_drop_spaces : string -> first:byte_pos -> start:byte_pos -> byte_pos
+-(** [rev_drop_spaces s ~first ~start] is the last position in the
+-    range \[[first];[start]\] that is not U+0020 and [first - 1] if
+-    there is none. *)
+-
+-val first_non_blank_over_nl :
+-  next_line: 'a next_line -> string -> 'a -> line:line_span -> start:int ->
+-  [ `None
+-  | `This_line of byte_pos
+-  | `Next_line of 'a * line_span * byte_pos ]
+-(** [first_non_blank_over_nl ~next_line s ~line ~start] is the first
+-    byte position starting with [start] that is not blank in [line] or
+-    on the next line as determined by [next_line]. Returns [`None] if
+-    there is no such position. *)
+-
+-val first_non_escaped_char :
+-  char -> string -> last:byte_pos -> start:byte_pos -> byte_pos
+-(** [first_non_escaped_char c s ~last ~start] is the first byte position
+-    in the range \[[start];[last]\] that has [c] unescaped and [last + 1]
+-    if there is none. *)
+-
+-(** {1:autolinks Autolinks} *)
+-
+-val autolink_email : string -> last:byte_pos -> start:byte_pos -> last option
+-(** [autolink_email s ~last ~start] matches an email autolink starting at
+-    [start] in the range \[[start];[last]\] (assumed on the same line). *)
+-
+-val autolink_uri : string -> last:byte_pos -> start:byte_pos -> last option
+-(** [autolink_uri s ~last ~start] matches an URI autolink starting at
+-    [start] in the range \[[start];[last]\] (assumed on the same line). *)
+-
+-(** {1:raw_html Raw HTML} *)
+-
+-val raw_html :
+-  next_line:'a next_line -> string -> 'a -> line:line_span -> start:byte_pos ->
+-  ('a * line_span * rev_spans * last) option
+-(** [raw_html ~next_line s lines ~line ~start] matches raw HTML on
+-    line [line] starting at [start]. [next_line] is used to get new
+-    lines on [lines]. Returns [Some (lines, last_line, spans,
+-    last_byte)] with [lines] the lines after consuming the raw HTML,
+-    [last_line] the line where it stops [spans] the byte ranges of [s]
+-    that make up the raw HTML in reverse order and [last_byte] the
+-    last byte included in it (guaranteed to be on [last_line]). *)
+-
+-(** {1:link Links} *)
+-
+-val link_destination :
+-  string -> last:byte_pos -> start:byte_pos -> (bool * first * last) option
+-(** [link_destination s ~last ~start] matches a link destination
+-    starting at [start] in the range \[[start];[last]\] (assumed on
+-    the same line). This is [Some (delimited, first, last)] with the
+-    data in \[[first];[last]\] the destination data. [delimited] is
+-    [true] if [first-1] is '<' and [last + 1] is '>'. *)
+-
+-val link_title :
+-  next_line:'a next_line -> string -> 'a -> line:line_span -> start:byte_pos ->
+-  ('a * line_span * rev_spans * last) option
+-(** [link_title ~next_line s lines ~line ~last] is a link title on line [line]
+-    starting at [start]. Returns [Some (lines, last_line, spans, last)] with
+-    [lines] the lines after consuming the title, [last_line] the line where
+-    it stops, [spans] the byte ranges of [s] that make up the title in reverse
+-    order, [last] is on the closing delimiter and guaranteed to be on
+-    [last_line]. *)
+-
+-val link_label :
+-  Buffer.t -> next_line:'a next_line -> string -> 'a -> line:line_span ->
+-  start:byte_pos -> ('a * line_span * rev_spans * last * string) option
+-(** [link_label buf ~next_line s lines ~line ~start] matches a link label
+-    on line [line] starting at [start]. The byte ranges have the label's
+-    content, the string is the normalized label. [buf] is used as scratch
+-    space. *)
+-
+-(** {1:leaf_block Leaf blocks}
+-
+-    Unless otherwise noted [start] is always after leading blanks. *)
+-
+-type html_block_end_cond =
+-  [ `End_str of string | `End_cond_1 | `End_blank | `End_blank_7 ]
+-(** The type for HTML block end conditions. *)
+-
+-type line_type =
+-| Atx_heading_line of heading_level * byte_pos (* after # *) * first * last
+-| Blank_line
+-| Block_quote_line
+-| Fenced_code_block_line of first * last * (first * last) option
+-| Html_block_line of html_block_end_cond
+-| Indented_code_block_line
+-| List_marker_line of ([ `Ordered of int * char | `Unordered of char ] * last)
+-| Paragraph_line
+-| Setext_underline_line of heading_level * last
+-| Thematic_break_line of last
+-| Ext_table_row of last
+-| Ext_footnote_label of rev_spans * last * string
+-| Nomatch (* built-in [None] to avoid option allocs *)
+-
+-val thematic_break : string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [thematic_break s ~last ~start] matches a thematic break in the range
+-    in the range \[[start];[last]\]. The returned position is the last
+-    non-blank. *)
+-
+-val atx_heading :
+-  string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [atx_heading s ~first ~last] is an ATX heading in the range
+-    \[[start];[last]\]. *)
+-
+-val setext_heading_underline :
+-  string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [setext_heading_underline s ~last ~start] is a setext heading
+-    underline in the range \[[start];[last]\]. The returned position
+-    is the last underline char. *)
+-
+-val fenced_code_block_start :
+-  string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [fenced_code_block_start s ~last ~start] is the start of a fenced
+-    code block line in the range \[[start];[last]\]. The first span is
+-    the fence and the second one is the info string (if any). *)
+-
+-val fenced_code_block_continue :
+-  fence:char * int -> string -> last:byte_pos -> start:byte_pos ->
+-  [ `Close of first * last | `Code ]
+-(** [fenced_code_block_continue ~fence s ~last ~start] indicates
+-    whether the fence code continues or closes in the the range
+-    \[[start];[last]\] given the opening [open] which indicates the
+-    indent, fence char and number of fence chars. *)
+-
+-val html_block_start :
+-  string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [html_block_start s ~last ~start] matches the start of an HTML
+-    block starting at [start] in the range \[[start];[last]\] and on
+-    success returns the condition to end it. *)
+-
+-val html_block_end :
+-  end_cond:html_block_end_cond -> string -> last:byte_pos -> start:byte_pos ->
+-  bool
+-(** [html_block ~end_code s ~last ~start] is [true] if the HTML block
+-    end with [end_code] in the the range \[[start];[last]\] *)
+-
+-val ext_table_row : string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [ext_table s ~last ~start] matches a table row in the range
+-    \[[start];[last]\]. The returned position is the rightmost [|]. *)
+-
+-val ext_footnote_label :
+-  Buffer.t -> string -> line_pos:Textloc.line_pos -> last:byte_pos ->
+-  start:byte_pos -> line_type
+-(** [ext_footnote_label s ~last ~start] matches a footnote label the range
+-    \[[start];[last]\]. The returned position is the rightmost [:].
+-    This remains on the same line. *)
+-
+-val could_be_link_reference_definition :
+-  string -> last:byte_pos -> start:byte_pos -> bool
+-(** [could_be_link_reference_definition s ~last ~start] is [true] if
+-    in the range \[[start];[last]\] could hold a link reference definition. *)
+-
+-(** {1:container Container blocks} *)
+-
+-val list_marker :
+-  string -> last:byte_pos -> start:byte_pos -> line_type
+-(** [list_marker s ~last ~start] is a list marker in the range
+-    \[[start];[last]\]. This checks there's at least one space
+-    following unless the item is empty. *)
+-
+-val ext_task_marker :
+-  string -> last:byte_pos -> start:byte_pos -> (Uchar.t * last) option
+-(** [ext_task_marker s ~last ~start] is a list task item marker in the
+-    range \[[start];[last]\]. *)
+-
+
+===== cmarkit_commonmark.mli meaningful diff lines: 252 =====
+--- old/cmarkit_commonmark.mli
++++ new/cmarkit_commonmark.mli
+@@ -1,249 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2023 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Rendering CommonMark to CommonMark.
+-
+-    Generates CommonMark. If your document was parsed with
+-    [layout:true], it preserves most of the source layout on output.
+-    This won't be perfect, make sure you understand the
+-    {{!layout}details} before reporting issues.
+-
+-    See {{!page-index.quick}an example}.
+-
+-    {b Warning.} Rendering outputs are unstable. They may be tweaked
+-    even between minor versions of the library. *)
+-
+-(** {1:rendering Rendering} *)
+-
+-val of_doc : Cmarkit.Doc.t -> string
+-(** [of_doc d] is a CommonMark document for [d]. See {!val-renderer} for
+-    more details. *)
+-
+-(** {1:renderer Renderer} *)
+-
+-val renderer : unit -> Cmarkit_renderer.t
+-(** [renderer ()] is the default CommonMark renderer. This renders
+-    the strict CommonMark abstract syntax tree and the supported
+-    Cmarkit {{!Cmarkit.extensions}extensions}.
+-
+-    The inline, block and document renderers always return
+-    [true]. Unknown block and inline values are rendered by an HTML
+-    comment (as permitted by the CommonMark specification).
+-
+-    See {{!Cmarkit_renderer.example}this example} to extend or
+-    selectively override the renderer. *)
+-
+-(** {1:render Render functions}
+-
+-    Only useful if you extend the renderer. *)
+-
+-(** {2:indents Newlines and indentation} *)
+-
+-val newline : Cmarkit_renderer.context -> unit
+-(** [newline c] starts a new line, except on the first call on [c] which is
+-    a nop. *)
+-
+-type indent =
+-[ `I of int (** Identation by given amount. *)
+-| `L of int * string * int * Uchar.t option
+-   (** Indent before, list marker, indent after, list item task extension *)
+-| `Q of int (** Identation followed by a block quote marker and a space *)
+-| `Fn of int * Cmarkit.Label.t (** Indent before, label (footnote extension)*)]
+-(** The type for specifying block indentation. *)
+-
+-val push_indent : Cmarkit_renderer.context -> indent -> unit
+-(** [push_indent c i] pushes [i] on the current indentation of [c]. This
+-    does not render anything. *)
+-
+-val pop_indent : Cmarkit_renderer.context -> unit
+-(** [pop_indent c] pops the last indentation pushed on [c]. This
+-    does not render anything. *)
+-
+-val indent : Cmarkit_renderer.context -> unit
+-(** [indent i c] outputs current indentation on [c]. Note that [`L]
+-    and [`Fn] get replaced by an [`I] indent on subsequent lines, that
+-    is the list or foonote marker is output only once. *)
+-
+-(** {2:bslash Backslash escaping} *)
+-
+-module Char_set : Set.S with type elt = char
+-(** Sets of US-ASCII characters. *)
+-
+-val escaped_string :
+-  ?esc_ctrl:bool -> Cmarkit_renderer.context -> Char_set.t -> string -> unit
+-(** [escaped_string ?esc_ctrl c cs s] renders [s] on [c] with
+-    characters in [cs] backslash escaped. If [esc_ctrl] is [true]
+-    (default) {{:https://spec.commonmark.org/0.31.2/#ascii-control-character}
+-    ASCII control characters} are escaped to decimal escapes. *)
+-
+-val buffer_add_escaped_string :
+-  ?esc_ctrl:bool -> Buffer.t -> Char_set.t -> string -> unit
+-(** [buffer_add_escaped_string b cs s] is {!escaped_string} but
+-    appends to a buffer value. *)
+-
+-val escaped_text : Cmarkit_renderer.context -> string -> unit
+-(** [escaped_text c s] renders [s] on [c] trying to be smart about escaping
+-    Commonmark structural symbols for {!Cmarkit.Inline.extension-Text} inlines.
+-    We assume text can be anywhere in a sequence of inlines and in particular
+-    that it can start a line. This function also takes into account
+-    the existence of the {{!Cmarkit.extensions}extensions}.
+-
+-    As such we escape:
+-
+-    {ul
+-    {- These block markers: [-] [+] [_] [=] only if present at [s.[0]].}
+-    {- Only the first of runs of them: [#] [`]}
+-    {- Only the first of a run longer than 1: [~]
+-       ({{!Cmarkit.ext_strikethrough}strikethrough extension}).}
+-    {- [&] if followed by an US-ASCII letter or [#].}
+-    {- [!] if it is the last character of [s].}
+-    {- [.] or [)] only if preceeded by at most 9 digits to the start of text.}
+-    {- Everywhere, [*] [_] [\ ] [<] [>] [\[] [\]],
+-      {{:https://spec.commonmark.org/0.31.2/#ascii-control-character}
+-       ASCII control characters}, [$] ({{!Cmarkit.ext_math_inline}inline math
+-       extension}), [|] ({{!Cmarkit.ext_tables}table extension}) }} *)
+-
+-val buffer_add_escaped_text : Buffer.t -> string -> unit
+-(** [buffer_add_escaped_text b s] is {!escaped_text} but appends to
+-    a buffer value. *)
+-
+-(** {1:layout Source layout preservation}
+-
+-    The abstract syntax tree has a few block cases and data fields to
+-    represent the source document layout. This allows to update
+-    CommonMark documents without normalizing them too much when they
+-    are {{!Cmarkit.Doc.of_string}parsed} with [layout:true].
+-
+-    To keep things reasonably simple a few things are {b not} attempted like:
+-
+-    {ol
+-    {- Preserving entities and character references.}
+-    {- Preserving the exact line by line indentation layout of container
+-       blocks.}
+-    {- Preserving lazy continuation lines.}
+-    {- Keeping track of used newlines except for the first one.}
+-    {- Preserving layout source location information when it can be
+-       reconstructed from the document data source location.}}
+-
+-    In general we try to keep the following desirable properties
+-    for the abstract syntax tree definition:
+-
+-    {ol
+-    {- Layout information should not interfere with document data or
+-       be affected by it. Otherwise data updates also needs to update
+-       the layout data, which is error prone and unconvenient.}
+-    {- Abstract syntax trees resulting from the source document, from
+-       renders of the source document parsed with or without
+-       [layout:tree] should all render to the same HTML.}}
+-
+-    In practice CommonMark being not context free point 1. is not
+-    always achieved. In particular in {!Cmarkit.Inline.extension-Code_span} the
+-    number of delimiting backticks depends on the code content
+-    ({!Cmarkit.Inline.Code_span.of_string}, computes that for you).
+-
+-    The renderer performs almost no checks on the layout data. You
+-    should be careful if you fill these yourself since you could
+-    generate CommonMark that will be misinterpreted. Layout
+-    data of pristine nodes coming out of {!Cmarkit.Doc.of_string}, created
+-    with the {!Cmarkit.Inline} and {!Cmarkit.Block} constructors
+-    should not need your attention (respect their input constraints
+-    though).  *)
+-
+-(** {2:rendering_class Classifying renderings}
+-
+-    We say that a CommonMark render:
+-    {ul
+-    {- is {e correct}, if the result renders the same HTML
+-       as the source document. This can be checked with the
+-       [cmarkit] tool included in the distribution:
+-       {[
+-       cmarkit commonmark --html-diff mydoc.md
+-       ]}
+-       If a difference shows up, the rendering is said to be {e incorrect}.}
+-    {- {e round trips}, if the result is byte-for-byte equal to the
+-       source document. This can be checked with the [cmarkit] tool
+-       included in the distribution:
+-       {[
+-       cmarkit commonmark --diff mydoc.md
+-       ]}
+-       If a difference shows up, the rendering does not round trip but
+-       it may still be correct.}} *)
+-
+-(** {2:known_diffs Known correct differences}
+-
+-    In general lack of round trip is due to:
+-
+-    {ul
+-    {- Loss of layout on input (see above).}
+-    {- Eager escaping of CommonMark delimiters (the escape strategy
+-       is {{!escaped_text}here}).}
+-    {- Churn around blank lines which can be part of blocks without
+-       adhering to their structural convention.}}
+-
+-    Please do not report issues for differences that are due to the
+-    following:
+-
+-    {ol
+-    {- Source US-ASCII control characters in textual data render as decimal
+-       character references in the output.}
+-    {- Source entity and character references are lost during parsing and
+-       thus replaced by their definition in the output.}
+-    {- Source tab stop advances may be replaced by spaces in the output.}
+-    {- Source escaped characters may end up unescaped in the output.}
+-    {- Source unescaped characters may end up escaped in the output.}
+-    {- Source lazy continuation lines are made part of blocks in the output.}
+-    {- Source indented blank lines following indented code blocks
+-       lose four spaces of indentation (as per specification these are not
+-       part of the block).}
+-    {- Source unindented blank lines in indented code blocks are indented
+-       in the output.}
+-    {- Source fenced code block indentation is retained from the opening
+-       fence and used for the following lines in the output.}
+-    {- Source block quote indentation is retained from the first line
+-       and used for the following lines in the output. The optional space
+-       following the quotation mark ['>'] is made mandatory. }
+-    {- Source list item indentation is regularized, in particular blank lines
+-       will indent.}
+-    {- Source list item that start with an empty line get a space after
+-       their marker.}
+-    {- The newline used in the output is the one found in the rendered
+-      {!Cmarkit.Doc.t} value.}}
+-
+-    {e Simple} and {e implemented} round trip improvements to the
+-    renderer are welcome.
+-
+-    {2:known_incorrect Known incorrect renderings}
+-
+-    Please do not report issues incorrect renderings that are due to the
+-    following (and unlikely to be fixed):
+-
+-    {ol
+-    {- Use of entities and character references around structural
+-       CommonMark symbols can make things go wrong. These get resolved
+-       after inline parsing because they can't be used to stand for
+-       structural CommonMark symbols, however once they have been resolved they
+-       can interact with parsing. Here is an example:
+-       {[
+-         *emph&nbsp;*
+-       ]}
+-       It parses as emphasis. But if we render it to CommonMark
+-       non-breaking space renders as is and we get:
+-       {[
+-         *emph *
+-       ]}
+-       which no longer parses as emphasis.
+-
+-       Note in this particular case it is possible to do something
+-       about it by being smarter about the context when escaping. However
+-       there's a trade-off between renderer complexity and the (conjectured)
+-       paucity of these cases.}
+-    }
+-
+-    Otherwise, if you spot an incorrect rendering please report a minimal
+-    reproduction case.
+-
+-    {e Simple} and {e implemented} round trip improvements to the
+-    renderer are welcome.
+- *)
+-
+
+===== cmarkit_html.mli meaningful diff lines: 172 =====
+--- old/cmarkit_html.mli
++++ new/cmarkit_html.mli
+@@ -1,169 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Rendering CommonMark to HTML.
+-
+-    Generates HTML fragments, consult the
+-    {{!integration}integration notes} for requirements on the webpage.
+-
+-    See {{!page-index.quick}a quick example} and
+-    {{!page_frame}another one}.
+-
+-    {b Warning.} Rendering outputs are unstable, they may be tweaked
+-    even between minor versions of the library. *)
+-
+-(** {1:rendering Rendering} *)
+-
+-val of_doc : ?backend_blocks:bool -> safe:bool -> Cmarkit.Doc.t -> string
+-(** [of_doc ~safe d] is an HTML fragment for [d]. See {!renderer}
+-    for more details and documentation about rendering options. *)
+-
+-(** {1:renderers Renderers} *)
+-
+-val renderer : ?backend_blocks:bool -> safe:bool -> unit -> Cmarkit_renderer.t
+-(** [renderer ~safe ()] is the default HTML renderer. This renders the
+-    strict CommonMark abstract syntax tree and the supported Cmarkit
+-    {{!Cmarkit.extensions}extensions}.
+-
+-    The inline, block and document renderers always return
+-    [true]. Unknown block and inline values are rendered by an HTML
+-    comment.
+-
+-    The following options are available:
+-
+-    {ul
+-    {- [safe], if [true] {{!Cmarkit.Block.extension-Html_block}HTML blocks} and
+-       {{!Cmarkit.Inline.extension-Raw_html}raw HTML inlines} are discarded and
+-       replaced by an HTML comment in the output. Besides the URLs of
+-       autolinks, links and images that satisfy
+-       {!Cmarkit.Inline.Link.is_unsafe} are replaced by the empty string.
+-
+-       Using safe renderings is a good first step at preventing
+-       {{:https://en.wikipedia.org/wiki/Cross-site_scripting}XSS} from
+-       untrusted user inputs but you should rather post-process rendering
+-       outputs with a dedicated HTML sanitizer.}
+-    {- [backend_blocks], if [true], code blocks with language [=html]
+-       are written verbatim in the output (iff [safe] is [true]) and
+-       any other code block whose langage starts with [=] is
+-       dropped. Defaults to [false].}}
+-
+-    See {{!Cmarkit_renderer.example}this example} to extend or
+-    selectively override the renderer. *)
+-
+-val xhtml_renderer :
+-  ?backend_blocks:bool -> safe:bool -> unit -> Cmarkit_renderer.t
+-(** [xhtml_renderer] is like {!val-renderer} but explicitely closes
+-    empty tags to possibly make the output valid XML. Note that it
+-    still renders HTML blocks and inline raw HTML unless {!safe} is
+-    [true] (which also suppresses some URLs).
+-
+-    See {{!Cmarkit_renderer.example}this example} to extend or
+-    selectively override the renderer. *)
+-
+-(** {1:render Render functions}
+-
+-    Only useful if you extend the renderer. *)
+-
+-val safe : Cmarkit_renderer.context -> bool
+-(** [safe c] is [true] if a safe rendering is requested.
+-    See {!renderer} for more information. *)
+-
+-val html_escaped_uchar : Cmarkit_renderer.context -> Uchar.t -> unit
+-(** [html_escaped_uchar c u] renders the UTF-8 encoding of [u] on [c]
+-    with HTML markup delimiters [<] [>] [&] and ["] escaped
+-    to HTML entities (Single quotes ['] are not escaped use ["] to delimit your
+-    attributes). This also renders U+0000 to {!Uchar.rep}. *)
+-
+-val buffer_add_html_escaped_uchar : Buffer.t -> Uchar.t -> unit
+-(** [buffer_add_html_escaped_uchar] is {!html_escaped_uchar} but appends
+-    to a buffer value. *)
+-
+-val html_escaped_string : Cmarkit_renderer.context -> string -> unit
+-(** [html_escaped_string c s] renders string [s] on [c] with HTML
+-    markup delimiters [<], [>], [&], and ["] escaped to HTML
+-    entities (Single quotes ['] are not escaped, use ["] to delimit your
+-    attributes). *)
+-
+-val buffer_add_html_escaped_string : Buffer.t -> string -> unit
+-(** [buffer_add_html_escaped_string] is {!html_escaped_string} but appends
+-    to a buffer value. *)
+-
+-val pct_encoded_string : Cmarkit_renderer.context -> string -> unit
+-(** [pct_encoded_string c s] renders string [s] on [c] with everything
+-    percent encoded except [%] and the
+-    {{:https://datatracker.ietf.org/doc/html/rfc3986#section-2.3}
+-    [unreserved]},
+-    {{:https://datatracker.ietf.org/doc/html/rfc3986#section-2.2}
+-    [sub-delims]}
+-    and the {{:https://datatracker.ietf.org/doc/html/rfc3986#section-2.2}
+-    [gen-delims]}
+-    URI characters except brackets [\[] and [\]] (to match the [cmark] tool).
+-
+-    In other words only characters [%] [a-z] [A-Z] [0-9] [-] [.] [_] [~] [!]
+-    [$] [&] ['] [(] [)] [*] [+] [,] [;] [=] [:] [/] [?] [#] [@]
+-    are not percent-encoded.
+-
+-    {b Warning.} The function also replaces both [&] and ['] by their
+-    corresponding HTML entities, so you can't use this in a context
+-    that doesn't allow entities. Besides this assumes [s] may already
+-    have percent encoded bits so it doesn't percent encode [%], as such you
+-    can't use this as a general percent encode function. *)
+-
+-val buffer_add_pct_encoded_string : Buffer.t -> string -> unit
+-(** [buffer_add_pct_encoded_string b s] is {!pct_encoded_string} but
+-    appends to a buffer value. *)
+-
+-(** {1:integration HTML integration notes}
+-
+-    {2:code_blocks Code blocks}
+-
+-    If a language [lang] can be extracted from the info string of a
+-    code block with
+-    {!Cmarkit.Block.Code_block.language_of_info_string}, a
+-    [language-lang] class is added to the corresponding [code]
+-    element. If you want to highlight the syntax, adding
+-    {{:https://highlightjs.org/}highlight.js} to your page is an
+-    option.
+-
+-    {2:ids Heading identifiers}
+-
+-    Headings identifiers and anchors are added to the output whenever
+-    {!Cmarkit.Block.Heading.val-id} holds a value. If the identifier
+-    already exists it is made unique by appending ["-"] and the first
+-    number starting from 1 that makes it unique.
+-
+-    {2:math Maths}
+-
+-    If your document has {!Cmarkit.Inline.extension-Ext_math_span}
+-    inlines or {!Cmarkit.Block.extension-Ext_math_block} blocks, the
+-    default renderer outputs them in [\(], [\)] and
+-    [\\[], [\\]] delimiters. You should add
+-    {{:https://katex.org/}K{^A}T{_E}X} or
+-    {{:https://www.mathjax.org/}MathJax} in your page to let these
+-    bits be rendered by the typography they deserve.
+-
+-    {2:page_frame Page frame}
+-
+-    The default renderers only generate HTML fragments. You may
+-    want to add a page frame. For example:
+-{[
+-let html_doc_of_md ?(lang = "en") ~title ~safe md =
+-  let doc = Cmarkit.Doc.of_string md in
+-  let r = Cmarkit_html.renderer ~safe () in
+-  let buffer_add_doc = Cmarkit_renderer.buffer_add_doc r in
+-  let buffer_add_title = Cmarkit_html.buffer_add_html_escaped_string in
+-  Printf.kbprintf Buffer.contents (Buffer.create 1024)
+-{|<html lang="%s">
+-<head>
+-  <meta charset="utf-8">
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-  <title>%a</title>
+-</head>
+-<body>
+-%a</body>
+-</html>|}
+-    lang buffer_add_title title buffer_add_doc doc
+-]}
+-*)
+-
+
+===== cmarkit_latex.mli meaningful diff lines: 213 =====
+--- old/cmarkit_latex.mli
++++ new/cmarkit_latex.mli
+@@ -1,210 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Rendering CommonMark to L{^A}T{_E}X.
+-
+-    Generates L{^A}T{_E}X fragments, consult the {{!integration}
+-    integration notes} for requirements on the document.
+-
+-    See {{!page-index.quick}a quick example} and {{!doc_frame}another one}.
+-
+-    {b Warning.} Rendering outputs are unstable, they may be tweaked even
+-    between minor versions of the library. *)
+-
+-(** {1:rendering Rendering} *)
+-
+-val of_doc : ?backend_blocks:bool -> Cmarkit.Doc.t -> string
+-(** [of_doc d] is a L{^A}T{_E}X fragment for [d]. See {!val-renderer}
+-    for more details and documentation about rendering options. *)
+-
+-(** {1:renderer Renderer} *)
+-
+-val renderer : ?backend_blocks:bool -> unit -> Cmarkit_renderer.t
+-(** [renderer] is a default L{^A}T{_E}X renderer. This renders
+-    the strict CommonMark abstract syntax tree and the supported
+-    Cmarkit {{!Cmarkit.extensions}extensions}.
+-
+-    The inline, block and document renderers always return
+-    [true]. Unknown block and inline values are rendered by a
+-    L{^A}T{_E}X comment.
+-
+-    The following options are available:
+-
+-    {ul
+-    {- [backend_blocks], if [true], code blocks with language [=latex]
+-       are written verbatim in the output and any other code block whose
+-       langage starts with [=] is dropped. Defaults to [false].}}
+-
+-    See {{!Cmarkit_renderer.example}this example} to extend or
+-    selectively override the renderer. *)
+-
+-(** {1:render Render functions}
+-
+-    Only useful if you extend the renderer. *)
+-
+-val newline : Cmarkit_renderer.context -> unit
+-(** [newline c] starts a new line. Except on the first call on [c] which is
+-    a nop. *)
+-
+-val latex_escaped_uchar : Cmarkit_renderer.context -> Uchar.t -> unit
+-(** [latex_escaped_uchar c u] renders the UTF-8 encoding of [u] on [c]
+-    propertly escaped for L{^A}T{_E}X. That is the characters
+-    [&] [%] [$] [#] [_] [{] [}] [~] [^] [\ ]
+-    are escaped. This also renders U+0000 to {!Uchar.rep}. *)
+-
+-val buffer_add_latex_escaped_uchar : Buffer.t -> Uchar.t -> unit
+-(** [buffer_add_latex_escaped_uchar] is {!latex_escaped_uchar} but appends
+-    to a buffer value. *)
+-
+-val latex_escaped_string : Cmarkit_renderer.context -> string -> unit
+-(** [latex_escaped_string c s] renders string [s] on [c] with
+-    characters [&] [%] [$] [#] [_] [{] [}] [~] [^] [\ ] escaped. This
+-    also escapes U+0000 to {!Uchar.rep}. *)
+-
+-val buffer_add_latex_escaped_string : Buffer.t -> string -> unit
+-(** [buffer_add_latex_escaped_string] is {!latex_escaped_string}
+-    but acts on a buffer value. *)
+-
+-(** {1:integration L{^A}T{_E}X integration notes}
+-
+-    Along with the built-in [graphicx] package, the following
+-    L{^A}T{_E}X packages are needed to use the outputs of the default
+-    renderer:
+-{v
+-tlmgr install enumitem listings hyperref  # Required
+-tlmgr install ulem                        # Strikethrough extension
+-tlmgr install bera fontspec               # Optional
+-v}
+-    This means you should have at least the following in your
+-    document preamble:
+-{v
+-% Required
+-\usepackage{graphicx}
+-\usepackage{enumitem}
+-\usepackage{listings}
+-\usepackage{hyperref}
+-\usepackage[normalem]{ulem} % Strikethrough extension
+-
+-% Optional
+-\usepackage[scaled=0.8]{beramono} % A font for code blocks
+-\usepackage{fontspec}             % Supports more Unicode characters
+-v}
+-
+-    See the sections below for more details.
+-
+-    {2:char_encoding Character encoding}
+-
+-    The output is UTF-8 encoded.
+-    {{:https://tug.org/TUGboat/tb39-1/tb121ltnews28.pdf}It became} the
+-    the default encoding for L{^A}T{_E}X in 2018. But if you are using
+-    an older version a [\usepackage[utf8]{inputenc}] may be needed.
+-
+-    Using [xelatex] rather than [pdflatex] will not get stuck on missing
+-    glyphs.
+-
+-    {2:links Autolinks and links}
+-
+-    The {{:https://www.ctan.org/pkg/hyperref}[hyperref]} package is
+-    used to render links ([\href]) and autolink ([\url]). Link
+-    destination starting with a [#] are assumed to refer to
+-    {{!labels}section labels} and are rendered using the [\hyperref]
+-    macro, with the [#] chopped.
+-
+-    {2:images Images}
+-
+-    Images are inserted using the
+-    {{:https://ctan.org/pkg/graphicx}graphicx}'s package. Only
+-    images with relative URLs are supported, those that point
+-    to external ressources on the www are turned into links.
+-
+-    {2:labels Section labels}
+-
+-    Section labels are added to the output whenever
+-    {!Cmarkit.Block.Heading.val-id} holds a value. If the identifier
+-    already exists it is made unique by appending ["-"] and the first
+-    number starting from 1 that makes it unique. Also the character
+-    [_] seems problematic in labels even when escaped, we map it to [-]
+-    (if you know any better get in touch).
+-
+-    {2:lists Lists}
+-
+-    To support the starting point of ordereded lists without having to
+-    fiddle with [enumi] counters, the
+-    {{:https://www.ctan.org/pkg/enumitem}[enumitem]} package is used.
+-
+-    {2:code_blocks Code blocks}
+-
+-    If a language [lang] can be
+-    {{!Cmarkit.Block.Code_block.language_of_info_string}extracted}
+-    from a code block info string, the
+-    {{:https://www.ctan.org/pkg/listings}[listings]} package is used
+-    with the corresponding language in a [lstlisting] environment.
+-    Otherwise the built-in [verbatim] environment is used.
+-
+-    Note that the [listings] package has no definition for the [ocaml]
+-    language, the default renderings are a bit subpar and
+-    break on character literals with double quotes. This improves things:
+-{v
+-\lstset{
+-  columns=[c]fixed,
+-  basicstyle=\small\ttfamily,
+-  keywordstyle=\bfseries,
+-  upquote=true,
+-  commentstyle=\slshape,
+-  breaklines=true,
+-  showstringspaces=false}
+-
+-\lstdefinelanguage{ocaml}{language=[objective]caml,
+-   % Fixes double quotes in char literals
+-   literate={'"'}{\textquotesingle "\textquotesingle}3
+-            {'\\"'}{\textquotesingle \textbackslash"\textquotesingle}4,
+-}
+-v}
+-
+-   {2:doc_frame Document frame}
+-
+-   The default renderer only generates L{^A}T{_E}X fragments. You
+-   may want to add a document frame. For example:
+-{[
+-let latex_doc_of_md ?(title = "") md =
+-  let doc = Cmarkit.Doc.of_string md in
+-  let r = Cmarkit_latex.renderer () in
+-  let buffer_add_doc = Cmarkit_renderer.buffer_add_doc r in
+-  let buffer_add_title = Cmarkit_latex.buffer_add_latex_escaped_string in
+-  let maketitle = if title = "" then "" else {|\maketitle|} in
+-  Printf.kbprintf Buffer.contents (Buffer.create 1024)
+-{|\documentclass{article}
+-
+-\usepackage{graphicx}
+-\usepackage{enumitem}
+-\usepackage{listings}
+-\usepackage{hyperref}
+-\usepackage[normalem]{ulem}
+-\usepackage[scaled=0.8]{beramono}
+-\usepackage{fontspec}
+-
+-\lstset{
+-  columns=[c]fixed,
+-  basicstyle=\small\ttfamily,
+-  keywordstyle=\bfseries,
+-  upquote=true,
+-  commentstyle=\slshape,
+-  breaklines=true,
+-  showstringspaces=false}
+-
+-\lstdefinelanguage{ocaml}{language=[objective]caml,
+-  literate={'"'}{\textquotesingle "\textquotesingle}3
+-            {'\\"'}{\textquotesingle \textbackslash"\textquotesingle}4,
+-}
+-
+-\title{%a}
+-\begin{document}
+-%s
+-%a
+-\end{document}|} buffer_add_title title maketitle buffer_add_doc doc
+-]}
+-
+-Ignore this: ".
+-*)
+-
+
+===== cmarkit_renderer.mli meaningful diff lines: 262 =====
+--- old/cmarkit_renderer.mli
++++ new/cmarkit_renderer.mli
+@@ -1,259 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Renderer abstraction.
+-
+-    Stateful renderer abstraction to render documents in {!Stdlib.Buffer.t}
+-    values.
+-
+-    {b Note.} This is a low-level interface. For quick and standard
+-    renderings see {!Cmarkit_html.of_doc}, {!Cmarkit_latex.of_doc} and
+-    {!Cmarkit_commonmark.of_doc}. If you want to extend them,
+-    see {{!example}this example}. *)
+-
+-(** {1:rendering Rendering} *)
+-
+-type t
+-(** The type for renderers. *)
+-
+-val doc_to_string : t -> Cmarkit.Doc.t -> string
+-(** [doc_to_string r d] renders document [d] to a string using renderer [r]. *)
+-
+-val buffer_add_doc : t -> Buffer.t -> Cmarkit.Doc.t -> unit
+-(** [buffer_add_doc r b d] renders document [d] on buffer [b] using
+-    renderer [r]. *)
+-
+-(** {1:renderers Renderers} *)
+-
+-type context
+-(** The type for rendering contexts, holds a renderer, a
+-    {!Stdlib.Buffer.t} value to act on and rendering state. *)
+-
+-type inline = context -> Cmarkit.Inline.t -> bool
+-(** The type for inline renderers.
+-
+-    Return [false] if you are not interested in rendering the given
+-    inline. Use {!Context.inline} and {!Context.block} on the given
+-    context if you need to invoke the renderer recursively. *)
+-
+-type block = context -> Cmarkit.Block.t -> bool
+-(** The type for block renderers.
+-
+-    Return [false] if you are not interested in rendering the given
+-    block. Use {!Context.inline} and {!Context.block} with the given
+-    context if you need to invoke the renderer recursively. *)
+-
+-type doc = context -> Cmarkit.Doc.t -> bool
+-(** The type for document renderers.
+-
+-    Return [false] if you are not interested in rendering the given
+-    document. Use {!Context.inline}, {!Context.block} and {!Context.doc}
+-    with the given context if you need to invoke the renderer recursively. *)
+-
+-val make :
+-  ?init_context:(context -> Cmarkit.Doc.t -> unit) ->
+-  ?inline:inline -> ?block:block -> ?doc:doc -> unit -> t
+-(** [make ?init_context ?inline ?block ?doc ()] is a renderer using
+-    [inline], [block], [doc] to render documents. They all default to
+-    [(fun _ _ -> false)], which means that by default they defer to
+-    next renderer (see {!compose}).
+-
+-    [init_context] is used to initialize the context for the renderer
+-    before a document render. It defaults to [fun _ _ -> ()]. *)
+-
+-val compose : t -> t -> t
+-(** [compose g f] renders first with [f] and if a renderer returns [false],
+-    falls back on its counterpart in [g].
+-
+-    The {!init_context} of the result calls [g]'s initialization
+-    context function first, followed by the one of [f]. This means
+-    [f]'s initialization function can assume the context is already
+-    setup for [g]. *)
+-
+-(** {2:accessors Accessors}
+-
+-    Normally you should not need these but you may want to peek
+-    into other renderers. *)
+-
+-val init_context : t -> (context -> Cmarkit.Doc.t -> unit)
+-(** [init_context r] is the context initalization function for [r]. *)
+-
+-val inline : t -> inline
+-(** [inline r] is the inline renderer of [r]. *)
+-
+-val block : t -> block
+-(** [block_renderer r] is the block renderer of [r]. *)
+-
+-val doc : t -> doc
+-(** [doc_renderer r] is the documentation renderer of [r]. *)
+-
+-(** {1:context Rendering contexts} *)
+-
+-(** Rendering contexts. *)
+-module Context : sig
+-
+-  (** {1:contexts Contexts} *)
+-
+-  type renderer := t
+-
+-  type t = context
+-  (** The type for rendering contexts. *)
+-
+-  val make : renderer -> Buffer.t -> t
+-  (** [make r b] is a context using renderer [r] to render documents
+-      on buffer [b].
+-
+-      The renderer [r] must be able to handle any inline, block and
+-      document values (i.e. its renderers should always return [true])
+-      otherwise [Invalid_argument] may raise on renders.
+-
+-      This means the last renderer you {{!compose}compose with} should
+-      always have catch all cases returning [true]; after possibly
+-      indicating in the output that something was missed. The built-in
+-      renderers {!Cmarkit_commonmark.val-renderer},
+-      {!Cmarkit_html.val-renderer} and {!Cmarkit_latex.val-renderer}
+-      do have these catch all cases. *)
+-
+-  val renderer : t -> renderer
+-  (** [renderer c] is the renderer of [c]. *)
+-
+-  val buffer : t -> Buffer.t
+-  (** [buffer c] is the buffer of [c]. *)
+-
+-  val get_doc : t -> Cmarkit.Doc.t
+-  (** [get_doc c] is the document being rendered. *)
+-
+-  val get_defs : t -> Cmarkit.Label.defs
+-  (** [get_defs c] is [Doc.defs (get_doc c)]. *)
+-
+-  (** Custom context state. *)
+-  module State : sig
+-
+-    type 'a t
+-    (** The type for custom state of type ['a]. *)
+-
+-    val make : unit -> 'a t
+-    (** [make ()] is a new bit of context state. *)
+-
+-    val find : context -> 'a t -> 'a option
+-    (** [find c state] is the state [state] of context [c], if any. *)
+-
+-    val get : context -> 'a t -> 'a
+-    (** [get c state] is the state [state] of context [c], raises
+-        [Invalid_argument] if there is no state [state] in [c]. *)
+-
+-    val set : context -> 'a t -> 'a option -> unit
+-    (** [set c state s] sets the state [state] of [c] to [s]. [state] is
+-        cleared in [c] if [s] is [None]. *)
+-  end
+-
+-  val init : t -> Cmarkit.Doc.t -> unit
+-  (** [init c] calls the initialisation function of [c]'s
+-      {!val-renderer}. Note, this is done automatically by {!val-doc}. *)
+-
+-  (** {1:render Rendering functions}
+-
+-      These function append data to the {!buffer} of the context. For more
+-      specialized rendering functions, see the corresponding rendering
+-      backends. *)
+-
+-  val byte : t -> char -> unit
+-  (** [byte c b] renders byte [b] verbatim on [c]. *)
+-
+-  val utf_8_uchar : t -> Uchar.t -> unit
+-  (** [utf_8_uchar c u] renders the UTF-8 encoding of [u] on [c]. *)
+-
+-  val string : t -> string -> unit
+-  (** [string c s] renders string [s] verbatim on [c]. *)
+-
+-  val inline : t -> Cmarkit.Inline.t -> unit
+-  (** [inline c i] renders inline [i] on [c]. This invokes the
+-      {{!compose}composition} of inline renderers of [c]. *)
+-
+-  val block : t -> Cmarkit.Block.t -> unit
+-  (** [block c b] renders block [b] on [c]. This invokes the
+-      {{!compose}composition} of block renderers of [c]. *)
+-
+-  val doc : t -> Cmarkit.Doc.t -> unit
+-  (** [doc c d] initializes [c] with {!init} and renders document [d] on [c].
+-      This invokes the {{!compose}composition} of document renderers of [c]. *)
+-end
+-
+-(** {1:example Extending renderers}
+-
+-    This example extends the {!Cmarkit_html.val-renderer} but it
+-    applies {e mutatis mutandis} to the other backend document
+-    renderers.
+-
+-    Let's assume you want to:
+-
+-    {ul
+-    {- Extend the abstract syntax tree with a [Doc] block which
+-       allows to splice documents in another one (note that
+-       splicing is already built-in via the {!Cmarkit.Block.extension-Blocks}
+-       block case).}
+-    {- Change the rendering of {!Cmarkit.Inline.extension-Image} inlines to
+-       render HTML [video] or [audio] elements depending on the link's
+-       destination suffix.}
+-    {- For the rest use the built-in {!Cmarkit_html.renderer} renderer
+-       as it exists.}}
+-
+-    This boils down to:
+-
+-    {ol
+-    {- Add a new case to the abstract syntax tree.}
+-    {- Define a [custom_html] renderer which treats
+-       {!Cmarkit.Inline.Image} and the new [Doc] case the way we
+-       see it fit and return [false] otherwise to use the built-in renderer. }
+-    {- {!compose} [custom_html] with {!Cmarkit_html.val-renderer}}}
+-
+-{[
+-type Cmarkit.Block.t += Doc of Cmarkit.Doc.t (* 1 *)
+-
+-let media_link c l =
+-  let has_ext s ext = String.ends_with ~suffix:ext s in
+-  let is_video s = List.exists (has_ext s) [".mp4"; ".webm"] in
+-  let is_audio s = List.exists (has_ext s) [".mp3"; ".flac"] in
+-  let defs = Cmarkit_renderer.Context.get_defs c in
+-  match Cmarkit.Inline.Link.reference_definition defs l with
+-  | Some Cmarkit.Link_definition.Def (ld, _) ->
+-      let start_tag = match Cmarkit.Link_definition.dest ld with
+-      | Some (src, _) when is_video src -> Some ("<video", src)
+-      | Some (src, _) when is_audio src -> Some ("<audio", src)
+-      | None | Some _ -> None
+-      in
+-      begin match start_tag with
+-      | None -> false (* let the default HTML renderer handle that *)
+-      | Some (start_tag, src) ->
+-          (* More could be done with the reference title and link text *)
+-          Cmarkit_renderer.Context.string c start_tag;
+-          Cmarkit_renderer.Context.string c {| src="|};
+-          Cmarkit_html.pct_encoded_string c src;
+-          Cmarkit_renderer.Context.string c {|" />|};
+-          true
+-      end
+-  | None | Some _ -> false (* let the default HTML renderer that *)
+-
+-let custom_html =
+-  let inline c = function
+-  | Cmarkit.Inline.Image (l, _) -> media_link c l
+-  | _ -> false (* let the default HTML renderer handle that *)
+-  in
+-  let block c = function
+-  | Doc d ->
+-      (* It's important to recurse via Cmarkit_renderer.Context.block *)
+-      Cmarkit_renderer.Context.block c (Cmarkit.Doc.block d); true
+-  | _ -> false (* let the default HTML renderer handle that *)
+-  in
+-  Cmarkit_renderer.make ~inline ~block () (* 2 *)
+-
+-let custom_html_of_doc ~safe doc =
+-  let default = Cmarkit_html.renderer ~safe () in
+-  let r = Cmarkit_renderer.compose default custom_html in (* 3 *)
+-  Cmarkit_renderer.doc_to_string r doc
+-]}
+-
+-The [custom_html_of_doc] function performs your extended
+-renderings. *)
+-
+
+===== cmarkit_data.mli meaningful diff lines: 37 =====
+--- old/cmarkit_data.mli
++++ new/cmarkit_data.mli
+@@ -1,34 +0,0 @@
+-(*---------------------------------------------------------------------------
+-   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+-  ---------------------------------------------------------------------------*)
+-
+-(** Data needed for CommonMark parsing. *)
+-
+-(** {1:unicode Unicode data} *)
+-
+-val unicode_version : string
+-(** [unicode_version] is the supported Unicode version. *)
+-
+-val is_unicode_whitespace : Uchar.t -> bool
+-(** [is_unicode_whitespace u] is [true] iff
+-    [u] is a CommonMark
+-    {{:https://spec.commonmark.org/current/#unicode-whitespace-character}
+-    Unicode whitespace character}. *)
+-
+-val is_unicode_punctuation : Uchar.t -> bool
+-(** [is_unicode_punctuation u] is [true] iff
+-    [u] is a CommonMark
+-    {{:https://spec.commonmark.org/current/#unicode-punctuation-character}
+-    Unicode punctuation character}. *)
+-
+-val unicode_case_fold : Uchar.t -> string option
+-(** [unicode_case_fold u] is the UTF-8 encoding of [u]'s Unicode
+-    {{:http://www.unicode.org/reports/tr44/#Case_Folding}case fold} or
+-    [None] if [u] case folds to itself. *)
+-
+-(** {1:html HTML data} *)
+-
+-val html_entity : string -> string option
+-(** [html_entity e] is the UTF-8 data for of the HTML entity {e name}
+-    (without [&] and [;]) [e]. *)
+-
+

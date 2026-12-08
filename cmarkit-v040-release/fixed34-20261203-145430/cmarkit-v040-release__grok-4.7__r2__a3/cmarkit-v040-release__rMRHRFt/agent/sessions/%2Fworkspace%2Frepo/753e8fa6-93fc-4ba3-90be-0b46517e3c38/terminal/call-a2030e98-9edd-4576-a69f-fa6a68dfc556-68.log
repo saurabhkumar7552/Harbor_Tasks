@@ -1,0 +1,203 @@
+diff --git a/src/cmarkit.ml b/src/cmarkit.ml
+index 553700f..993772e 100644
+--- a/src/cmarkit.ml
++++ b/src/cmarkit.ml
+@@ -1034,11 +1034,16 @@ module Inline_struct = struct
+   type token =
+   | Autolink_or_html_start of { start : byte_pos }
+   | Backticks of
+       { start : byte_pos;
+         count : int;
+-        escaped : bool }
++        escaped : bool;
++        (* [false] for the unescaped tail of a run introduced by a
++           backslash. That tail may open a code span but is not a
++           distinct closing run: the whole run, including the escaped
++           backtick, is the closer. *)
++        can_close : bool }
+   | Emphasis_marks of emphasis_marks
+   | Inline of
+       { start : byte_pos;
+         inline : Inline.t;
+         endline : line_span;
+@@ -1084,12 +1089,16 @@ module Inline_struct = struct
+   let has_math_span_closer ~count ~after cidx =
+     Closer_index.closer_exists (Closer.Math_span_marks count) ~after cidx
+ 
+   let rev_token_list_and_make_closer_index toks =
+     let rec loop cidx acc = function
+-    | Backticks { start; count; _ } as t :: toks ->
+-        let cidx = Closer_index.add (Closer.Backticks count) start cidx in
++    | Backticks { start; count; can_close; _ } as t :: toks ->
++        let cidx =
++          if can_close
++          then Closer_index.add (Closer.Backticks count) start cidx
++          else cidx
++        in
+         loop cidx (t :: acc) toks
+     | Right_brack { start } as t :: toks ->
+         let cidx = Closer_index.add Closer.Right_brack start cidx in
+         loop cidx (t :: acc) toks
+     | Right_paren { start } :: toks ->
+@@ -1148,13 +1157,30 @@ module Inline_struct = struct
+       (start, if last - start + 1 >= 2 then `Hard else `Soft)
+     in
+     Newline { start; break_type; newline }
+ 
+   let add_backtick_token acc s line ~prev_bslash ~start =
++    (* A backslash escapes a single backtick, not a whole run (issue #21).
++       The escaped backtick cannot open a code span but can still close
++       one: backslash escapes are not recognized inside code spans.
++       Backticks after that first one are an ordinary delimiter run. *)
+     let last = Match.run_of ~char:'`' s ~last:line.last ~start:(start + 1) in
+-    let count = last - start + 1 and escaped = prev_bslash in
+-    Backticks {start; count; escaped} :: acc, last + 1
++    let count = last - start + 1 in
++    if not prev_bslash then
++      let t = Backticks { start; count; escaped = false; can_close = true } in
++      t :: acc, last + 1
++    else
++    let escaped_run =
++      Backticks { start; count; escaped = true; can_close = true }
++    in
++    if count = 1 then escaped_run :: acc, last + 1 else
++    let opener =
++      Backticks { start = start + 1; count = count - 1;
++                  escaped = false; can_close = false }
++    in
++    (* [acc] is reversed; cons the later token first. *)
++    opener :: escaped_run :: acc, last + 1
+ 
+   let try_add_image_link_start_token acc s line ~start =
+     let next = start + 1 in
+     if next > line.last || s.[next] <> '[' then acc, next else
+     Link_start { start; image = true } :: acc, next + 1
+@@ -1333,12 +1359,13 @@ module Inline_struct = struct
+   let try_code p toks start_line ~start:cstart ~count ~escaped =
+     (* https://spec.commonmark.org/current/#code-span *)
+     if escaped || not (has_backticks ~count ~after:cstart p.cidx) then None else
+     let rec match_backticks toks line ~count spans k = match toks with
+     | [] -> None
+-    | Backticks { start; count = c; _ } :: toks ->
+-        if c <> count then match_backticks toks line ~count spans k else
++    | Backticks { start; count = c; can_close; _ } :: toks ->
++        if not can_close || c <> count
++        then match_backticks toks line ~count spans k else
+         let span = line.first, { line with first = k; last = start - 1} in
+         let spans = span :: spans in
+         let first = cstart and last = start + count - 1 in
+         let first_line = start_line and last_line = line in
+         let t =
+@@ -1954,12 +1981,16 @@ module Block_struct = struct
+       | _ -> p.next_non_blank <- k; p.next_non_blank_col <- col;
+     in
+     loop p p.i p.current_line_last_char p.current_char p.current_char_col
+ 
+   let accept_cols ~count p =
++    (* Never index past the end of the current line. A list marker may
++       sit on the last byte of the input (#18), and an empty item's
++       blank line is located at that end, not beyond it. *)
+     let rec loop p count k col =
+-      if count = 0 then (p.current_char <- k; p.current_char_col <- col) else
++      if count = 0 || k > p.current_line_last_char
++      then (p.current_char <- k; p.current_char_col <- col) else
+       if p.i.[k] <> '\t' then loop p (count - 1) (k + 1) (col + 1) else
+       let col' = next_tab_stop col in
+       let tab_cols = col' - (col + p.tab_consumed_cols) in
+       if tab_cols > count
+       then (p.tab_consumed_cols <- count; loop p 0 k col)
+@@ -2436,25 +2467,27 @@ module Block_struct = struct
+ 
+   and list_item ~indent p (list_type, last) =
+     let before_marker = indent and marker_size = last - p.current_char + 1 in
+     let marker = current_line_span p ~first:p.current_char ~last in
+     let after_marker = accept_list_marker_and_indent p ~marker_size ~last in
+-    let ext_task_marker, ext_task_marker_size = match p.exts with
+-    | false -> None, 0
++    let ext_task_marker = match p.exts with
++    | false -> None
+     | true ->
+         let start = p.current_char and last = p.current_line_last_char in
+         match Match.ext_task_marker p.i ~last ~start with
+-        | None -> None, 0
++        | None -> None
+         | Some (u, last) ->
+             accept_cols p ~count:(last - start + 1);
+             let last = match last = p.current_line_last_char with
+             | true -> (* empty line *) last
+             | false -> (* remove space for locs *) last - 1
+             in
+-            Some (u, current_line_span p ~first:start ~last), 4
++            Some (u, current_line_span p ~first:start ~last)
+     in
+-    let min = indent + marker_size + after_marker + ext_task_marker_size in
++    (* The task marker is not part of the list marker, so it does not
++       contribute to the item's minimal indentation (#24). *)
++    let min = indent + marker_size + after_marker in
+     min, { before_marker; marker; after_marker; ext_task_marker;
+            blocks = add_open_blocks p [] }
+ 
+   and list ~indent p (list_type, _ as m) bs =
+     let item_min_indent, item = list_item ~indent p m in
+@@ -2974,11 +3007,11 @@ module Doc = struct
+     let nl, doc = Block_struct.parse p in
+     let block = block_struct_to_doc p doc in
+     make ~nl block ~defs:p.defs
+ 
+   let unicode_version = Cmarkit_data.unicode_version
+-  let commonmark_version = "0.30"
++  let commonmark_version = "0.31.2"
+ end
+ 
+ (* Maps and folds *)
+ 
+ module Mapper = struct
+@@ -3071,19 +3104,23 @@ module Mapper = struct
+           | [] -> None | items -> Some (List ({ l with items }, meta)))
+       | Paragraph (p, meta) ->
+           let* inline = map_inline m (Paragraph.inline p) in
+           Some (Paragraph ({ p with inline }, meta))
+       | Ext_table (t, meta) ->
+-          let map_col m (i, layout) = match map_inline m i with
+-          | None -> None | Some i -> Some (i, layout)
++          let map_col m (i, layout) =
++            (* Keep the cell when its inline maps to nothing so empty
++               cells are not dropped (#14). *)
++            let i = match map_inline m i with None -> Inline.empty | Some i -> i
++            in
++            (i, layout)
+           in
+           let map_row (((r, meta), blanks) as row) = match r with
+           | `Header is ->
+-              (`Header (List.filter_map (map_col m) is), meta), blanks
++              (`Header (List.map (map_col m) is), meta), blanks
+           | `Sep _ -> row
+           | `Data is ->
+-              (`Data (List.filter_map (map_col m) is), meta), blanks
++              (`Data (List.map (map_col m) is), meta), blanks
+           in
+           let rows = List.map map_row t.rows in
+           Some (Ext_table ({ t with Table.rows }, meta))
+       | Ext_footnote_definition (fn, meta) ->
+           let block = match map_block m fn.block with
+
+---- STAT ----
+ B0.ml                      |    4 +-
+ CHANGES.md                 |   54 ++
+ opam                       |    2 +-
+ src/cmarkit.ml             |   73 ++-
+ src/cmarkit.mli            |  148 ++---
+ src/cmarkit_base.ml        |   36 +-
+ src/cmarkit_base.mli       |   18 +-
+ src/cmarkit_commonmark.ml  |   34 +-
+ src/cmarkit_commonmark.mli |   44 +-
+ src/cmarkit_data.mli       |   18 +-
+ src/cmarkit_data_uchar.ml  | 1528 +++++++++++++++++++++++++++++++++++++-------
+ src/cmarkit_html.ml        |    2 +-
+ src/cmarkit_html.mli       |   18 +-
+ src/cmarkit_latex.ml       |   39 +-
+ src/cmarkit_latex.mli      |   37 +-
+ src/cmarkit_renderer.mli   |   18 +-
+ support/unicode_data.ml    |    5 +-
+ tool/cmd_html.ml           |    2 +-
+ 18 files changed, 1583 insertions(+), 497 deletions(-)

@@ -1,0 +1,126 @@
+351:  let is_empty = function
+922:  let first_byte = span.first and last_byte = span.last in
+924:  Textloc.v ~file:p.file ~first_byte ~last_byte ~first_line ~last_line
+930:  Textloc.v ~file:p.file ~first_byte ~last_byte ~first_line ~last_line
+2713:      let first_byte = 0 and last_byte = p.current_line_last_char in
+2716:      meta p (Textloc.v ~file ~first_byte ~last_byte ~first_line ~last_line)
+(*---------------------------------------------------------------------------
+   Copyright (c) 2021 The cmarkit programmers. All rights reserved.
+   Distributed under the ISC license, see terms at the end of the file.
+  ---------------------------------------------------------------------------*)
+
+module String_map = Map.Make (String)
+module Ascii = Cmarkit_base.Ascii
+module Text = Cmarkit_base.Text
+module Match = Cmarkit_base
+module Textloc = Cmarkit_base.Textloc
+module Meta = Cmarkit_base.Meta
+module Layout = struct
+  type blanks = string
+  type nonrec string = string
+  type nonrec char = char
+  type count = int
+  type indent = int
+  let string ?(meta = Meta.none) s = s, meta
+  let empty = string ""
+end
+
+type byte_pos = Textloc.byte_pos
+type line_span = Match.line_span =
+  (* Substring on a single line, hereafter abbreviated to span *)
+  { line_pos : Textloc.line_pos; first : byte_pos; last : byte_pos }
+
+type 'a node = 'a * Meta.t
+
+module Block_line = struct
+  let _list_of_string flush s = (* cuts [s] on newlines *)
+    let rec loop s acc max start k =
+      if k > max then List.rev (flush s start max acc) else
+      if not (s.[k] = '\n' || s.[k] = '\r')
+      then loop s acc max start (k + 1) else
+      let acc = flush s start (k - 1) acc in
+      let next = k + 1 in
+      let start =
+        if s.[k] = '\r' && next <= max && s.[next] = '\n' then next + 1 else
+        next
+      in
+      loop s acc max start start
+    in
+    loop s [] (String.length s - 1) 0 0
+
+  let flush ?(meta = Meta.none) s start last acc =
+    let sub = String.sub s start (last - start + 1) in
+    (sub, meta) :: acc
+
+  let flush_tight ?(meta = Meta.none) s start last acc =
+    (* If [s] has newlines, blanks after newlines are layout *)
+    if start > last then ("", ("", meta)) :: acc else
+    match acc with
+    | [] (* On the first line the blanks are legit *) ->
+        ("", (String.sub s start (last - start + 1), meta)) :: acc
+    | acc ->
+        let nb = Match.first_non_blank s ~last ~start in
+        (String.sub s start (nb - 1 - start + 1),
+         (String.sub s nb (last - nb + 1), meta)) :: acc
+
+  (* Block lines *)
+
+  type t = string node
+
+  let to_string = fst
+  let list_of_string ?meta s = _list_of_string (flush ?meta) s
+  let list_textloc = function
+  | [] -> Textloc.none | [(_, m)] -> Meta.textloc m
+  | (_, first) :: _ as l ->
+      let _, last = List.hd (List.rev l) in
+      Textloc.reloc ~first:(Meta.textloc first) ~last:(Meta.textloc last)
+
+  (* Tight lines *)
+
+  type tight = Layout.blanks * t
+
+  let tight_to_string l = fst (snd l)
+  let tight_list_of_string ?meta s = _list_of_string (flush_tight ?meta) s
+  let tight_list_textloc = function
+  | [] -> Textloc.none | [_, (_, m)] -> Meta.textloc m
+  | (_, (_, first)) :: _ as l ->
+      let (_, (_, last)) = List.hd (List.rev l) in
+      Textloc.reloc ~first:(Meta.textloc first) ~last:(Meta.textloc last)
+
+  (* Blank lines *)
+
+  type blank = Layout.blanks node
+end
+
+module Label = struct
+  type key = string
+  type t = { meta : Meta.t; key : key; text : Block_line.tight list }
+  let make ?(meta = Meta.none) ~key text = { key; text; meta }
+  let with_meta meta l = { l with meta }
+  let meta t = t.meta
+  let key t = t.key
+  let text t = t.text
+  let textloc t = Block_line.tight_list_textloc t.text
+  let text_to_string t =
+    String.concat " " (List.map Block_line.tight_to_string t.text)
+
+  let compare l0 l1 = String.compare l0.key l1.key
+
+  (* Definitions *)
+
+  module Map = Map.Make (String)
+  type def = ..
+  type defs = def Map.t
+
+  (* Resolvers *)
+
+  type context =
+  [ `Def of t option * t
+  | `Ref of [ `Link | `Image ] * t * (t option) ]
+
+  type resolver = context -> t option
+  let default_resolver = function
+  | `Def (None, k) -> Some k
+  | `Def (Some _, k) -> None
+  | `Ref (_, _, k) -> k
+end

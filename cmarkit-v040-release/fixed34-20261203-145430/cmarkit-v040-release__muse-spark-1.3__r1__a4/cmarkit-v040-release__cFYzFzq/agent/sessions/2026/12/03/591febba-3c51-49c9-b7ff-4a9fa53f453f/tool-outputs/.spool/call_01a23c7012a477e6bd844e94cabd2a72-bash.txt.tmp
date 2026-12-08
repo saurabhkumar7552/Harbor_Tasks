@@ -1,0 +1,506 @@
+diff --git a/B0.ml b/B0.ml
+index 41f3a26..74ee175 100644
+--- a/B0.ml
++++ b/B0.ml
+@@ -4,7 +4,7 @@ open Result.Syntax
+ let commonmark_version =
+   (* If you update this, also update Cmarkit.commonmark_version
+      and the links in src/*.mli *)
+-  "0.30"
++  "0.31.2"
+ 
+ (* OCaml library names *)
+ 
+diff --git a/opam b/opam
+index bab2f27..be84b12 100644
+--- a/opam
++++ b/opam
+@@ -37,9 +37,9 @@ depends: [
+   "uucp" {dev}
+   "b0" {dev & with-test}
+ ]
+-depopts: ["cmdliner"]
++depopts: ["cmdliner" {>= "2.0.0"}]
+ conflicts: [
+-  "cmdliner" {< "1.1.0"}
++  "cmdliner" {< "2.0.0"}
+ ]
+ build: [
+   "ocaml"
+diff --git a/src/cmarkit.ml b/src/cmarkit.ml
+index 553700f..fa42d37 100644
+--- a/src/cmarkit.ml
++++ b/src/cmarkit.ml
+@@ -243,7 +243,7 @@ module Inline = struct
+     let backtick_count cs = cs.backtick_count
+     let code_layout cs = cs.code_layout
+     let code cs =
+-      (* Extract code, see https://spec.commonmark.org/0.30/#code-spans *)
++      (* Extract code, see https://spec.commonmark.org/0.31.2/#code-spans *)
+       let sp c = Char.equal c ' ' in
+       let s = List.map Block_line.tight_to_string cs.code_layout in
+       let s = String.concat " " s in
+@@ -1086,8 +1086,11 @@ module Inline_struct = struct
+ 
+   let rev_token_list_and_make_closer_index toks =
+     let rec loop cidx acc = function
+-    | Backticks { start; count; _ } as t :: toks ->
+-        let cidx = Closer_index.add (Closer.Backticks count) start cidx in
++    | Backticks { start; count; escaped } as t :: toks ->
++        let cidx =
++          if escaped then cidx else
++          Closer_index.add (Closer.Backticks count) start cidx
++        in
+         loop cidx (t :: acc) toks
+     | Right_brack { start } as t :: toks ->
+         let cidx = Closer_index.add Closer.Right_brack start cidx in
+@@ -1335,8 +1338,9 @@ module Inline_struct = struct
+     if escaped || not (has_backticks ~count ~after:cstart p.cidx) then None else
+     let rec match_backticks toks line ~count spans k = match toks with
+     | [] -> None
+-    | Backticks { start; count = c; _ } :: toks ->
+-        if c <> count then match_backticks toks line ~count spans k else
++    | Backticks { start; count = c; escaped } :: toks ->
++        if escaped || c <> count
++        then match_backticks toks line ~count spans k else
+         let span = line.first, { line with first = k; last = start - 1} in
+         let spans = span :: spans in
+         let first = cstart and last = start + count - 1 in
+@@ -1956,8 +1960,10 @@ module Block_struct = struct
+     loop p p.i p.current_line_last_char p.current_char p.current_char_col
+ 
+   let accept_cols ~count p =
++    let max = String.length p.i - 1 in
+     let rec loop p count k col =
+       if count = 0 then (p.current_char <- k; p.current_char_col <- col) else
++      if k > max then (p.current_char <- k; p.current_char_col <- col) else
+       if p.i.[k] <> '\t' then loop p (count - 1) (k + 1) (col + 1) else
+       let col' = next_tab_stop col in
+       let tab_cols = col' - (col + p.tab_consumed_cols) in
+@@ -2078,7 +2084,9 @@ module Block_struct = struct
+   (* Making blocks from the current line status *)
+ 
+   let blank_line p =
+-    let first = p.current_char and last = p.current_line_last_char in
++    (* Never look past the end of the current line. *)
++    let last = p.current_line_last_char in
++    let first = Int.min p.current_char (last + 1) in
+     Blank_line (0, current_line_span p ~first ~last)
+ 
+   let thematic_break p ~indent ~last:_ =
+@@ -2438,21 +2446,21 @@ module Block_struct = struct
+     let before_marker = indent and marker_size = last - p.current_char + 1 in
+     let marker = current_line_span p ~first:p.current_char ~last in
+     let after_marker = accept_list_marker_and_indent p ~marker_size ~last in
+-    let ext_task_marker, ext_task_marker_size = match p.exts with
+-    | false -> None, 0
++    let ext_task_marker = match p.exts with
++    | false -> None
+     | true ->
+         let start = p.current_char and last = p.current_line_last_char in
+         match Match.ext_task_marker p.i ~last ~start with
+-        | None -> None, 0
++        | None -> None
+         | Some (u, last) ->
+             accept_cols p ~count:(last - start + 1);
+             let last = match last = p.current_line_last_char with
+             | true -> (* empty line *) last
+             | false -> (* remove space for locs *) last - 1
+             in
+-            Some (u, current_line_span p ~first:start ~last), 4
++            Some (u, current_line_span p ~first:start ~last)
+     in
+-    let min = indent + marker_size + after_marker + ext_task_marker_size in
++    let min = indent + marker_size + after_marker in
+     min, { before_marker; marker; after_marker; ext_task_marker;
+            blocks = add_open_blocks p [] }
+ 
+@@ -2976,7 +2984,7 @@ module Doc = struct
+     make ~nl block ~defs:p.defs
+ 
+   let unicode_version = Cmarkit_data.unicode_version
+-  let commonmark_version = "0.30"
++  let commonmark_version = "0.31.2"
+ end
+ 
+ (* Maps and folds *)
+@@ -3074,14 +3082,14 @@ module Mapper = struct
+           Some (Paragraph ({ p with inline }, meta))
+       | Ext_table (t, meta) ->
+           let map_col m (i, layout) = match map_inline m i with
+-          | None -> None | Some i -> Some (i, layout)
++          | None -> (Inline.empty, layout) | Some i -> (i, layout)
+           in
+           let map_row (((r, meta), blanks) as row) = match r with
+           | `Header is ->
+-              (`Header (List.filter_map (map_col m) is), meta), blanks
++              (`Header (List.map (map_col m) is), meta), blanks
+           | `Sep _ -> row
+           | `Data is ->
+-              (`Data (List.filter_map (map_col m) is), meta), blanks
++              (`Data (List.map (map_col m) is), meta), blanks
+           in
+           let rows = List.map map_row t.rows in
+           Some (Ext_table ({ t with Table.rows }, meta))
+diff --git a/src/cmarkit_base.ml b/src/cmarkit_base.ml
+index 81b7955..facb74f 100644
+--- a/src/cmarkit_base.ml
++++ b/src/cmarkit_base.ml
+@@ -846,20 +846,22 @@ let html_comment ~next_line s lines ~line ~start = (* start is on <!- *)
+         let start = first_non_blank_in_span s newline in
+         loop ~next_line s lines newline start acc start
+     else
+-    if s.[k] = '-' && s.[k - 1] <> '-' then
+-      let last = k + 2 in
+-      if last <= line.last && s.[k + 1] = '-' then
+-        if s.[last] = '>' (* --> and we do not end with - *)
+-        then Some (lines, line, push_span ~line start last acc, last)
+-        else None (* -- in the input *)
+-      else loop ~next_line s lines line start acc (k + 1)
++    if s.[k] = '-' && k + 2 <= line.last &&
++       s.[k + 1] = '-' && s.[k + 2] = '>'
++    then Some (lines, line, push_span ~line start (k + 2) acc, k + 2)
+     else loop ~next_line s lines line start acc (k + 1)
+   in
+-  (* Check we have at least <!-- and not <!--> or <!---> *)
+-  if (start + 3 > line.last) || not (s.[start + 3] = '-') ||
+-     (start + 4 <= line.last && s.[start + 4] = '>') ||
+-     (start + 5 <= line.last && s.[start + 4] = '-' && s.[start + 5] = '>')
+-  then None else loop ~next_line s lines line start [] (start + 4)
++  (* Check we have at least <!-- *)
++  if (start + 3 > line.last) || not (s.[start + 2] = '-' && s.[start + 3] = '-')
++  then None else
++  (* <!--> and <!---> are complete comments *)
++  if start + 4 <= line.last && s.[start + 4] = '>' then
++    Some (lines, line, push_span ~line start (start + 4) [], start + 4)
++  else if start + 5 <= line.last &&
++          s.[start + 4] = '-' && s.[start + 5] = '>'
++  then
++    Some (lines, line, push_span ~line start (start + 5) [], start + 5)
++  else loop ~next_line s lines line start [] (start + 4)
+ 
+ let cdata_section ~next_line s lines ~line ~start = (* start is on <![ *)
+   (* https://spec.commonmark.org/current/#cdata-section *)
+@@ -1166,7 +1168,7 @@ let html_start_cond_6_set =
+       "frame"; "frameset"; "h1"; "h2"; "h3"; "h4"; "h5"; "h6"; "head"; "header";
+       "hr"; "html"; "iframe"; "legend"; "li"; "link"; "main"; "menu";
+       "menuitem"; "nav"; "noframes"; "ol"; "optgroup"; "option"; "p"; "param";
+-      "section"; "source"; "summary"; "table"; "tbody"; "td"; "tfoot"; "th";
++      "section"; "search"; "summary"; "table"; "tbody"; "td"; "tfoot"; "th";
+       "thead"; "title"; "tr"; "track"; "ul" ]
+ 
+ let html_block_start_5 s ~last ~start = (* 3 first chars checked *)
+diff --git a/src/cmarkit_commonmark.ml b/src/cmarkit_commonmark.ml
+index c7d6fbe..873ab8c 100644
+--- a/src/cmarkit_commonmark.ml
++++ b/src/cmarkit_commonmark.ml
+@@ -68,8 +68,9 @@ let buffer_add_escaped_text b s =
+   let esc_amp s max next =
+     next <= max && (Cmarkit_base.Ascii.is_letter s.[next] || s.[next] = '#')
+   in
+-  let esc_tilde s max prev next =
+-    not (Char.equal prev '~') && next <= max && s.[next] = '~'
++  let esc_tilde s max prev i next =
++    not (Char.equal prev '~') &&
++    (i = max || (next <= max && s.[next] = '~'))
+   in
+   let esc_item_marker s i =
+     if i = 0 || i > 9 (* marker has from 1-9 digits *) then false else
+@@ -77,6 +78,10 @@ let buffer_add_escaped_text b s =
+     while !k >= 0 && Cmarkit_base.Ascii.is_digit s.[!k] do decr k done;
+     !k < 0
+   in
++  let esc_item_marker_full s max i =
++    esc_item_marker s i &&
++    (i = max || s.[i + 1] = ' ' || s.[i + 1] = '\t')
++  in
+   let flush b max start i =
+     if start <= max then Buffer.add_substring b s start (i - start)
+   in
+@@ -87,17 +92,17 @@ let buffer_add_escaped_text b s =
+     if Cmarkit_base.Ascii.is_control c then
+       (flush b max start i; buffer_add_dec_esc b c; loop b s max next c next)
+     else match c with
+-    | '#' | '`' when not (Char.equal prev c) ->
++    | '#' when i = max || s.[next] = ' ' || s.[next] = '\t' ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+-    | '~' when esc_tilde s max prev next ->
++    | '~' when esc_tilde s max prev i next ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+     | '&' when esc_amp s max next ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+     | '!' when i = max ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+-    | '.' | ')' when esc_item_marker s i ->
++    | '.' | ')' when esc_item_marker_full s max i ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+-    | '\\' | '<' | '>' | '[' | ']' | '*' | '_' | '$' | '|' ->
++    | '`' | '\\' | '<' | '>' | '[' | ']' | '*' | '_' | '$' | '|' ->
+         flush b max start i; buffer_add_bslash_esc b c; loop b s max next c next
+     | _ ->
+         loop b s max start c next
+@@ -131,10 +136,10 @@ let rec indent c =
+       nchars c n ' '; C.byte c '>';  C.byte c ' '; loop c (i :: acc) is
+   | `L (before, m, after, task) :: is ->
+       nchars c before ' '; C.string c m; nchars c after ' ';
+-      let after = match task with
+-      | None -> after
+-      | Some u -> C.byte c '['; C.utf_8_uchar c u; C.string c "] "; after + 4
+-      in
++      begin match task with
++      | None -> ()
++      | Some u -> C.byte c '['; C.utf_8_uchar c u; C.string c "] "
++      end;
+       (* On the next call we'll just indent for the list item *)
+       loop c (`I (before + String.length m + after) :: acc) is
+   | `Fn (before, label) :: is ->
+diff --git a/src/cmarkit_html.ml b/src/cmarkit_html.ml
+index 40c8d82..6adb2fb 100644
+--- a/src/cmarkit_html.ml
++++ b/src/cmarkit_html.ml
+@@ -350,7 +350,7 @@ let list_item ~tight c (i, _) = match Block.List_item.ext_task_marker i with
+     | `Cancelled ->
+         C.string c
+           "<div class=\"task\"><input type=\"checkbox\" disabled><del>";
+-        "<del></div></li>\n"
++        "</del></div></li>\n"
+     in
+     item_block ~tight c (Block.List_item.block i);
+     C.string c close
+diff --git a/src/cmarkit_latex.ml b/src/cmarkit_latex.ml
+index 2439be6..3dacdd9 100644
+--- a/src/cmarkit_latex.ml
++++ b/src/cmarkit_latex.ml
+@@ -9,8 +9,11 @@ module String_set = Set.Make (String)
+ 
+ (* State *)
+ 
++type heading_level = Part | Chapter | Section | Subsection
++
+ type state =
+   { backend_blocks : bool;
++    first_heading_level : heading_level;
+     mutable sot : bool; (* start of text *)
+     mutable labels : String_set.t;
+     mutable footnote_labels : string Label.Map.t; }
+@@ -18,9 +21,13 @@ type state =
+ let state : state C.State.t = C.State.make ()
+ let get_state c = C.State.get c state
+ let backend_blocks c = (get_state c).backend_blocks
+-let init_context ?(backend_blocks = false) c _ =
++let init_context ?(backend_blocks = false)
++    ?(first_heading_level = Section) c _
++  =
+   let labels = String_set.empty and footnote_labels = Label.Map.empty in
+-  let st = { backend_blocks; sot = true; labels; footnote_labels } in
++  let st = { backend_blocks; first_heading_level; sot = true; labels;
++             footnote_labels }
++  in
+   C.State.set c state (Some st)
+ 
+ let unique_label c l =
+@@ -258,9 +265,17 @@ let code_block c cb =
+       newline c
+ 
+ let heading c h =
+-  let cmd = match Block.Heading.level h with
+-  | 1 -> "section{" | 2 -> "subsection{" | 3 -> "subsubsection{"
+-  | 4 -> "paragraph{" | 5 -> "subparagraph{" | 6 -> "subparagraph{"
++  let first = (get_state c).first_heading_level in
++  let off = match first with
++  | Part -> -2 | Chapter -> -1 | Section -> 0 | Subsection -> 1
++  in
++  let base = match Block.Heading.level h with
++  | 1 -> 2 | 2 -> 3 | 3 -> 4 | 4 -> 5 | 5 -> 6 | 6 -> 6 | _ -> 6
++  in
++  let idx = Int.min 6 (Int.max 0 (base + off)) in
++  let cmd = match idx with
++  | 0 -> "part{" | 1 -> "chapter{" | 2 -> "section{" | 3 -> "subsection{"
++  | 4 -> "subsubsection{" | 5 -> "paragraph{" | 6 -> "subparagraph{"
+   | _ -> "subparagraph{"
+   in
+   let i = Block.Heading.inline h in
+@@ -399,12 +414,13 @@ let doc c d = C.block c (Doc.block d); true
+ 
+ (* Renderer *)
+ 
+-let renderer ?backend_blocks () =
+-  let init_context = init_context ?backend_blocks in
++let renderer ?backend_blocks ?first_heading_level () =
++  let init_context = init_context ?backend_blocks ?first_heading_level in
+   Cmarkit_renderer.make ~init_context ~inline ~block ~doc ()
+ 
+-let of_doc ?backend_blocks d =
+-  Cmarkit_renderer.doc_to_string (renderer ?backend_blocks ()) d
++let of_doc ?backend_blocks ?first_heading_level d =
++  Cmarkit_renderer.doc_to_string
++    (renderer ?backend_blocks ?first_heading_level ()) d
+ 
+ (*---------------------------------------------------------------------------
+    Copyright (c) 2021 The cmarkit programmers
+diff --git a/support/unicode_data.ml b/support/unicode_data.ml
+index 70f49f0..cc90119 100644
+--- a/support/unicode_data.ml
++++ b/support/unicode_data.ml
+@@ -31,7 +31,8 @@ let is_ascii_punctuation u =
+   (0x007B <= u && u <= 0x007E)
+ 
+ let is_punctuation u = match Uucp.Gc.general_category u with
+-| `Pc | `Pd | `Pe | `Pf | `Pi | `Po | `Ps -> true
++| `Pc | `Pd | `Pe | `Pf | `Pi | `Po | `Ps
++| `Sc | `Sk | `Sm | `So -> true
+ | _ -> is_ascii_punctuation u
+ 
+ let whitespace_list = sat_list is_whitespace
+diff --git a/tool/cmd_html.ml b/tool/cmd_html.ml
+index 63cfc24..68f28ed 100644
+--- a/tool/cmd_html.ml
++++ b/tool/cmd_html.ml
+@@ -73,8 +73,8 @@ let title_of_file f =
+   String.capitalize_ascii (Filename.remove_extension (Filename.basename f))
+ 
+ let doc
+-    ~lang ~title ~author ~csss ~inline_csss ~keep_built_in_css ~jss ~inline_jss
+-    buffer_add_docs files
++    ~lang ~title ~author ~body_id ~csss ~inline_csss ~keep_built_in_css ~jss
++    ~inline_jss buffer_add_docs files
+   =
+   let title = match title with
+   | Some t -> t | None -> title_of_file (List.hd files)
+@@ -83,6 +83,14 @@ let doc
+   | true -> Some !built_in_css
+   | false -> None
+   in
++  let body = match body_id with
++  | None -> "<body>"
++  | Some id ->
++      Printf.sprintf "<body id=\"%s\">"
++        (let b = Buffer.create (String.length id) in
++         Cmarkit_html.buffer_add_html_escaped_string b id;
++         Buffer.contents b)
++  in
+   Printf.kbprintf Buffer.contents (Buffer.create 2048)
+ {|<!DOCTYPE html>
+ <html lang="%s">
+@@ -91,7 +99,7 @@ let doc
+   <meta name="viewport" content="width=device-width, initial-scale=1.0">%a
+   <title>%a</title>%a%a%a%a%a
+ </head>
+-<body>
++%s
+ %a</body>
+ </html>|}
+ lang
+@@ -102,12 +110,13 @@ buffer_add_csss csss
+ buffer_add_inline_csss inline_csss
+ buffer_add_jss jss
+ buffer_add_inline_jss inline_jss
++body
+ buffer_add_docs files
+ 
+ let html
+     files quiet accumulate_defs strict heading_auto_ids backend_blocks locs
+-    layout safe docu lang title author csss inline_csss keep_built_in_css jss
+-    inline_jss full_featured
++    layout safe docu lang title author body_id csss inline_csss
++    keep_built_in_css jss inline_jss full_featured
+   =
+   let resolver = Label_resolver.v ~quiet in
+   let safe = safe && not full_featured in
+@@ -127,8 +136,8 @@ let html
+   try
+     let s = match docu with
+     | true ->
+-        doc ~lang ~title ~author ~csss ~inline_csss ~keep_built_in_css ~jss
+-          ~inline_jss buffer_add_docs files
++        doc ~lang ~title ~author ~body_id ~csss ~inline_csss ~keep_built_in_css
++          ~jss ~inline_jss buffer_add_docs files
+     | false ->
+         Printf.kbprintf Buffer.contents (Buffer.create 2048) "%a"
+           buffer_add_docs files
+@@ -153,6 +162,11 @@ let backend_blocks =
+   in
+   Cli.backend_blocks ~doc
+ 
++let body_id =
++  let doc = "Use $(docv) as the identifier of the page $(b,body) element \
++             when $(b,--doc) is used." in
++  Arg.(value & opt (some string) None & info ["body-id"] ~doc ~docv:"ID")
++
+ let csss =
+   let doc = "Link CSS $(docv) in the document when $(b,--doc) is \
+              used. If unspecified and no other $(b,--inline-css) is \
+@@ -225,7 +239,7 @@ let v =
+   Cmd.v (Cmd.info "html" ~doc ~man) @@
+   Term.(const html $ Cli.files $ Cli.quiet $ Cli.accumulate_defs $ Cli.strict $
+         Cli.heading_auto_ids $ backend_blocks $ locs $ layout $ Cli.safe $
+-        Cli.docu $ Cli.lang $ Cli.title $ author $ csss $ inline_csss $
++        Cli.docu $ Cli.lang $ Cli.title $ author $ body_id $ csss $ inline_csss $
+         keep_built_in_css $ jss $ inline_jss $ full_featured)
+ 
+ (* Built-in CSS, defined that way to avoid source clutter *)
+@@ -247,7 +261,7 @@ let () = built_in_css :=
+ 
+       --font_m: 1rem; --leading_m: 1.5rem;
+       --font_s: 0.82rem;
+-      --font_l: 1.125rem; --leadig_l: 1.34rem;
++      --font_l: 1.125rem; --leading_l: 1.34rem;
+       --font_xl: 1.5rem; --leading_xl: 1.8rem;
+       --font_xxl: 2.5rem; --leading_xxl: 3rem;
+ 
+diff --git a/tool/cmd_latex.ml b/tool/cmd_latex.ml
+index 6860baf..0b95958 100644
+--- a/tool/cmd_latex.ml
++++ b/tool/cmd_latex.ml
+@@ -112,9 +112,13 @@ Buffer.add_string (if files <> [] then "\n" else "")
+ let latex
+     files quiet accumulate_defs strict heading_auto_ids backend_blocks
+     lift_headings docu title author inline_preambles keep_built_in_preambles
++    first_heading_level
+   =
+   let resolver = Label_resolver.v ~quiet in
+-  let r = Cmarkit_latex.renderer ~backend_blocks () in
++  let r =
++    Cmarkit_latex.renderer ~backend_blocks
++      ?first_heading_level:first_heading_level ()
++  in
+   let parse ~extract_title ~file ~defs md =
+     let doc =
+       Cmarkit.Doc.of_string ~resolver ~defs ~heading_auto_ids ~file ~strict md
+@@ -178,6 +182,27 @@ let lift_headings =
+   in
+   Arg.(value & flag & info ["l"; "lift-headings"] ~doc)
+ 
++let first_heading_level =
++  let doc = "LaTeX heading level to use for the first CommonMark heading \
++             level. One of $(b,part), $(b,chapter), $(b,section) or \
++             $(b,subsection). Defaults to $(b,section)." in
++  let parse = function
++  | "part" -> Ok Cmarkit_latex.Part
++  | "chapter" -> Ok Cmarkit_latex.Chapter
++  | "section" -> Ok Cmarkit_latex.Section
++  | "subsection" -> Ok Cmarkit_latex.Subsection
++  | s -> Error (`Msg ("unknown heading level: " ^ s))
++  in
++  let print ppf = function
++  | Cmarkit_latex.Part -> Format.pp_print_string ppf "part"
++  | Cmarkit_latex.Chapter -> Format.pp_print_string ppf "chapter"
++  | Cmarkit_latex.Section -> Format.pp_print_string ppf "section"
++  | Cmarkit_latex.Subsection -> Format.pp_print_string ppf "subsection"
++  in
++  let level_conv = Arg.conv (parse, print) in
++  Arg.(value & opt (some level_conv) None &
++       info ["first-heading-level"] ~doc ~docv:"LEVEL")
++
+ let v =
+   let doc = "Render CommonMark to LaTeX" in
+   let man = [
+@@ -193,7 +218,7 @@ let v =
+   Term.(const latex $ Cli.files $ Cli.quiet $ Cli.accumulate_defs $ Cli.strict $
+         Cli.heading_auto_ids $ backend_blocks $ lift_headings $
+         Cli.docu $ Cli.title $ author $ inline_preambles $
+-        keep_built_in_preamble)
++        keep_built_in_preamble $ first_heading_level)
+ 
+ (* Built-in LaTeX preamable, defined that way to avoid source clutter *)
+ 

@@ -1,0 +1,72 @@
+diff --git a/src/cmarkit.ml b/src/cmarkit.ml
+index 553700f..a7a175f 100644
+--- a/src/cmarkit.ml
++++ b/src/cmarkit.ml
+@@ -243,7 +243,7 @@ module Inline = struct
+     let backtick_count cs = cs.backtick_count
+     let code_layout cs = cs.code_layout
+     let code cs =
+-      (* Extract code, see https://spec.commonmark.org/0.30/#code-spans *)
++      (* Extract code, see https://spec.commonmark.org/0.31.2/#code-spans *)
+       let sp c = Char.equal c ' ' in
+       let s = List.map Block_line.tight_to_string cs.code_layout in
+       let s = String.concat " " s in
+@@ -1086,9 +1086,10 @@ module Inline_struct = struct
+ 
+   let rev_token_list_and_make_closer_index toks =
+     let rec loop cidx acc = function
+-    | Backticks { start; count; _ } as t :: toks ->
++    | Backticks { start; count; escaped = false } as t :: toks ->
+         let cidx = Closer_index.add (Closer.Backticks count) start cidx in
+         loop cidx (t :: acc) toks
++    | Backticks _ as t :: toks -> loop cidx (t :: acc) toks
+     | Right_brack { start } as t :: toks ->
+         let cidx = Closer_index.add Closer.Right_brack start cidx in
+         loop cidx (t :: acc) toks
+@@ -1335,8 +1336,8 @@ module Inline_struct = struct
+     if escaped || not (has_backticks ~count ~after:cstart p.cidx) then None else
+     let rec match_backticks toks line ~count spans k = match toks with
+     | [] -> None
+-    | Backticks { start; count = c; _ } :: toks ->
+-        if c <> count then match_backticks toks line ~count spans k else
++    | Backticks { start; count = c; escaped } :: toks ->
++        if escaped || c <> count then match_backticks toks line ~count spans k else
+         let span = line.first, { line with first = k; last = start - 1} in
+         let spans = span :: spans in
+         let first = cstart and last = start + count - 1 in
+@@ -2438,21 +2439,21 @@ module Block_struct = struct
+     let before_marker = indent and marker_size = last - p.current_char + 1 in
+     let marker = current_line_span p ~first:p.current_char ~last in
+     let after_marker = accept_list_marker_and_indent p ~marker_size ~last in
+-    let ext_task_marker, ext_task_marker_size = match p.exts with
+-    | false -> None, 0
++    let ext_task_marker = match p.exts with
++    | false -> None
+     | true ->
+         let start = p.current_char and last = p.current_line_last_char in
+         match Match.ext_task_marker p.i ~last ~start with
+-        | None -> None, 0
++        | None -> None
+         | Some (u, last) ->
+             accept_cols p ~count:(last - start + 1);
+             let last = match last = p.current_line_last_char with
+             | true -> (* empty line *) last
+             | false -> (* remove space for locs *) last - 1
+             in
+-            Some (u, current_line_span p ~first:start ~last), 4
++            Some (u, current_line_span p ~first:start ~last)
+     in
+-    let min = indent + marker_size + after_marker + ext_task_marker_size in
++    let min = indent + marker_size + after_marker in
+     min, { before_marker; marker; after_marker; ext_task_marker;
+            blocks = add_open_blocks p [] }
+ 
+@@ -2976,7 +2977,7 @@ module Doc = struct
+     make ~nl block ~defs:p.defs
+ 
+   let unicode_version = Cmarkit_data.unicode_version
+-  let commonmark_version = "0.30"
++  let commonmark_version = "0.31.2"
+ end
+ 
+ (* Maps and folds *)

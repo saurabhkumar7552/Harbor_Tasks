@@ -1,0 +1,101 @@
+type next = Textloc.byte_pos
+type heading_level = int
+
+(* Runs, blanks and indents *)
+
+let rec run_of ~char s ~last ~start =
+  if start > last || s.[start] <> char then start - 1 else
+  run_of ~char s ~last ~start:(start + 1)
+
+let rec first_non_blank s ~last ~start =
+  if start > last then last + 1 else match s.[start] with
+  | ' ' | '\t' -> first_non_blank s ~last ~start:(start + 1)
+  | _ -> start
+
+let first_non_blank_in_span s sp =
+  first_non_blank s ~last:sp.last ~start:sp.first
+
+let rec last_non_blank s ~first ~start =
+  if start < first then first - 1 else match s.[start] with
+  | ' ' | '\t' -> last_non_blank s ~first ~start:(start - 1)
+  | _ -> start
+
+let rec rev_drop_spaces s ~first ~start =
+  if start < first then first - 1 else
+  if s.[start] = ' ' then rev_drop_spaces s ~first ~start:(start - 1) else start
+
+let push_span ~line first' last' = function
+| (line_start, { line_pos; first; last }) :: acc
+  when (fst line_pos) = (fst line.line_pos) -> (* Merge if on same line *)
+    (line_start, { line with first; last = last' }) :: acc
+| acc ->
+    (line.first, { line with first = first'; last = last' }) :: acc
+
+let accept_to ~char ~next_line s lines ~line spans ~after =
+  (* Includes final [char] in spans *)
+  let rec loop ~char ~next_line s lines line start acc k =
+    if k > line.last then match next_line lines with
+    | None -> None
+    | Some (lines, newline) ->
+        let acc = push_span ~line start line.last acc in
+        let start = first_non_blank_in_span s newline in
+        loop ~char ~next_line s lines newline start acc start
+    else
+    if s.[k] = char
+    then Some (lines, line, push_span ~line start k acc, k)
+    else loop ~char ~next_line s lines line start acc (k + 1)
+  in
+  loop ~char ~next_line s lines line after spans (after + 1)
+
+let accept_upto ~char ~next_line s lines ~line acc ~after =
+  (* Does not not include final [char] in spans and continues on
+     backslashed [char]. *)
+  let rec loop ~char ~next_line s lines line ~prev_bslash start acc k =
+    if k > line.last then match next_line lines with
+    | None -> None
+    | Some (lines, newline) ->
+        if newline.first > newline.last (* empty *) then None else
+        let acc = push_span ~line start line.last acc in
+        let start = first_non_blank_in_span s newline in
+        let prev_bslash = false in
+        loop ~char ~next_line s lines newline ~prev_bslash start acc start
+    else
+    if s.[k] = char && not prev_bslash
+    then Some (lines, line, push_span ~line start (k - 1) acc, k) else
+    let prev_bslash = s.[k] = '\\' && not prev_bslash (* \\ is not *) in
+    loop ~char ~next_line s lines line ~prev_bslash start acc (k + 1)
+  in
+  let start = after + 1 in
+  loop ~char ~next_line s lines line ~prev_bslash:false start acc start
+
+let first_non_blank_over_nl ~next_line s lines ~line ~start =
+  let nb = first_non_blank s ~last:line.last ~start in
+  if nb <= line.last then `This_line nb else
+  match next_line lines with
+  | None -> `None
+  | Some (lines, newline) ->
+      let nb = first_non_blank_in_span s newline in
+      if nb > newline.last then `None else `Next_line (lines, newline, nb)
+
+let first_non_blank_over_nl' ~next_line s lines ~line spans ~start =
+  (* Same as [first_non_blank_over_nl] but pushes skipped data on [spans]. *)
+  match first_non_blank_over_nl ~next_line s lines ~line ~start with
+  | `None -> None
+  | `This_line nb ->
+      let line = { line with first = start } (* no layout *) in
+      let spans = push_span ~line start (nb - 1) spans in
+      Some (lines, line, spans, nb - 1)
+  | `Next_line (lines, newline, nb) ->
+      let line = { line with first = start } (* no layout *) in
+      let spans = push_span ~line start line.last spans in
+      Some (lines, newline, spans, nb - 1)
+
+let first_non_escaped_char c s ~last ~start =
+  let rec loop c s ~last ~start k =
+    if k > last then k else
+    if s.[k] = c && (k = start || s.[k - 1] <> '\\') then k else
+    loop c s ~last ~start (k + 1)
+  in
+  loop c s ~last ~start start
+
+(* Autolinks *)

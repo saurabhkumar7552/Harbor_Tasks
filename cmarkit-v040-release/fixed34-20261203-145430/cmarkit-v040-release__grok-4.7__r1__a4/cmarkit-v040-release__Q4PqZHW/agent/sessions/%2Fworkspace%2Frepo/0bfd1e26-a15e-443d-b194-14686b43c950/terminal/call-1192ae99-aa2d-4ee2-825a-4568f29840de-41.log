@@ -1,0 +1,110 @@
+diff --git a/src/cmarkit_commonmark.mli b/src/cmarkit_commonmark.mli
+index 12cc1e6..6e82515 100644
+--- a/src/cmarkit_commonmark.mli
++++ b/src/cmarkit_commonmark.mli
+@@ -48,87 +48,97 @@ val newline : Cmarkit_renderer.context -> unit
+ type indent =
+ [ `I of int (** Identation by given amount. *)
+ | `L of int * string * int * Uchar.t option
+    (** Indent before, list marker, indent after, list item task extension *)
+ | `Q of int (** Identation followed by a block quote marker and a space *)
+ | `Fn of int * Cmarkit.Label.t (** Indent before, label (footnote extension)*)]
+ (** The type for specifying block indentation. *)
+ 
+ val push_indent : Cmarkit_renderer.context -> indent -> unit
+ (** [push_indent c i] pushes [i] on the current indentation of [c]. This
+     does not render anything. *)
+ 
+ val pop_indent : Cmarkit_renderer.context -> unit
+ (** [pop_indent c] pops the last indentation pushed on [c]. This
+     does not render anything. *)
+ 
+ val indent : Cmarkit_renderer.context -> unit
+ (** [indent i c] outputs current indentation on [c]. Note that [`L]
+     and [`Fn] get replaced by an [`I] indent on subsequent lines, that
+     is the list or foonote marker is output only once. *)
+ 
+ (** {2:bslash Backslash escaping} *)
+ 
+ module Char_set : Set.S with type elt = char
+ (** Sets of US-ASCII characters. *)
+ 
+ val escaped_string :
+   ?esc_ctrl:bool -> Cmarkit_renderer.context -> Char_set.t -> string -> unit
+ (** [escaped_string ?esc_ctrl c cs s] renders [s] on [c] with
+     characters in [cs] backslash escaped. If [esc_ctrl] is [true]
+-    (default) {{:https://spec.commonmark.org/0.30/#ascii-control-character}
++    (default) {{:https://spec.commonmark.org/0.31.2/#ascii-control-character}
+     ASCII control characters} are escaped to decimal escapes. *)
+ 
+ val buffer_add_escaped_string :
+   ?esc_ctrl:bool -> Buffer.t -> Char_set.t -> string -> unit
+ (** [buffer_add_escaped_string b cs s] is {!escaped_string} but
+     appends to a buffer value. *)
+ 
+ val escaped_text : Cmarkit_renderer.context -> string -> unit
+ (** [escaped_text c s] renders [s] on [c] trying to be smart about escaping
+     Commonmark structural symbols for {!Cmarkit.Inline.extension-Text} inlines.
+     We assume text can be anywhere in a sequence of inlines and in particular
+     that it can start a line. This function also takes into account
+     the existence of the {{!Cmarkit.extensions}extensions}.
+ 
+     As such we escape:
+ 
+     {ul
+     {- These block markers: [-] [+] [_] [=] only if present at [s.[0]].}
+-    {- Only the first of runs of them: [#] [`]}
+-    {- Only the first of a run longer than 1: [~]
+-       ({{!Cmarkit.ext_strikethrough}strikethrough extension}).}
++    {- Only if at the end of the string or if followed by a space or a tab: [#]}
++    {- [~] when it is not preceded by another [~] in [s] and it is either
++       followed by [~] or is the last character of [s]. So only the first
++       [~] of a run is ever escaped, and a run of length 1 is escaped only
++       at the end of [s] (avoids creating a
++       {{!Cmarkit.ext_strikethrough}strikethrough extension} or a code fence).
++       For example the text [~~~strike me~~] renders as
++       [\~~~strike me\~~] (not [\~~~strike me\~\~]).}
+     {- [&] if followed by an US-ASCII letter or [#].}
+-    {- [!] if it is the last character of [s].}
+-    {- [.] or [)] only if preceeded by at most 9 digits to the start of text.}
+-    {- Everywhere, [*] [_] [\ ] [<] [>] [\[] [\]],
+-      {{:https://spec.commonmark.org/0.30/#ascii-control-character}
++    {- [!] if it is the last character of [s] (could create an unwanted
++       image link if followed by a link inline). A final [~] follows the
++       [~] rule above: it is escaped only if the character before it is
++       not [~] (otherwise it could create a code fence if followed by a
++       {{!Cmarkit.ext_strikethrough}strikethrough} inline).}
++    {- [.] or [)] only if preceeded by at most 9 digits to the start of text
++       and followed by a space, tab or the end of string.}
++    {- Everywhere, [`] [*] [_] [\ ] [<] [>] [\[] [\]],
++      {{:https://spec.commonmark.org/0.31.2/#ascii-control-character}
+        ASCII control characters}, [$] ({{!Cmarkit.ext_math_inline}inline math
+        extension}), [|] ({{!Cmarkit.ext_tables}table extension}) }} *)
+ 
+ val buffer_add_escaped_text : Buffer.t -> string -> unit
+ (** [buffer_add_escaped_text b s] is {!escaped_text} but appends to
+     a buffer value. *)
+ 
+ (** {1:layout Source layout preservation}
+ 
+     The abstract syntax tree has a few block cases and data fields to
+     represent the source document layout. This allows to update
+     CommonMark documents without normalizing them too much when they
+     are {{!Cmarkit.Doc.of_string}parsed} with [layout:true].
+ 
+     To keep things reasonably simple a few things are {b not} attempted like:
+ 
+     {ol
+     {- Preserving entities and character references.}
+     {- Preserving the exact line by line indentation layout of container
+        blocks.}
+     {- Preserving lazy continuation lines.}
+     {- Keeping track of used newlines except for the first one.}
+     {- Preserving layout source location information when it can be
+        reconstructed from the document data source location.}}
+ 
+     In general we try to keep the following desirable properties
+     for the abstract syntax tree definition:
+ 
+     {ol
+     {- Layout information should not interfere with document data or

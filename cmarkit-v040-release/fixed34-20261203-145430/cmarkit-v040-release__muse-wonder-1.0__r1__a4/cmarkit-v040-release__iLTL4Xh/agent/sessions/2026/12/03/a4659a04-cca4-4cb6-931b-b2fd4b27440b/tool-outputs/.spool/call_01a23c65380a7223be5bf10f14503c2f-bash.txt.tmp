@@ -1,0 +1,124 @@
+26:module Textloc : sig
+77:  val make : ?textloc:Textloc.t -> unit -> t
+80:  val textloc : t -> Textloc.t
+81:  val with_textloc : keep_id:bool -> t -> Textloc.t -> t
+(*---------------------------------------------------------------------------
+   Copyright (c) 2023 The cmarkit programmers. All rights reserved.
+   Distributed under the ISC license, see terms at the end of the file.
+  ---------------------------------------------------------------------------*)
+
+open Std
+open Cmarkit
+
+let strf = Printf.sprintf
+let pf = Format.fprintf
+let cut = Format.pp_print_cut
+let indent ppf n = for i = 1 to n do Format.pp_print_space ppf () done
+let loc kind ~indent:n ppf m =
+  pf ppf "@[<v>@[%a%s:@]@,@[%a%a@]@]"
+    indent n kind
+    indent n Textloc.pp_ocaml (Meta.textloc m)
+
+let block_line kind ~indent ppf (_, m) = loc kind ~indent ppf m
+let tight_block_line kind ~indent ppf (_, (_, m)) = loc kind ~indent ppf m
+let tight_block_lines kind ~indent ppf ls =
+  Format.pp_print_list (tight_block_line kind ~indent) ppf ls
+
+let label ~indent ppf l =
+  tight_block_lines "Label" ~indent ppf (Label.text l)
+
+let defined_label ~indent ppf l =
+  tight_block_lines "Defined label" ~indent ppf (Label.text l)
+
+let label_def ~indent ppf l =
+  tight_block_lines "Label definition" ~indent ppf (Label.text l)
+
+let link_definition ~indent ppf ld =
+  let label ppf = function
+  | None -> () | Some l -> cut ppf (); label ~indent ppf l
+  in
+  let defined_label ppf = function
+  | None -> () | Some l -> cut ppf (); defined_label ~indent ppf l
+  in
+  let dest ppf = function
+  | None -> () | Some (_, m) -> cut ppf (); loc "Destination" ~indent ppf m
+  in
+  let title ppf = function
+  | None -> () | Some ls -> cut ppf (); tight_block_lines "Title" ~indent ppf ls
+  in
+  pf ppf "%a%a%a%a"
+    label (Link_definition.label ld)
+    defined_label (Link_definition.defined_label ld)
+    dest (Link_definition.dest ld)
+    title (Link_definition.title ld)
+
+let link_reference ~indent:n ppf = function
+| `Ref (_, l, ref) ->
+    label ~indent:n ppf l; cut ppf (); label_def ~indent:n ppf ref
+| `Inline (ld, m) ->
+    pf ppf "%a%a" (loc "Inline" ~indent:n) m (link_definition ~indent:n) ld
+
+let rec inlines ~indent ppf = function
+| [] -> () | is -> cut ppf (); Format.pp_print_list (inline ~indent) ppf is
+
+and link kind ~indent:n ppf (l, m) =
+  pf ppf "@[<v>%a@,%a@,%a@]"
+    (loc kind ~indent:n) m
+    (inline ~indent:(n + 2)) (Inline.Link.text l)
+    (link_reference ~indent:(n + 2)) (Inline.Link.reference l)
+
+and inline ~indent:n ppf = function
+| Inline.Autolink (a, m) ->
+    let is_email = Inline.Autolink.is_email a in
+    let link = Inline.Autolink.link a in
+    let autolink = strf "Autolink (email:%b)" is_email in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc autolink ~indent:n) m (loc "Link" ~indent:(n + 2)) (snd link)
+| Inline.Break (b, m) ->
+    let label = match Inline.Break.type' b with
+    | `Hard -> "Hard break" | `Soft -> "Soft break"
+    in
+    let layout_before = Inline.Break.layout_before b in
+    let layout_after = Inline.Break.layout_after b in
+    pf ppf "@[<v>%a@,%a@,%a@]"
+      (loc label ~indent:n) m
+      (loc "Layout before" ~indent:(n + 2)) (snd layout_before)
+      (loc "Layout after" ~indent:(n + 2)) (snd layout_after)
+| Inline.Code_span (c, m) ->
+    let line = tight_block_line "Code span line" ~indent:(n + 2) in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc "Code span" ~indent:n) m
+      (Format.pp_print_list line) (Inline.Code_span.code_layout c)
+| Inline.Emphasis (e, m) ->
+    let i = Inline.Emphasis.inline e in
+      pf ppf "@[<v>%a@,%a@]"
+        (loc "Emphasis" ~indent:n) m (inline ~indent:(n + 2)) i
+| Inline.Image i ->
+    link "Image" ~indent:n ppf i
+| Inline.Inlines (is, m) ->
+    pf ppf "@[<v>%a%a@]"
+      (loc "Inlines" ~indent:n) m (inlines ~indent:(n + 2)) is
+| Inline.Link l ->
+      link "Link" ~indent:n ppf l
+| Inline.Raw_html (r, m) ->
+    let line = tight_block_line "Raw HTML line" ~indent:(n + 2) in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc "Raw HTML" ~indent:n) m (Format.pp_print_list line) r
+| Inline.Strong_emphasis (e, m) ->
+    let i = Inline.Emphasis.inline e in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc "Strong emphasis" ~indent:n) m (inline ~indent:(n + 2)) i
+| Inline.Text (t, m) ->
+    loc "Text" ~indent:n ppf m
+| Inline.Ext_strikethrough (s, m) ->
+    let i = Inline.Strikethrough.inline s in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc "Strikethrough" ~indent:n) m (inline ~indent:(n + 2)) i
+| Inline.Ext_math_span (ms, m) ->
+    let display = Inline.Math_span.display ms in
+    let line = tight_block_line "Math span line" ~indent:(n + 2) in
+    pf ppf "@[<v>%a@,%a@]"
+      (loc (if display then "Math display span" else "Math span") ~indent:n) m
+      (Format.pp_print_list line) (Inline.Math_span.tex_layout ms)
+| _ ->
+    indent ppf n; Format.pp_print_string ppf "Unknown Cmarkit inline"

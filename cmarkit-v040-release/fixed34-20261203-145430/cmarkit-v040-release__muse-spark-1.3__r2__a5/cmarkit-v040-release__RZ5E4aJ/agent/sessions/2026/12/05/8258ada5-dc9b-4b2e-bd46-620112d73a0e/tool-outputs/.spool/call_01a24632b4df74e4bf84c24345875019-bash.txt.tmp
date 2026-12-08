@@ -1,0 +1,102 @@
+/bin/sh: 1: file: not found
+total 104
+drwxr-xr-x 1 root root 4096 Dec  3 12:52 .
+drwxr-xr-x 1 root root 4096 Dec  3 12:52 ..
+drwxr-xr-x 8 root root 4096 Dec  3 12:52 .git
+-rw-r--r-- 1 root root   24 Dec  1 09:45 .gitignore
+-rw-r--r-- 1 root root   46 Dec  1 09:45 .merlin
+-rw-r--r-- 1 root root   51 Dec  1 09:45 .ocp-indent
+-rw-r--r-- 1 root root 6378 Dec  5 12:32 B0.ml
+-rw-r--r-- 1 root root   16 Dec  1 09:45 BRZO
+-rw-r--r-- 1 root root 1378 Dec  1 09:45 CHANGES.md
+-rw-r--r-- 1 root root 2304 Dec  1 09:45 DEVEL.md
+-rw-r--r-- 1 root root  741 Dec  1 09:45 LICENSE.md
+-rw-r--r-- 1 root root 2047 Dec  1 09:45 README.md
+-rw-r--r-- 1 root root  168 Dec  1 09:45 _tags
+drwxrwxr-x 1 root root 4096 Dec  3 12:21 doc
+-rw-r--r-- 1 root root 1609 Dec  1 09:45 opam
+drwxrwxr-x 1 root root 4096 Dec  3 12:21 pkg
+drwxrwxr-x 1 root root 4096 Dec  5 12:32 src
+drwxrwxr-x 1 root root 4096 Dec  5 12:32 support
+drwxrwxr-x 1 root root 4096 Dec  3 12:21 test
+drwxrwxr-x 1 root root 4096 Dec  3 12:21 tool
+open B0_kit.V000
+open Result.Syntax
+
+let commonmark_version =
+  (* If you update this, also update Cmarkit.commonmark_version
+     and the links in src/*.mli *)
+  "0.31.2"
+
+(* OCaml library names *)
+
+let cmarkit = B0_ocaml.libname "cmarkit"
+let cmdliner = B0_ocaml.libname "cmdliner"
+let uucp = B0_ocaml.libname "uucp"
+
+let b0_std = B0_ocaml.libname "b0.std"
+let b0_file = B0_ocaml.libname "b0.file"
+
+(* Libraries *)
+
+let cmarkit_lib =
+  let srcs = [ `Dir ~/"src" ] in
+  let requires = [] and name = "cmarkit-lib" in
+  B0_ocaml.lib cmarkit ~name ~doc:"The cmarkit library" ~srcs ~requires
+
+(* Tools *)
+
+let cmarkit_tool =
+  let srcs = [ `Dir ~/"tool" ] in
+  let requires = [cmarkit; cmdliner] in
+  B0_ocaml.exe "cmarkit" ~public:true ~doc:"The cmarkit tool" ~srcs ~requires
+
+(* Unicode support
+
+   XXX we could do without both an exe and an action, cf. the Unicode libs. *)
+
+let unicode_data =
+  let srcs = [ `File ~/"support/unicode_data.ml" ] in
+  let requires = [uucp] in
+  let doc = "Generate cmarkit Unicode data" in
+  B0_ocaml.exe "unicode_data" ~doc ~srcs ~requires
+
+let update_unicode =
+  let doc = "Update Unicode character data " in
+  B0_action.make' "update_unicode_data" ~units:[unicode_data] ~doc @@
+  fun _ env ~args:_ ->
+  let* unicode_data = B0_env.unit_cmd env unicode_data in
+  let outf = B0_env.in_scope_dir env ~/"src/cmarkit_data_uchar.ml" in
+  let outf = Os.Cmd.out_file ~force:true ~make_path:false outf in
+  Os.Cmd.run ~stdout:outf unicode_data
+
+(* Tests *)
+
+let update_spec_tests =
+  B0_action.make' "update_spec_tests" ~doc:"Update the CommonMark spec tests" @@
+  fun _ env ~args:_ ->
+  let tests =
+    Fmt.str "https://spec.commonmark.org/%s/spec.json" commonmark_version
+  in
+  let dest = B0_env.in_scope_dir env ~/"test/spec.json" in
+  let dest = Os.Cmd.out_file ~force:true ~make_path:false dest in
+  let* curl = B0_env.get_cmd env Cmd.(arg "curl" % "-L" % tests) in
+  Os.Cmd.run ~stdout:dest curl
+
+let spec_srcs = [`File ~/"test/spec.mli"; `File ~/"test/spec.ml"]
+
+let bench =
+  let doc = "Simple standard CommonMark to HTML renderer for benchmarking" in
+  let srcs = [ `File ~/"test/bench.ml" ] in
+  let requires = [cmarkit] in
+  let meta = B0_meta.(empty |> tag bench) in
+  B0_ocaml.exe "bench" ~doc ~meta ~srcs ~requires
+
+let test_spec =
+  let doc = "Test CommonMark specification conformance tests" in
+  let srcs = `File ~/"test/test_spec.ml" :: spec_srcs in
+  let requires = [ b0_std; b0_file; cmarkit ] in
+  let meta =
+    B0_meta.empty
+    |> B0_meta.tag B0_meta.test
+    |> B0_meta.add B0_unit.exec_cwd `Scope_dir

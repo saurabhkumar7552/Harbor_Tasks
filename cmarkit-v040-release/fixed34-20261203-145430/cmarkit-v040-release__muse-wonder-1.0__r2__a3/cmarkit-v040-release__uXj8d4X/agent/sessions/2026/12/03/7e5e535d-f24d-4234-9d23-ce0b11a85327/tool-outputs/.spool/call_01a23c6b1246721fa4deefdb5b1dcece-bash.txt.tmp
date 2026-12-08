@@ -1,0 +1,80 @@
+827:module Closer_index = struct
+828-  include Map.Make (Closer)
+829-  type nonrec t = Pos_set.t t
+830-
+831-  let add cl pos cidx =
+832-    let add = function
+833-    | None -> Some (Pos_set.singleton pos)
+834-    | Some occs -> Some (Pos_set.add pos occs)
+835-    in
+836-    update cl add cidx
+837-
+838:  let closer_pos cl ~after cidx = match find_opt cl cidx with
+839-  | None -> None
+840-  | Some occs -> Pos_set.find_first_opt (fun pos -> pos > after) occs
+841-
+842:  let closer_exists cl ~after cidx = match closer_pos cl ~after cidx with
+843-  | None -> false | Some _ -> true
+844-end
+845-
+846-(* Columns. That notion is needed to handle tab stops.
+847-   See https://spec.commonmark.org/current/#tabs *)
+848-
+849-type col = int
+850-let[@inline] next_tab_stop col = (col + 4) land (lnot 3)
+851-
+852-(* Parser abstraction *)
+853-
+854-type parser =
+855-  { file : Textloc.fpath (* input file name *);
+856-    i : string (* input string *);
+857-    buf : Buffer.t (* scratch buffer. *);
+858-    exts : bool; (* parse extensions if [true]. *)
+859-    nolocs : bool; (* do not compute locations if [true]. *)
+860-    nolayout : bool; (* do not compute layout fields if [true]. *)
+861-    heading_auto_ids : bool; (* compute heading ids. *)
+862-    nested_links : bool;
+863-    mutable defs : Label.defs;
+864-    resolver : Label.resolver;
+865-    mutable cidx : Closer_index.t; (* For inline parsing. *)
+866-    (* Current line (only used during block parsing) *)
+867-    mutable current_line_pos : Textloc.line_pos;
+868-    mutable current_line_last_char :
+869-      (* first char of line - 1 on empty lines *) Textloc.byte_pos;
+870-    mutable current_char : Textloc.byte_pos;
+871-    mutable current_char_col : col;
+872-    mutable next_non_blank :
+--
+1067:    Closer_index.closer_exists (Closer.Backticks count) ~after cidx
+1068-
+1069-  let has_right_brack ~after cidx =
+1070:    Closer_index.closer_exists Closer.Right_brack ~after cidx
+1071-
+1072-  let has_right_paren ~after cidx =
+1073:    Closer_index.closer_exists Closer.Right_paren ~after cidx
+1074-
+1075:  let emphasis_closer_pos ~char ~after cidx =
+1076:    Closer_index.closer_pos (Closer.Emphasis_marks char) ~after cidx
+1077-
+1078-  let has_emphasis_closer ~char ~after cidx =
+1079:    Closer_index.closer_exists (Closer.Emphasis_marks char) ~after cidx
+1080-
+1081-  let has_strikethrough_closer ~after cidx =
+1082:    Closer_index.closer_exists Closer.Strikethrough_marks ~after cidx
+1083-
+1084-  let has_math_span_closer ~count ~after cidx =
+1085:    Closer_index.closer_exists (Closer.Math_span_marks count) ~after cidx
+1086-
+1087-  let rev_token_list_and_make_closer_index toks =
+1088-    let rec loop cidx acc = function
+1089-    | Backticks { start; count; _ } as t :: toks ->
+1090-        let cidx = Closer_index.add (Closer.Backticks count) start cidx in
+1091-        loop cidx (t :: acc) toks
+1092-    | Right_brack { start } as t :: toks ->
+1093-        let cidx = Closer_index.add Closer.Right_brack start cidx in
+1094-        loop cidx (t :: acc) toks
+1095-    | Right_paren { start } :: toks ->
+1096-        let cidx = Closer_index.add Closer.Right_paren start cidx in
+1097-        loop cidx (* we don't use the token for parsing *) acc toks
+1098-    | Emphasis_marks { start; char; may_close = true } as t :: toks ->
+1099-        let cidx = Closer_index.add (Closer.Emphasis_marks char) start cidx in
