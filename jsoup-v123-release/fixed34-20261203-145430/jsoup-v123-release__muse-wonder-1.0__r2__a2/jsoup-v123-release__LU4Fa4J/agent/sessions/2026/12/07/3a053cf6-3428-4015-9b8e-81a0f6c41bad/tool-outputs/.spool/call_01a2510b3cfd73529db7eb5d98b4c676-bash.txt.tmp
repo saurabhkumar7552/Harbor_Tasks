@@ -1,0 +1,83 @@
+src/main/java/org/jsoup/nodes/NodeUtils.java:20:final class NodeUtils {
+src/main/java/org/jsoup/parser/TreeBuilder.java:25:abstract class TreeBuilder {
+        int endPos = token.endPos();
+
+        // handle implicit element open / closes.
+        if (node instanceof Element) {
+            final Element el = (Element) node;
+            if (token.isEOF()) {
+                if (el.endSourceRange().isTracked())
+                    return; // /body and /html are left on stack until EOF, don't reset them
+                startPos = endPos = reader.pos();
+            } else if (isStart) { // opening tag
+                if  (!token.isStartTag() || !el.normalName().equals(token.asStartTag().normalName)) {
+                    endPos = startPos;
+                }
+            } else { // closing tag
+                if (!el.tag().isEmpty() && !el.tag().isSelfClosing()) {
+                    if (!token.isEndTag() || !el.normalName().equals(token.asEndTag().normalName)) {
+                        endPos = startPos;
+                    }
+                }
+            }
+        }
+
+        Range.Position startPosition = new Range.Position
+            (startPos, reader.lineNumber(startPos), reader.columnNumber(startPos));
+        Range.Position endPosition = new Range.Position
+            (endPos, reader.lineNumber(endPos), reader.columnNumber(endPos));
+        Range range = new Range(startPosition, endPosition);
+        node.attributes().userData(isStart ? SharedConstants.RangeKey : SharedConstants.EndRangeKey, range);
+    }
+}
+                // the tokeniser has skipped whitespace control chars, but trimming could collapse to empty for other control codes, so verify here
+                String name = attrName.value();
+                name = name.trim();
+                if (!name.isEmpty()) {
+                    String value;
+                    if (attrValue.hasData())
+                        value = attrValue.value();
+                    else if (hasEmptyAttrValue)
+                        value = "";
+                    else
+                        value = null;
+                    // note that we add, not put. So that the first is kept, and rest are deduped, once in a context where case sensitivity is known, and we can warn for duplicates.
+                    attributes.add(name, value);
+
+                    trackAttributeRange(name);
+                }
+            }
+            resetPendingAttr();
+        }
+
+        private void trackAttributeRange(String name) {
+            if (trackSource && isStartTag()) {
+                final StartTag start = asStartTag();
+                final CharacterReader r = start.treeBuilder.reader;
+                final boolean preserve = start.treeBuilder.settings.preserveAttributeCase();
+
+                assert attributes != null;
+                if (!preserve) name = Normalizer.lowerCase(name);
+                if (attributes.sourceRange(name).nameRange().isTracked()) return; // dedupe ranges as we go; actual attributes get deduped later for error count
+
+                // if there's no value (e.g. boolean), make it an implicit range at current
+                if (!attrValue.hasData()) attrValStart = attrValEnd = attrNameEnd;
+
+                Range.AttributeRange range = new Range.AttributeRange(
+                    new Range(
+                        new Range.Position(attrNameStart, r.lineNumber(attrNameStart), r.columnNumber(attrNameStart)),
+                        new Range.Position(attrNameEnd, r.lineNumber(attrNameEnd), r.columnNumber(attrNameEnd))),
+                    new Range(
+                        new Range.Position(attrValStart, r.lineNumber(attrValStart), r.columnNumber(attrValStart)),
+                        new Range.Position(attrValEnd, r.lineNumber(attrValEnd), r.columnNumber(attrValEnd)))
+                );
+                attributes.sourceRange(name, range);
+            }
+        }
+
+        final boolean hasAttributes() {
+            return attributes != null;
+        }
+
+        final boolean hasAttributeIgnoreCase(String key) {
+            return attributes != null && attributes.hasKeyIgnoreCase(key);

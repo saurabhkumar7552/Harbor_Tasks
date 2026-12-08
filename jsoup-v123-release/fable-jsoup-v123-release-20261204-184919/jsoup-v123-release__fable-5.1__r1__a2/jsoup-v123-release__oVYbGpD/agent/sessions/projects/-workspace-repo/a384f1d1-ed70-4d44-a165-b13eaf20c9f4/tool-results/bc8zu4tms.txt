@@ -1,0 +1,845 @@
+package org.jsoup.parser;
+import org.jsoup.helper.Validate;
+import org.jsoup.internal.StringUtil;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Entities;
+import org.jspecify.annotations.Nullable;
+import java.util.Arrays;
+/**
+ * Readers the input stream into tokens.
+ */
+final class Tokeniser {
+    static final char replacementChar = '\uFFFD'; // replaces null character
+    private static final char[] notCharRefCharsSorted = new char[]{'\t', '\n', '\r', '\f', ' ', '<', '&'};
+    // Some illegal character escapes are parsed by browsers as windows-1252 instead. See issue #1034
+    // https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state
+    static final int win1252ExtensionsStart = 0x80;
+    static final int[] win1252Extensions = new int[] {
+            // we could build this manually, but Windows-1252 is not a standard java charset so that could break on
+            // some platforms - this table is verified with a test
+            0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+    };
+    static {
+        Arrays.sort(notCharRefCharsSorted);
+    }
+    private final CharacterReader reader; // html input
+    private final ParseErrorList errors; // errors found while tokenising
+    private TokeniserState state = TokeniserState.Data; // current tokenisation state
+    @Nullable private Token emitPending = null; // the token we are about to emit on next read
+    private boolean isEmitPending = false;
+    final TokenData dataBuffer = new TokenData(); // buffers data looking for </script>
+    final Document.OutputSettings.Syntax syntax; // html or xml syntax; affects processing of xml declarations vs as bogus comments
+    final Token.StartTag startPending;
+    final Token.EndTag endPending;
+    Token.Tag tagPending; // tag we are building up: start or end pending
+    final Token.Character charPending = new Token.Character();
+    final Token.Doctype doctypePending = new Token.Doctype(); // doctype building up
+    final Token.Comment commentPending = new Token.Comment(); // comment building up
+    final Token.XmlDecl xmlDeclPending; // xml decl building up
+    @Nullable private String lastStartTag; // the last start tag emitted, to test appropriate end tag
+    @Nullable private String lastStartCloseSeq; // "</" + lastStartTag, so we can quickly check for that in RCData
+    private int markupStartPos, charStartPos = 0; // reader pos at the start of markup / characters. markup updated on state transition, char on token emit.
+    Tokeniser(TreeBuilder treeBuilder) {
+        syntax = treeBuilder instanceof XmlTreeBuilder ? Document.OutputSettings.Syntax.xml : Document.OutputSettings.Syntax.html;
+        tagPending = startPending  = new Token.StartTag(treeBuilder);
+        endPending = new Token.EndTag(treeBuilder);
+        xmlDeclPending = new Token.XmlDecl(treeBuilder);
+        this.reader = treeBuilder.reader;
+        this.errors = treeBuilder.parser.getErrors();
+    }
+    Token read() {
+        while (!isEmitPending) {
+            state.read(this, reader);
+        }
+        // if emit is pending, a non-character token was found: return any chars in buffer, and leave token for next read:
+        if (charPending.data.hasData()) {
+            return charPending;
+        } else {
+            isEmitPending = false;
+            assert emitPending != null;
+            return emitPending;
+        }
+    }
+    void emit(Token token) {
+        Validate.isFalse(isEmitPending);
+        emitPending = token;
+        isEmitPending = true;
+        token.startPos(markupStartPos);
+        token.endPos(reader.pos());
+        charStartPos = reader.pos(); // update char start when we complete a token emit
+        if (token.type == Token.TokenType.StartTag) {
+            Token.StartTag startTag = (Token.StartTag) token;
+            lastStartTag = startTag.name();
+            lastStartCloseSeq = null; // only lazy inits
+        } else if (token.type == Token.TokenType.EndTag) {
+            Token.EndTag endTag = (Token.EndTag) token;
+            if (endTag.hasAttributes())
+                error("Attributes incorrectly present on end tag [/%s]", endTag.normalName());
+        }
+    }
+    void emit(final String str) {
+        // buffer strings up until last string token found, to emit only one token for a run of character refs etc.
+        // does not set isEmitPending; read checks that
+        // todo move "<" to '<'...
+        charPending.append(str);
+        charPending.startPos(charStartPos);
+        charPending.endPos(reader.pos());
+    }
+    void emit(char c) {
+        charPending.data.append(c);
+        charPending.startPos(charStartPos);
+        charPending.endPos(reader.pos());
+    }
+    void emit(int[] codepoints) {
+        emit(new String(codepoints, 0, codepoints.length));
+    }
+    void transition(TokeniserState newState) {
+        // track markup position on state transitions
+        if (newState == TokeniserState.TagOpen)
+            markupStartPos = reader.pos();
+        this.state = newState;
+    }
+    void advanceTransition(TokeniserState newState) {
+        transition(newState);
+        reader.advance();
+    }
+    final private int[] codepointHolder = new int[1]; // holder to not have to keep creating arrays
+    final private int[] multipointHolder = new int[2];
+    /** Tries to consume a character reference, and returns: null if nothing, int[1], or int[2]. */
+    int @Nullable [] consumeCharacterReference(@Nullable Character additionalAllowedCharacter, boolean inAttribute) {
+        if (reader.isEmpty())
+            return null;
+        if (additionalAllowedCharacter != null && additionalAllowedCharacter == reader.current())
+            return null;
+        if (reader.matchesAnySorted(notCharRefCharsSorted))
+            return null;
+        final int[] codeRef = codepointHolder;
+        reader.mark();
+        if (reader.matchConsume("#")) { // numbered
+            boolean isHexMode = reader.matchConsumeIgnoreCase("X");
+            String numRef = isHexMode ? reader.consumeHexSequence() : reader.consumeDigitSequence();
+            if (numRef.isEmpty()) { // didn't match anything
+                characterReferenceError("numeric reference with no numerals");
+                reader.rewindToMark();
+                return null;
+            }
+            reader.unmark();
+            if (!reader.matchConsume(";"))
+                characterReferenceError("missing semicolon on [&#%s]", numRef); // missing semi
+            int charval = -1;
+            try {
+                int base = isHexMode ? 16 : 10;
+                charval = Integer.valueOf(numRef, base);
+            } catch (NumberFormatException ignored) {
+                // skip
+            }
+            // todo: check for extra illegal unicode points as parse errors - described https://html.spec.whatwg.org/multipage/syntax.html#character-references and in Infra
+            // The numeric character reference forms described above are allowed to reference any code point excluding U+000D CR, noncharacters, and controls other than ASCII whitespace.
+            if (charval == -1 || charval > 0x10FFFF) {
+                characterReferenceError("character [%s] outside of valid range", charval);
+                codeRef[0] = replacementChar;
+            } else {
+                // fix illegal unicode characters to match browser behavior
+                if (charval >= win1252ExtensionsStart && charval < win1252ExtensionsStart + win1252Extensions.length) {
+                    characterReferenceError("character [%s] is not a valid unicode code point", charval);
+                    charval = win1252Extensions[charval - win1252ExtensionsStart];
+                }
+                // todo: implement number replacement table
+                // todo: check for extra illegal unicode points as parse errors
+                codeRef[0] = charval;
+            }
+            return codeRef;
+        } else { // named
+            // get as many letters as possible, and look for matching entities.
+            String nameRef = reader.consumeLetterThenDigitSequence();
+            boolean looksLegit = reader.matches(';');
+            // found if a base named entity without a ;, or an extended entity with the ;.
+            boolean found = (Entities.isBaseNamedEntity(nameRef) || (Entities.isNamedEntity(nameRef) && looksLegit));
+            if (!found) {
+                reader.rewindToMark();
+                if (looksLegit) // named with semicolon
+                    characterReferenceError("invalid named reference [%s]", nameRef);
+                if (inAttribute) return null;
+                // check if there's a base prefix match; consume and use that if so
+                String prefix = Entities.findPrefix(nameRef);
+                if (prefix.isEmpty()) return null;
+                reader.matchConsume(prefix);
+                nameRef = prefix;
+            }
+            if (inAttribute && (reader.matchesAsciiAlpha() || reader.matchesDigit() || reader.matchesAny('=', '-', '_'))) {
+                // don't want that to match
+                reader.rewindToMark();
+                return null;
+            }
+            reader.unmark();
+            if (!reader.matchConsume(";"))
+                characterReferenceError("missing semicolon on [&%s]", nameRef); // missing semi
+            int numChars = Entities.codepointsForName(nameRef, multipointHolder);
+            if (numChars == 1) {
+                codeRef[0] = multipointHolder[0];
+                return codeRef;
+            } else if (numChars ==2) {
+                return multipointHolder;
+            } else {
+                Validate.fail("Unexpected characters returned for " + nameRef);
+                return multipointHolder;
+            }
+        }
+    }
+    Token.Tag createTagPending(boolean start) {
+        tagPending = start ? startPending.reset() : endPending.reset();
+        return tagPending;
+    }
+    Token.XmlDecl createXmlDeclPending(boolean isDeclaration) {
+        Token.XmlDecl decl = xmlDeclPending.reset();
+        decl.isDeclaration = isDeclaration;
+        tagPending = decl;
+        return decl;
+    }
+    void emitTagPending() {
+        tagPending.finaliseTag();
+        emit(tagPending);
+    }
+    void createCommentPending() {
+        commentPending.reset();
+    }
+    void emitCommentPending() {
+        emit(commentPending);
+    }
+    void createBogusCommentPending() {
+        commentPending.reset();
+        commentPending.bogus = true;
+    }
+    void createDoctypePending() {
+        doctypePending.reset();
+    }
+    void emitDoctypePending() {
+        emit(doctypePending);
+    }
+    void createTempBuffer() {
+        dataBuffer.reset();
+    }
+    boolean isAppropriateEndTagToken() {
+        return lastStartTag != null && tagPending.name().equalsIgnoreCase(lastStartTag);
+    }
+    @Nullable String appropriateEndTagName() {
+        return lastStartTag; // could be null
+    }
+    /** Returns the closer sequence {@code </lastStart} */
+    String appropriateEndTagSeq() {
+        if (lastStartCloseSeq == null) // reset on start tag emit
+            lastStartCloseSeq = "</" + lastStartTag;
+        return lastStartCloseSeq;
+    }
+    void error(TokeniserState state) {
+        if (errors.canAddError())
+            errors.add(new ParseError(reader, "Unexpected character '%s' in input state [%s]", reader.current(), state));
+    }
+    void eofError(TokeniserState state) {
+        if (errors.canAddError())
+            errors.add(new ParseError(reader, "Unexpectedly reached end of file (EOF) in input state [%s]", state));
+    }
+    private void characterReferenceError(String message, Object... args) {
+        if (errors.canAddError())
+            errors.add(new ParseError(reader, String.format("Invalid character reference: " + message, args)));
+    }
+    void error(String errorMsg) {
+        if (errors.canAddError())
+            errors.add(new ParseError(reader, errorMsg));
+    }
+    void error(String errorMsg, Object... args) {
+        if (errors.canAddError())
+            errors.add(new ParseError(reader, errorMsg, args));
+    }
+    /**
+     * Utility method to consume reader and unescape entities found within.
+     * @param inAttribute if the text to be unescaped is in an attribute
+     * @return unescaped string from reader
+     */
+    String unescapeEntities(boolean inAttribute) {
+        StringBuilder builder = StringUtil.borrowBuilder();
+        while (!reader.isEmpty()) {
+            builder.append(reader.consumeTo('&'));
+            if (reader.matches('&')) {
+                reader.consume();
+                int[] c = consumeCharacterReference(null, inAttribute);
+                if (c == null || c.length==0)
+                    builder.append('&');
+                else {
+                    builder.appendCodePoint(c[0]);
+                    if (c.length == 2)
+                        builder.appendCodePoint(c[1]);
+                }
+            }
+        }
+        return StringUtil.releaseBuilder(builder);
+    }
+}
+package org.jsoup.parser;
+import org.jspecify.annotations.Nullable;
+import java.util.Objects;
+import static org.jsoup.parser.Parser.NamespaceHtml;
+/**
+ A Tag represents an Element's name and configured options, common throughout the Document. Options may affect the parse
+ and output.
+ @see TagSet
+ @see Parser#tagSet(TagSet) */
+public class Tag implements Cloneable {
+    /** Tag option: the tag is known (specifically defined). This impacts if options may need to be inferred (when not
+     known) in, e.g., the pretty-printer. Set when a tag is added to a TagSet, or when settings are set(). */
+    public static int Known = 1;
+    /** Tag option: the tag is a void tag (e.g., {@code <img>}), that can contain no children, and in HTML does not require closing. */
+    public static int Void = 1 << 1;
+    /** Tag option: the tag is a block tag (e.g., {@code <div>}, {@code <p>}). Causes the element to be indented when pretty-printing. If not a block, it is inline. */
+    public static int Block = 1 << 2;
+    /** Tag option: the tag is a block tag that will only hold inline tags (e.g., {@code <p>}); used for formatting. (Must also set Block.) */
+    public static int InlineContainer = 1 << 3;
+    /** Tag option: the tag can self-close (e.g., {@code <foo />}). */
+    public static int SelfClose = 1 << 4;
+    /** Tag option: the tag has been seen self-closing in this parse. */
+    public static int SeenSelfClose = 1 << 5;
+    /** Tag option: the tag preserves whitespace (e.g., {@code <pre>}). */
+    public static int PreserveWhitespace = 1 << 6;
+    /** Tag option: the tag is an RCDATA element that can have text and character references (e.g., {@code <title>}, {@code <textarea>}). */
+    public static int RcData = 1 << 7;
+    /** Tag option: the tag is a Data element that can have text but not character references (e.g., {@code <style>}, {@code <script>}). */
+    public static int Data = 1 << 8;
+    /** Tag option: the tag's value will be included when submitting a form (e.g., {@code <input>}). */
+    public static int FormSubmittable = 1 << 9;
+    String namespace;
+    String tagName;
+    String normalName; // always the lower case version of this tag, regardless of case preservation mode
+    int options = 0;
+    /**
+     Create a new Tag, with the given name and namespace.
+     <p>The tag is not implicitly added to any TagSet.</p>
+     @param tagName the name of the tag. Case-sensitive.
+     @param namespace the namespace for the tag.
+     @see TagSet#valueOf(String, String)
+     @since 1.20.1
+     */
+    public Tag(String tagName, String namespace) {
+        this(tagName, ParseSettings.normalName(tagName), namespace);
+    }
+    /**
+     Create a new Tag, with the given name, in the HTML namespace.
+     <p>The tag is not implicitly added to any TagSet.</p>
+     @param tagName the name of the tag. Case-sensitive.
+     @see TagSet#valueOf(String, String)
+     @since 1.20.1
+     */
+    public Tag(String tagName) {
+        this(tagName, ParseSettings.normalName(tagName), NamespaceHtml);
+    }
+    /** Path for TagSet defaults, no options set; normal name is already LC. */
+    Tag(String tagName, String normalName, String namespace) {
+        this.tagName = tagName;
+        this.normalName = normalName;
+        this.namespace = namespace;
+    }
+    /**
+     * Get this tag's name.
+     *
+     * @return the tag's name
+     */
+    public String getName() {
+        return tagName;
+    }
+    /**
+     Get this tag's name.
+     @return the tag's name
+     */
+    public String name() {
+        return tagName;
+    }
+    /**
+     Change the tag's name. As Tags are reused throughout a Document, this will change the name for all uses of this tag.
+     @param tagName the new name of the tag. Case-sensitive.
+     @return this tag
+     @since 1.20.1
+     */
+    public Tag name(String tagName) {
+        this.tagName = tagName;
+        this.normalName = ParseSettings.normalName(tagName);
+        return this;
+    }
+    /**
+     Get this tag's prefix, if it has one; else the empty string.
+     <p>For example, {@code <book:title>} has prefix {@code book}, and tag name {@code book:title}.</p>
+     @return the tag's prefix
+     @since 1.20.1
+     */
+    public String prefix() {
+        int pos = tagName.indexOf(':');
+        if (pos == -1) return "";
+        else return tagName.substring(0, pos);
+    }
+    /**
+     Get this tag's local name. The local name is the name without the prefix (if any).
+     <p>For exmaple, {@code <book:title>} has local name {@code title}, and tag name {@code book:title}.</p>
+     @return the tag's local name
+     @since 1.20.1
+     */
+    public String localName() {
+        int pos = tagName.indexOf(':');
+        if (pos == -1) return tagName;
+        else return tagName.substring(pos + 1);
+    }
+    /**
+     * Get this tag's normalized (lowercased) name.
+     * @return the tag's normal name.
+     */
+    public String normalName() {
+        return normalName;
+    }
+    /**
+     Get this tag's namespace.
+     @return the tag's namespace
+     */
+    public String namespace() {
+        return namespace;
+    }
+    /**
+     Set the tag's namespace. As Tags are reused throughout a Document, this will change the namespace for all uses of this tag.
+     @param namespace the new namespace of the tag.
+     @return this tag
+     @since 1.20.1
+     */
+    public Tag namespace(String namespace) {
+        this.namespace = namespace;
+        return this;
+    }
+    /**
+     Set an option on this tag.
+     <p>Once a tag has a setting applied, it will be considered a known tag.</p>
+     @param option the option to set
+     @return this tag
+     @since 1.20.1
+     */
+    public Tag set(int option) {
+        options |= option;
+        options |= Tag.Known; // considered known if touched
+        return this;
+    }
+    /**
+     Test if an option is set on this tag.
+     @param option the option to test
+     @return true if the option is set
+     @since 1.20.1
+     */
+    public boolean is(int option) {
+        return (options & option) != 0;
+    }
+    /**
+     Clear (unset) an option from this tag.
+     @param option the option to clear
+     @return this tag
+     @since 1.20.1
+     */
+    public Tag clear(int option) {
+        options &= ~option;
+        // considered known if touched, unless explicitly clearing known
+        if (option != Tag.Known) options |= Tag.Known;
+        return this;
+    }
+    /**
+     * Get a Tag by name. If not previously defined (unknown), returns a new generic tag, that can do anything.
+     * <p>
+     * Pre-defined tags (p, div etc) will be ==, but unknown tags are not registered and will only .equals().
+     * </p>
+     * 
+     * @param tagName Name of tag, e.g. "p". Case-insensitive.
+     * @param namespace the namespace for the tag.
+     * @param settings used to control tag name sensitivity
+     * @see TagSet
+     * @return The tag, either defined or new generic.
+     */
+    public static Tag valueOf(String tagName, String namespace, ParseSettings settings) {
+        return TagSet.Html().valueOf(tagName, null, namespace, settings.preserveTagCase());
+    }
+    /**
+     * Get a Tag by name. If not previously defined (unknown), returns a new generic tag, that can do anything.
+     * <p>
+     * Pre-defined tags (P, DIV etc) will be ==, but unknown tags are not registered and will only .equals().
+     * </p>
+     *
+     * @param tagName Name of tag, e.g. "p". <b>Case sensitive</b>.
+     * @return The tag, either defined or new generic.
+     * @see #valueOf(String tagName, String namespace, ParseSettings settings)
+     */
+    public static Tag valueOf(String tagName) {
+        return valueOf(tagName, NamespaceHtml, ParseSettings.preserveCase);
+    }
+    /**
+     * Get a Tag by name. If not previously defined (unknown), returns a new generic tag, that can do anything.
+     * <p>
+     * Pre-defined tags (P, DIV etc) will be ==, but unknown tags are not registered and will only .equals().
+     * </p>
+     *
+     * @param tagName Name of tag, e.g. "p". <b>Case sensitive</b>.
+     * @param settings used to control tag name sensitivity
+     * @return The tag, either defined or new generic.
+     * @see #valueOf(String tagName, String namespace, ParseSettings settings)
+     */
+    public static Tag valueOf(String tagName, ParseSettings settings) {
+        return valueOf(tagName, NamespaceHtml, settings);
+    }
+    /**
+     * Gets if this is a block tag.
+     *
+     * @return if block tag
+     */
+    public boolean isBlock() {
+        return (options & Block) != 0;
+    }
+    /**
+     Get if this is an InlineContainer tag.
+     @return true if an InlineContainer (which formats children as inline).
+     @deprecated setting is only used within the Printer. Will be removed in a future release.
+     */
+    @Deprecated public boolean formatAsBlock() {
+        return (options & InlineContainer) != 0;
+    }
+    /**
+     * Gets if this tag is an inline tag. Just the opposite of isBlock.
+     *
+     * @return if this tag is an inline tag.
+     */
+    public boolean isInline() {
+        return (options & Block) == 0;
+    }
+    /**
+     Get if this is void (aka empty) tag.
+     @return true if this is a void tag
+     */
+    public boolean isEmpty() {
+        return (options & Void) != 0;
+    }
+    /**
+     * Get if this tag is self-closing.
+     *
+     * @return if this tag should be output as self-closing.
+     */
+    public boolean isSelfClosing() {
+        return (options & SelfClose) != 0 || (options & Void) != 0;
+    }
+    /**
+     * Get if this is a pre-defined tag in the TagSet, or was auto created on parsing.
+     *
+     * @return if a known tag
+     */
+    public boolean isKnownTag() {
+        return (options & Known) != 0;
+    }
+    /**
+     * Check if this tag name is a known HTML tag.
+     *
+     * @param tagName name of tag
+     * @return if known HTML tag
+     */
+    public static boolean isKnownTag(String tagName) {
+        return TagSet.HtmlTagSet.get(tagName, NamespaceHtml) != null;
+    }
+    /**
+     * Get if this tag should preserve whitespace within child text nodes.
+     *
+     * @return if preserve whitespace
+     */
+    public boolean preserveWhitespace() {
+        return (options & PreserveWhitespace) != 0;
+    }
+    /**
+     * Get if this tag represents an element that should be submitted with a form. E.g. input, option
+     * @return if submittable with a form
+     */
+    public boolean isFormSubmittable() {
+        return (options & FormSubmittable) != 0;
+    }
+    void setSeenSelfClose() {
+        options |= Tag.SeenSelfClose; // does not change known status
+    }
+    /**
+     If this Tag uses a specific text TokeniserState for its content, returns that; otherwise null.
+     */
+    @Nullable TokeniserState textState() {
+        if (is(RcData)) return TokeniserState.Rcdata;
+        if (is(Data))   return TokeniserState.Rawtext;
+        else            return null;
+    }
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof Tag)) return false;
+        Tag tag = (Tag) o;
+        return Objects.equals(tagName, tag.tagName) &&
+            Objects.equals(namespace, tag.namespace) &&
+            Objects.equals(normalName, tag.normalName) &&
+            options == tag.options;
+    }
+    /**
+     Hashcode of this Tag, consisting of the tag name and namespace.
+     */
+    @Override
+    public int hashCode() {
+        return Objects.hash(tagName, namespace); // options not included so that mutations do not prevent use as a key
+    }
+    @Override
+    public String toString() {
+        return tagName;
+    }
+    @Override
+    protected Tag clone() {
+        try {
+            return (Tag) super.clone();
+        } catch (CloneNotSupportedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+}
+package org.jsoup.parser;
+import org.jsoup.helper.Validate;
+import org.jsoup.internal.SharedConstants;
+import org.jspecify.annotations.Nullable;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
+import static org.jsoup.parser.Parser.NamespaceHtml;
+import static org.jsoup.parser.Parser.NamespaceMathml;
+import static org.jsoup.parser.Parser.NamespaceSvg;
+/**
+ A TagSet controls the {@link Tag} configuration for a Document's parse, and its serialization. It contains the initial
+ defaults, and after the parse, any additionally discovered tags.
+ @see Parser#tagSet(TagSet)
+ @since 1.20.1
+ */
+public class TagSet {
+    static final TagSet HtmlTagSet = initHtmlDefault();
+    private final Map<String, Map<String, Tag>> tags = new HashMap<>(); // namespace -> tag name -> Tag
+    private final @Nullable TagSet source; // source to pull tags from on demand
+    private @Nullable ArrayList<Consumer<Tag>> customizers; // optional onNewTag tag customizer
+    /**
+     Returns a mutable copy of the default HTML tag set.
+     */
+    public static TagSet Html() {
+        return new TagSet(HtmlTagSet);
+    }
+    public TagSet() {
+        source = null;
+    }
+    public TagSet(TagSet original) {
+        this.source = original;
+    }
+    /**
+     Insert a tag into this TagSet. If the tag already exists, it is replaced.
+     <p>Tags explicitly added like this are considered to be known tags (vs those that are dynamically created via
+     .valueOf() if not already in the set.</p>
+     @param tag the tag to add
+     @return this TagSet
+     */
+    public TagSet add(Tag tag) {
+        tag.set(Tag.Known);
+        doAdd(tag);
+        return this;
+    }
+    /** Adds the tag, but does not set defined. Used in .valueOf */
+    private void doAdd(Tag tag) {
+        if (customizers != null) {
+            for (Consumer<Tag> customizer : customizers) {
+                customizer.accept(tag);
+            }
+        }
+        tags.computeIfAbsent(tag.namespace, ns -> new HashMap<>())
+            .put(tag.tagName, tag);
+    }
+    /**
+     Get an existing Tag from this TagSet by tagName and namespace. The tag name is not normalized, to support mixed
+     instances.
+     @param tagName the case-sensitive tag name
+     @param namespace the namespace
+     @return the tag, or null if not found
+     */
+    public @Nullable Tag get(String tagName, String namespace) {
+        Validate.notNull(tagName);
+        Validate.notNull(namespace);
+        // get from our tags
+        Map<String, Tag> nsTags = tags.get(namespace);
+        if (nsTags != null) {
+            Tag tag = nsTags.get(tagName);
+            if (tag != null) {
+                return tag;
+            }
+        }
+        // not found; clone on demand from source if exists
+        if (source != null) {
+            Tag tag = source.get(tagName, namespace);
+            if (tag != null) {
+                Tag copy = tag.clone();
+                doAdd(copy);
+                return copy;
+            }
+        }
+        return null;
+    }
+    /**
+     Tag.valueOf with the normalName via the token.normalName, to save redundant lower-casing passes.
+     Provide a null normalName unless we already have one; will be normalized if required from tagName.
+     */
+    Tag valueOf(String tagName, @Nullable String normalName, String namespace, boolean preserveTagCase) {
+        Validate.notNull(tagName);
+        Validate.notNull(namespace);
+        tagName = tagName.trim();
+        Validate.notEmpty(tagName);
+        Tag tag = get(tagName, namespace);
+        if (tag != null) return tag;
+        // not found by tagName, try by normal
+        if (normalName == null) normalName = ParseSettings.normalName(tagName);
+        tagName = preserveTagCase ? tagName : normalName;
+        tag = get(normalName, namespace);
+        if (tag != null) {
+            if (preserveTagCase && !tagName.equals(normalName)) {
+                tag = tag.clone(); // copy so that the name update doesn't reset all instances
+                tag.tagName = tagName;
+                doAdd(tag);
+            }
+            return tag;
+        }
+        // not defined: return a new one
+        tag = new Tag(tagName, normalName, namespace);
+        doAdd(tag);
+        return tag;
+    }
+    /**
+     Get a Tag by name from this TagSet. If not previously defined (unknown), returns a new tag.
+     <p>New tags will be added to this TagSet.</p>
+     @param tagName Name of tag, e.g. "p".
+     @param namespace the namespace for the tag.
+     @param settings used to control tag name sensitivity
+     @return The tag, either defined or new generic.
+     */
+    public Tag valueOf(String tagName, String namespace, ParseSettings settings) {
+        return valueOf(tagName, null, namespace, settings.preserveTagCase());
+    }
+    /**
+     Get a Tag by name from this TagSet. If not previously defined (unknown), returns a new tag.
+     <p>New tags will be added to this TagSet.</p>
+     @param tagName Name of tag, e.g. "p". <b>Case-sensitive</b>.
+     @param namespace the namespace for the tag.
+     @return The tag, either defined or new generic.
+     @see #valueOf(String tagName, String namespace, ParseSettings settings)
+     */
+    public Tag valueOf(String tagName, String namespace) {
+        return valueOf(tagName, namespace, ParseSettings.preserveCase);
+    }
+    /**
+     Register a callback to customize each {@link Tag} as it's added to this TagSet.
+     <p>Customizers are invoked once per Tag, when they are added (explicitly or via the valueOf methods).</p>
+     <p>For example, to allow all unknown tags to be self-closing during when parsing as HTML:</p>
+     <pre><code>
+     Parser parser = Parser.htmlParser();
+     parser.tagSet().onNewTag(tag -> {
+     if (!tag.isKnownTag())
+        tag.set(Tag.SelfClose);
+     });
+     Document doc = Jsoup.parse(html, parser);
+     </code></pre>
+     @param customizer a {@code Consumer<Tag>} that will be called for each newly added or cloned Tag; callers can
+     inspect and modify the Tag's state (e.g. set options)
+     @return this TagSet, to allow method chaining
+     @since 1.21.0
+     */
+    public TagSet onNewTag(Consumer<Tag> customizer) {
+        Validate.notNull(customizer);
+        if (customizers == null)
+            customizers = new ArrayList<>();
+        customizers.add(customizer);
+        return this;
+    }
+    @Override
+    public boolean equals(Object o) {
+        if (!(o instanceof TagSet)) return false;
+        TagSet tagSet = (TagSet) o;
+        return Objects.equals(tags, tagSet.tags);
+    }
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(tags);
+    }
+    // Default HTML initialization
+    /**
+     Initialize the default HTML tag set.
+     */
+    static TagSet initHtmlDefault() {
+        String[] blockTags = {
+            "html", "head", "body", "frameset", "script", "noscript", "style", "meta", "link", "title", "frame",
+            "noframes", "section", "nav", "aside", "hgroup", "header", "footer", "p", "h1", "h2", "h3", "h4", "h5",
+            "h6", "br", "button",
+            "ul", "ol", "pre", "div", "blockquote", "hr", "address", "figure", "figcaption", "form", "fieldset", "ins",
+            "del", "dl", "dt", "dd", "li", "table", "caption", "thead", "tfoot", "tbody", "colgroup", "col", "tr", "th",
+            "td", "video", "audio", "canvas", "details", "menu", "plaintext", "template", "article", "main",
+            "center", "template",
+            "dir", "applet", "marquee", "listing", // deprecated but still known / special handling
+            "#root" // the outer Document
+        };
+        String[] inlineTags = {
+            "object", "base", "font", "tt", "i", "b", "u", "big", "small", "em", "strong", "dfn", "code", "samp", "kbd",
+            "var", "cite", "abbr", "time", "acronym", "mark", "ruby", "rt", "rp", "rtc", "a", "img", "wbr", "map",
+            "q",
+            "sub", "sup", "bdo", "iframe", "embed", "span", "input", "select", "textarea", "label", "optgroup",
+            "option", "legend", "datalist", "keygen", "output", "progress", "meter", "area", "param", "source", "track",
+            "summary", "command", "device", "area", "basefont", "bgsound", "menuitem", "param", "source", "track",
+            "data", "bdi", "s", "strike", "nobr",
+            "rb", // deprecated but still known / special handling
+        };
+        String[] inlineContainers = { // can only contain inline; aka phrasing content
+            "title", "a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "address", "li", "th", "td", "script", "style",
+            "ins", "del", "s", "button"
+        };
+        String[] voidTags = {
+            "meta", "link", "base", "frame", "img", "br", "wbr", "embed", "hr", "input", "keygen", "col", "command",
+            "device", "area", "basefont", "bgsound", "menuitem", "param", "source", "track"
+        };
+        String[] preserveWhitespaceTags = {
+            "pre", "plaintext", "title", "textarea", "script"
+        };
+        String[] rcdataTags = { "title", "textarea" };
+        String[] dataTags = { "iframe", "noembed", "noframes", "script", "style", "xmp" };
+        String[] formSubmitTags = SharedConstants.FormSubmitTags;
+        String[] blockMathTags = {"math"};
+        String[] inlineMathTags = {"mi", "mo", "msup", "mn", "mtext"};
+        String[] blockSvgTags = {"svg", "femerge", "femergenode"}; // note these are LC versions, but actually preserve case
+        String[] inlineSvgTags = {"text"};
+        String[] dataSvgTags = {"script"};
+        return new TagSet()
+            .setupTags(NamespaceHtml, blockTags, tag -> tag.set(Tag.Block))
+            .setupTags(NamespaceHtml, inlineTags, tag -> tag.set(0))
+            .setupTags(NamespaceHtml, inlineContainers, tag -> tag.set(Tag.InlineContainer))
+            .setupTags(NamespaceHtml, voidTags, tag -> tag.set(Tag.Void))
+            .setupTags(NamespaceHtml, preserveWhitespaceTags, tag -> tag.set(Tag.PreserveWhitespace))
+            .setupTags(NamespaceHtml, rcdataTags, tag -> tag.set(Tag.RcData))
+            .setupTags(NamespaceHtml, dataTags, tag -> tag.set(Tag.Data))
+            .setupTags(NamespaceHtml, formSubmitTags, tag -> tag.set(Tag.FormSubmittable))
+            .setupTags(NamespaceMathml, blockMathTags, tag -> tag.set(Tag.Block))
+            .setupTags(NamespaceMathml, inlineMathTags, tag -> tag.set(0))
+            .setupTags(NamespaceSvg, blockSvgTags, tag -> tag.set(Tag.Block))
+            .setupTags(NamespaceSvg, inlineSvgTags, tag -> tag.set(0))
+            .setupTags(NamespaceSvg, dataSvgTags, tag -> tag.set(Tag.Data))
+            ;
+    }
+    private TagSet setupTags(String namespace, String[] tagNames, Consumer<Tag> tagModifier) {
+        for (String tagName : tagNames) {
+            Tag tag = get(tagName, namespace);
+            if (tag == null) {
+                tag = new Tag(tagName, tagName, namespace); // normal name is already normal here
+                tag.options = 0; // clear defaults
+                add(tag);
+            }
+            tagModifier.accept(tag);
+        }
+        return this;
+    }
+}

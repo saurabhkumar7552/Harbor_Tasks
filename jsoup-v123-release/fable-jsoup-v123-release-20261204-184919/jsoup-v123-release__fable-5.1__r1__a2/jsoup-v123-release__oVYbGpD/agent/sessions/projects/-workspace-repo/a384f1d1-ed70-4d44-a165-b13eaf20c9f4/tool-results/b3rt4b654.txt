@@ -1,0 +1,830 @@
+package org.jsoup.parser;
+import org.jsoup.helper.Validate;
+import org.jsoup.internal.Normalizer;
+import org.jsoup.nodes.Attributes;
+import org.jsoup.nodes.Range;
+import org.jspecify.annotations.Nullable;
+abstract class Token {
+    static final int UnsetPos = -1;
+    final TokenType type; // used in switches in TreeBuilder vs .getClass()
+    int startPos, endPos = UnsetPos; // position in CharacterReader this token was read from
+    private Token(TokenType type) {
+        this.type = type;
+    }
+    String tokenType() {
+        return this.getClass().getSimpleName();
+    }
+    Token reset() {
+        startPos = UnsetPos;
+        endPos = UnsetPos;
+        return this;
+    }
+    int startPos() {
+        return startPos;
+    }
+    void startPos(int pos) {
+        startPos = pos;
+    }
+    int endPos() {
+        return endPos;
+    }
+    void endPos(int pos) {
+        endPos = pos;
+    }
+    static final class Doctype extends Token {
+        final TokenData name = new TokenData();
+        @Nullable String pubSysKey = null;
+        final TokenData publicIdentifier = new TokenData();
+        final TokenData systemIdentifier = new TokenData();
+        boolean forceQuirks = false;
+        Doctype() {
+            super(TokenType.Doctype);
+        }
+        @Override
+        Token reset() {
+            super.reset();
+            name.reset();
+            pubSysKey = null;
+            publicIdentifier.reset();
+            systemIdentifier.reset();
+            forceQuirks = false;
+            return this;
+        }
+        String getName() {
+            return name.value();
+        }
+        @Nullable String getPubSysKey() {
+            return pubSysKey;
+        }
+        String getPublicIdentifier() {
+            return publicIdentifier.value();
+        }
+        public String getSystemIdentifier() {
+            return systemIdentifier.value();
+        }
+        public boolean isForceQuirks() {
+            return forceQuirks;
+        }
+        @Override
+        public String toString() {
+            return "<!doctype " + getName() + ">";
+        }
+    }
+    static abstract class Tag extends Token {
+        protected TokenData tagName = new TokenData();
+        @Nullable protected String normalName; // lc version of tag name, for case-insensitive tree build
+        boolean selfClosing = false;
+        @Nullable Attributes attributes; // start tags get attributes on construction. End tags get attributes on first new attribute (but only for parser convenience, not used).
+        final private TokenData attrName = new TokenData();
+        final private TokenData attrValue = new TokenData();
+        private boolean hasEmptyAttrValue = false; // distinguish boolean attribute from empty string value
+        final TreeBuilder treeBuilder;
+        final boolean trackSource;
+        int attrNameStart, attrNameEnd, attrValStart, attrValEnd;
+        Tag(TokenType type, TreeBuilder treeBuilder) {
+            super(type);
+            this.treeBuilder = treeBuilder;
+            this.trackSource = treeBuilder.trackSourceRange;
+        }
+        @Override
+        Tag reset() {
+            super.reset();
+            tagName.reset();
+            normalName = null;
+            selfClosing = false;
+            attributes = null;
+            resetPendingAttr();
+            return this;
+        }
+        private void resetPendingAttr() {
+            attrName.reset();
+            attrValue.reset();
+            hasEmptyAttrValue = false;
+            if (trackSource)
+                attrNameStart = attrNameEnd = attrValStart = attrValEnd = UnsetPos;
+        }
+        Real-world HTML will P99 around 8 attributes, so plenty of headroom. Implemented here and not in the Attributes
+        object so that API users can add more if ever required. */
+        private static final int MaxAttributes = 512;
+        final void newAttribute() {
+            if (attributes == null)
+                attributes = new Attributes();
+            if (attrName.hasData() && attributes.size() < MaxAttributes) {
+                String name = attrName.value();
+                name = name.trim();
+                if (!name.isEmpty()) {
+                    String value;
+                    if (attrValue.hasData())
+                        value = attrValue.value();
+                    else if (hasEmptyAttrValue)
+                        value = "";
+                    else
+                        value = null;
+                    attributes.add(name, value);
+                    trackAttributeRange(name);
+                }
+            }
+            resetPendingAttr();
+        }
+        private void trackAttributeRange(String name) {
+            if (trackSource && isStartTag()) {
+                final StartTag start = asStartTag();
+                final CharacterReader r = start.treeBuilder.reader;
+                final boolean preserve = start.treeBuilder.settings.preserveAttributeCase();
+                assert attributes != null;
+                if (!preserve) name = Normalizer.lowerCase(name);
+                if (attributes.sourceRange(name).nameRange().isTracked()) return; // dedupe ranges as we go; actual attributes get deduped later for error count
+                if (!attrValue.hasData()) attrValStart = attrValEnd = attrNameEnd;
+                Range.AttributeRange range = new Range.AttributeRange(
+                    new Range(
+                        new Range.Position(attrNameStart, r.lineNumber(attrNameStart), r.columnNumber(attrNameStart)),
+                        new Range.Position(attrNameEnd, r.lineNumber(attrNameEnd), r.columnNumber(attrNameEnd))),
+                    new Range(
+                        new Range.Position(attrValStart, r.lineNumber(attrValStart), r.columnNumber(attrValStart)),
+                        new Range.Position(attrValEnd, r.lineNumber(attrValEnd), r.columnNumber(attrValEnd)))
+                );
+                attributes.sourceRange(name, range);
+            }
+        }
+        final boolean hasAttributes() {
+            return attributes != null;
+        }
+        final boolean hasAttributeIgnoreCase(String key) {
+            return attributes != null && attributes.hasKeyIgnoreCase(key);
+        }
+        final void finaliseTag() {
+            if (attrName.hasData()) {
+                newAttribute();
+            }
+        }
+        final String name() { // preserves case, for input into Tag.valueOf (which may drop case)
+            return tagName.value();
+        }
+        final String normalName() { // lower case, used in tree building for working out where in tree it should go
+            Validate.isFalse(normalName == null || normalName.isEmpty());
+            return normalName;
+        }
+        final String toStringName() {
+            String name = tagName.value();
+            return (name.isEmpty()) ? "[unset]" : name;
+        }
+        final Tag name(String name) {
+            tagName.set(name);
+            normalName = ParseSettings.normalName(tagName.value());
+            return this;
+        }
+        final boolean isSelfClosing() {
+            return selfClosing;
+        }
+        final void appendTagName(String append) {
+            append = append.replace(TokeniserState.nullChar, Tokeniser.replacementChar);
+            tagName.append(append);
+            normalName = ParseSettings.normalName(tagName.value());
+        }
+        final void appendTagName(char append) {
+            appendTagName(String.valueOf(append)); // so that normalname gets updated too
+        }
+        final void appendAttributeName(String append, int startPos, int endPos) {
+            append = append.replace(TokeniserState.nullChar, Tokeniser.replacementChar);
+            attrName.append(append);
+            attrNamePos(startPos, endPos);
+        }
+        final void appendAttributeName(char append, int startPos, int endPos) {
+            attrName.append(append);
+            attrNamePos(startPos, endPos);
+        }
+        final void appendAttributeValue(String append, int startPos, int endPos) {
+            attrValue.append(append);
+            attrValPos(startPos, endPos);
+        }
+        final void appendAttributeValue(char append, int startPos, int endPos) {
+            attrValue.append(append);
+            attrValPos(startPos, endPos);
+        }
+        final void appendAttributeValue(int[] appendCodepoints, int startPos, int endPos) {
+            for (int codepoint : appendCodepoints) {
+                attrValue.appendCodePoint(codepoint);
+            }
+            attrValPos(startPos, endPos);
+        }
+        final void setEmptyAttributeValue() {
+            hasEmptyAttrValue = true;
+        }
+        private void attrNamePos(int startPos, int endPos) {
+            if (trackSource) {
+                attrNameStart = attrNameStart > UnsetPos ? attrNameStart : startPos; // latches to first
+                attrNameEnd = endPos;
+            }
+        }
+        private void attrValPos(int startPos, int endPos) {
+            if (trackSource) {
+                attrValStart = attrValStart > UnsetPos ? attrValStart : startPos; // latches to first
+                attrValEnd = endPos;
+            }
+        }
+        @Override
+        abstract public String toString();
+    }
+    final static class StartTag extends Tag {
+        StartTag(TreeBuilder treeBuilder) {
+            super(TokenType.StartTag, treeBuilder);
+        }
+        @Override
+        Tag reset() {
+            super.reset();
+            attributes = null;
+            return this;
+        }
+        StartTag nameAttr(String name, Attributes attributes) {
+            this.tagName.set(name);
+            this.attributes = attributes;
+            normalName = ParseSettings.normalName(name);
+            return this;
+        }
+        @Override
+        public String toString() {
+            String closer = isSelfClosing() ? "/>" : ">";
+            if (hasAttributes() && attributes.size() > 0)
+                return "<" + toStringName() + " " + attributes.toString() + closer;
+            else
+                return "<" + toStringName() + closer;
+        }
+    }
+    final static class EndTag extends Tag{
+        EndTag(TreeBuilder treeBuilder) {
+            super(TokenType.EndTag, treeBuilder);
+        }
+        @Override
+        public String toString() {
+            return "</" + toStringName() + ">";
+        }
+    }
+    final static class Comment extends Token {
+        private final TokenData data = new TokenData();
+        boolean bogus = false;
+        @Override
+        Token reset() {
+            super.reset();
+            data.reset();
+            bogus = false;
+            return this;
+        }
+        Comment() {
+            super(TokenType.Comment);
+        }
+        String getData() {
+            return data.value();
+        }
+        Comment append(String append) {
+            data.append(append);
+            return this;
+        }
+        Comment append(char append) {
+            data.append(append);
+            return this;
+        }
+        @Override
+        public String toString() {
+            return "<!--" + getData() + "-->";
+        }
+    }
+    static class Character extends Token {
+        final TokenData data = new TokenData();
+        Character() {
+            super(TokenType.Character);
+        }
+        Character(Character source) {
+            super(TokenType.Character);
+            this.startPos = source.startPos;
+            this.endPos = source.endPos;
+            this.data.set(source.data.value());
+        }
+        @Override
+        Token reset() {
+            super.reset();
+            data.reset();
+            return this;
+        }
+        Character data(String str) {
+            data.set(str);
+            return this;
+        }
+        Character append(String str) {
+            data.append(str);
+            return this;
+        }
+        String getData() {
+            return data.value();
+        }
+        @Override
+        public String toString() {
+            return getData();
+        }
+    }
+    final static class CData extends Character {
+        CData(String data) {
+            super();
+            this.data(data);
+        }
+        @Override
+        public String toString() {
+            return "<![CDATA[" + getData() + "]]>";
+        }
+    }
+     XmlDeclaration - extends Tag for pseudo attribute support
+    final static class XmlDecl extends Tag {
+        boolean isDeclaration = true; // <!..>, or <?...?> if false (a processing instruction)
+        public XmlDecl(TreeBuilder treeBuilder) {
+            super(TokenType.XmlDecl, treeBuilder);
+        }
+        @Override
+        XmlDecl reset() {
+            super.reset();
+            isDeclaration = true;
+            return this;
+        }
+        @Override
+        public String toString() {
+            String open = isDeclaration ? "<!" : "<?";
+            String close = isDeclaration ? ">" : "?>";
+            if (hasAttributes() && attributes.size() > 0)
+                return open + toStringName() + " " + attributes.toString() + close;
+            else
+                return open + toStringName() + close;
+        }
+    }
+    final static class EOF extends Token {
+        EOF() {
+            super(Token.TokenType.EOF);
+        }
+        @Override
+        Token reset() {
+            super.reset();
+            return this;
+        }
+        @Override
+        public String toString() {
+            return "";
+        }
+    }
+    final boolean isDoctype() {
+        return type == TokenType.Doctype;
+    }
+    final Doctype asDoctype() {
+        return (Doctype) this;
+    }
+    final boolean isStartTag() {
+        return type == TokenType.StartTag;
+    }
+    final StartTag asStartTag() {
+        return (StartTag) this;
+    }
+    final boolean isEndTag() {
+        return type == TokenType.EndTag;
+    }
+    final EndTag asEndTag() {
+        return (EndTag) this;
+    }
+    final boolean isComment() {
+        return type == TokenType.Comment;
+    }
+    final Comment asComment() {
+        return (Comment) this;
+    }
+    final boolean isCharacter() {
+        return type == TokenType.Character;
+    }
+    final boolean isCData() {
+        return this instanceof CData;
+    }
+    final Character asCharacter() {
+        return (Character) this;
+    }
+    final XmlDecl asXmlDecl() {
+        return (XmlDecl) this;
+    }
+    final boolean isEOF() {
+        return type == TokenType.EOF;
+    }
+    public enum TokenType {
+        Doctype,
+        StartTag,
+        EndTag,
+        Comment,
+        Character, // note no CData - treated in builder as an extension of Character
+        XmlDecl,
+        EOF
+    }
+}
+package org.jsoup.parser;
+import org.jsoup.helper.Validate;
+import org.jsoup.internal.SharedConstants;
+import org.jsoup.nodes.Attribute;
+import org.jsoup.nodes.Attributes;
+import org.jsoup.nodes.CDataNode;
+import org.jsoup.nodes.Comment;
+import org.jsoup.nodes.DataNode;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.DocumentType;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Entities;
+import org.jsoup.nodes.LeafNode;
+import org.jsoup.nodes.Node;
+import org.jsoup.nodes.TextNode;
+import org.jsoup.nodes.XmlDeclaration;
+import org.jsoup.select.Elements;
+import org.jspecify.annotations.Nullable;
+import java.io.Reader;
+import java.io.StringReader;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import static org.jsoup.parser.Parser.NamespaceXml;
+public class XmlTreeBuilder extends TreeBuilder {
+    static final String XmlnsKey = "xmlns";
+    static final String XmlnsPrefix = "xmlns:";
+    private final ArrayDeque<HashMap<String, String>> namespacesStack = new ArrayDeque<>(); // stack of namespaces, prefix => urn
+    @Override ParseSettings defaultSettings() {
+        return ParseSettings.preserveCase;
+    }
+    @Override
+    protected void initialiseParse(Reader input, String baseUri, Parser parser) {
+        super.initialiseParse(input, baseUri, parser);
+        doc.outputSettings()
+            .syntax(Document.OutputSettings.Syntax.xml)
+            .escapeMode(Entities.EscapeMode.xhtml)
+            .prettyPrint(false); // as XML, we don't understand what whitespace is significant or not
+        namespacesStack.clear();
+        HashMap<String, String> ns = new HashMap<>();
+        ns.put("xml", NamespaceXml);
+        ns.put("", NamespaceXml);
+        namespacesStack.push(ns);
+    }
+    @Override
+    void initialiseParseFragment(@Nullable Element context) {
+        super.initialiseParseFragment(context);
+        if (context == null) return;
+        TokeniserState textState = context.tag().textState();
+        if (textState != null) tokeniser.transition(textState);
+        Elements chain = context.parents();
+        chain.add(0, context);
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            Element el = chain.get(i);
+            HashMap<String, String> namespaces = new HashMap<>(namespacesStack.peek());
+            namespacesStack.push(namespaces);
+            if (el.attributesSize() > 0) {
+                processNamespaces(el.attributes(), namespaces);
+            }
+        }
+    }
+    Document parse(Reader input, String baseUri) {
+        return parse(input, baseUri, new Parser(this));
+    }
+    Document parse(String input, String baseUri) {
+        return parse(new StringReader(input), baseUri, new Parser(this));
+    }
+    @Override List<Node> completeParseFragment() {
+        return doc.childNodes();
+    }
+    @Override
+    XmlTreeBuilder newInstance() {
+        return new XmlTreeBuilder();
+    }
+    @Override public String defaultNamespace() {
+        return NamespaceXml;
+    }
+    @Override
+    TagSet defaultTagSet() {
+        return new TagSet(); // an empty tagset
+    }
+    @Override
+    protected boolean process(Token token) {
+        currentToken = token;
+        switch (token.type) {
+            case StartTag:
+                insertElementFor(token.asStartTag());
+                break;
+            case EndTag:
+                popStackToClose(token.asEndTag());
+                break;
+            case Comment:
+                insertCommentFor(token.asComment());
+                break;
+            case Character:
+                insertCharacterFor(token.asCharacter());
+                break;
+            case Doctype:
+                insertDoctypeFor(token.asDoctype());
+                break;
+            case XmlDecl:
+                insertXmlDeclarationFor(token.asXmlDecl());
+                break;
+            case EOF: // could put some normalisation here if desired
+                break;
+            default:
+                Validate.fail("Unexpected token type: " + token.type);
+        }
+        return true;
+    }
+    void insertElementFor(Token.StartTag startTag) {
+        HashMap<String, String> namespaces = new HashMap<>(namespacesStack.peek());
+        namespacesStack.push(namespaces);
+        Attributes attributes = startTag.attributes;
+        if (attributes != null) {
+            settings.normalizeAttributes(attributes);
+            attributes.deduplicate(settings);
+            processNamespaces(attributes, namespaces);
+            applyNamespacesToAttributes(attributes, namespaces);
+        }
+        String tagName = startTag.tagName.value();
+        String ns = resolveNamespace(tagName, namespaces);
+        Tag tag = tagFor(tagName, startTag.normalName, ns, settings);
+        Element el = new Element(tag, null, attributes);
+        currentElement().appendChild(el);
+        push(el);
+        if (startTag.isSelfClosing()) {
+            tag.setSeenSelfClose();
+            pop(); // push & pop ensures onNodeInserted & onNodeClosed
+        } else if (tag.isEmpty()) {
+            pop(); // custom defined void tag
+        } else {
+            TokeniserState textState = tag.textState();
+            if (textState != null) tokeniser.transition(textState);
+        }
+    }
+    private static void processNamespaces(Attributes attributes, HashMap<String, String> namespaces) {
+        for (Attribute attr : attributes) {
+            String key = attr.getKey();
+            String value = attr.getValue();
+            if (key.equals(XmlnsKey)) {
+                namespaces.put("", value); // new default for this level
+            } else if (key.startsWith(XmlnsPrefix)) {
+                String nsPrefix = key.substring(XmlnsPrefix.length());
+                namespaces.put(nsPrefix, value);
+            }
+        }
+    }
+    private static void applyNamespacesToAttributes(Attributes attributes, HashMap<String, String> namespaces) {
+        Map<String, String> attrPrefix = new HashMap<>();
+        for (Attribute attr: attributes) {
+            String prefix = attr.prefix();
+            if (!prefix.isEmpty()) {
+                if (prefix.equals(XmlnsKey)) continue;
+                String ns = namespaces.get(prefix);
+                if (ns != null) attrPrefix.put(SharedConstants.XmlnsAttr + prefix, ns);
+            }
+        }
+        for (Map.Entry<String, String> entry : attrPrefix.entrySet())
+            attributes.userData(entry.getKey(), entry.getValue());
+    }
+    private static String resolveNamespace(String tagName, HashMap<String, String> namespaces) {
+        String ns = namespaces.get("");
+        int pos = tagName.indexOf(':');
+        if (pos > 0) {
+            String prefix = tagName.substring(0, pos);
+            if (namespaces.containsKey(prefix))
+                ns = namespaces.get(prefix);
+        }
+        return ns;
+    }
+    void insertLeafNode(LeafNode node) {
+        currentElement().appendChild(node);
+        onNodeInserted(node);
+    }
+    void insertCommentFor(Token.Comment commentToken) {
+        Comment comment = new Comment(commentToken.getData());
+        insertLeafNode(comment);
+    }
+    void insertCharacterFor(Token.Character token) {
+        final String data = token.getData();
+        LeafNode node;
+        if      (token.isCData())                       node = new CDataNode(data);
+        else if (currentElement().tag().is(Tag.Data))   node = new DataNode(data);
+        else                                            node = new TextNode(data);
+        insertLeafNode(node);
+    }
+    void insertDoctypeFor(Token.Doctype token) {
+        DocumentType doctypeNode = new DocumentType(settings.normalizeTag(token.getName()), token.getPublicIdentifier(), token.getSystemIdentifier());
+        doctypeNode.setPubSysKey(token.getPubSysKey());
+        insertLeafNode(doctypeNode);
+    }
+    void insertXmlDeclarationFor(Token.XmlDecl token) {
+        XmlDeclaration decl = new XmlDeclaration(token.name(), token.isDeclaration);
+        if (token.attributes != null) decl.attributes().addAll(token.attributes);
+        insertLeafNode(decl);
+    }
+    @Override
+    Element pop() {
+        namespacesStack.pop();
+        return super.pop();
+    }
+    protected void popStackToClose(Token.EndTag endTag) {
+        String elName = settings.normalizeTag(endTag.name());
+        Element firstFound = null;
+        final int bottom = stack.size() - 1;
+        final int upper = bottom >= maxQueueDepth ? bottom - maxQueueDepth : 0;
+        for (int pos = stack.size() -1; pos >= upper; pos--) {
+            Element next = stack.get(pos);
+            if (next.nodeName().equals(elName)) {
+                firstFound = next;
+                break;
+            }
+        }
+        if (firstFound == null)
+            return; // not found, skip
+        for (int pos = stack.size() -1; pos >= 0; pos--) {
+            Element next = pop();
+            if (next == firstFound) {
+                break;
+            }
+        }
+    }
+    private static final int maxQueueDepth = 256; // an arbitrary tension point between real XML and crafted pain
+}
+package org.jsoup.parser;
+import org.jsoup.helper.Validate;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Node;
+import org.jspecify.annotations.Nullable;
+import java.io.Reader;
+import java.io.StringReader;
+import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
+ Parses HTML or XML into a {@link org.jsoup.nodes.Document}. Generally, it is simpler to use one of the parse methods in
+ {@link org.jsoup.Jsoup}.
+ <p>Note that a given Parser instance object is threadsafe, but not concurrent. (Concurrent parse calls will
+ synchronize.) To reuse a Parser configuration in a multithreaded environment, use {@link #newInstance()} to make
+ copies.</p>
+public class Parser implements Cloneable {
+    public static final String NamespaceHtml = "http://www.w3.org/1999/xhtml";
+    public static final String NamespaceXml = "http://www.w3.org/XML/1998/namespace";
+    public static final String NamespaceMathml = "http://www.w3.org/1998/Math/MathML";
+    public static final String NamespaceSvg = "http://www.w3.org/2000/svg";
+    private final TreeBuilder treeBuilder;
+    private ParseErrorList errors;
+    private ParseSettings settings;
+    private boolean trackPosition = false;
+    private @Nullable TagSet tagSet;
+    private final ReentrantLock lock = new ReentrantLock();
+    public Parser(TreeBuilder treeBuilder) {
+        this.treeBuilder = treeBuilder;
+        settings = treeBuilder.defaultSettings();
+        errors = ParseErrorList.noTracking();
+    }
+     Creates a new Parser as a deep copy of this; including initializing a new TreeBuilder. Allows independent (multi-threaded) use.
+     @return a copied parser
+    public Parser newInstance() {
+        return new Parser(this);
+    }
+    @SuppressWarnings("MethodDoesntCallSuperMethod") // because we use the copy constructor instead
+    @Override
+    public Parser clone() {
+        return new Parser(this);
+    }
+    private Parser(Parser copy) {
+        treeBuilder = copy.treeBuilder.newInstance(); // because extended
+        errors = new ParseErrorList(copy.errors); // only copies size, not contents
+        settings = new ParseSettings(copy.settings);
+        trackPosition = copy.trackPosition;
+    }
+     Parse the contents of a String.
+     @param html HTML to parse
+     @param baseUri base URI of document (i.e. original fetch location), for resolving relative URLs.
+     @return parsed Document
+    public Document parseInput(String html, String baseUri) {
+        return parseInput(new StringReader(html), baseUri);
+    }
+     Parse the contents of Reader.
+     @param inputHtml HTML to parse
+     @param baseUri base URI of document (i.e. original fetch location), for resolving relative URLs.
+     @return parsed Document
+     @throws java.io.UncheckedIOException if an I/O error occurs in the Reader
+    public Document parseInput(Reader inputHtml, String baseUri) {
+        try {
+            lock.lock(); // using a lock vs synchronized to support loom threads
+            return treeBuilder.parse(inputHtml, baseUri, this);
+        } finally {
+            lock.unlock();
+        }
+    }
+     Parse a fragment of HTML into a list of nodes. The context element, if supplied, supplies parsing context.
+     @param fragment the fragment of HTML to parse
+     @param context (optional) the element that this HTML fragment is being parsed for (i.e. for inner HTML).
+     @param baseUri base URI of document (i.e. original fetch location), for resolving relative URLs.
+     @return list of nodes parsed from the input HTML.
+    public List<Node> parseFragmentInput(String fragment, @Nullable Element context, String baseUri) {
+        return parseFragmentInput(new StringReader(fragment), context, baseUri);
+    }
+     Parse a fragment of HTML into a list of nodes. The context element, if supplied, supplies parsing context.
+     @param fragment the fragment of HTML to parse
+     @param context (optional) the element that this HTML fragment is being parsed for (i.e. for inner HTML).
+     @param baseUri base URI of document (i.e. original fetch location), for resolving relative URLs.
+     @return list of nodes parsed from the input HTML.
+     @throws java.io.UncheckedIOException if an I/O error occurs in the Reader
+    public List<Node> parseFragmentInput(Reader fragment, @Nullable Element context, String baseUri) {
+        try {
+            lock.lock();
+            return treeBuilder.parseFragment(fragment, context, baseUri, this);
+        } finally {
+            lock.unlock();
+        }
+    }
+    public TreeBuilder getTreeBuilder() {
+        return treeBuilder;
+    }
+    public boolean isTrackErrors() {
+        return errors.getMaxSize() > 0;
+    }
+    public Parser setTrackErrors(int maxErrors) {
+        errors = maxErrors > 0 ? ParseErrorList.tracking(maxErrors) : ParseErrorList.noTracking();
+        return this;
+    }
+    public ParseErrorList getErrors() {
+        return errors;
+    }
+     Test if position tracking is enabled. If it is, Nodes will have a Position to track where in the original input
+     source they were created from. By default, tracking is not enabled.
+    public boolean isTrackPosition() {
+        return trackPosition;
+    }
+     Enable or disable source position tracking. If enabled, Nodes will have a Position to track where in the original
+     input source they were created from.
+     @param trackPosition position tracking setting; {@code true} to enable
+     @return this Parser, for chaining
+    public Parser setTrackPosition(boolean trackPosition) {
+        this.trackPosition = trackPosition;
+        return this;
+    }
+     Update the ParseSettings of this Parser, to control the case sensitivity of tags and attributes.
+    public Parser settings(ParseSettings settings) {
+        this.settings = settings;
+        return this;
+    }
+     Gets the current ParseSettings for this Parser
+    public ParseSettings settings() {
+        return settings;
+    }
+     Set a custom TagSet to use for this Parser. This allows you to define your own tags, and control how they are
+     parsed. For example, you can set a tag to preserve whitespace, or to be treated as a block tag.
+     <p>You can start with the {@link TagSet#Html()} defaults and customize, or a new empty TagSet.</p>
+     @param tagSet the TagSet to use. This gets copied, so that changes that the parse makes (tags found in the document will be added) do not clobber the original TagSet.
+     @return this Parser
+     @since 1.20.1
+    public Parser tagSet(TagSet tagSet) {
+        Validate.notNull(tagSet);
+        this.tagSet = new TagSet(tagSet); // copy it as we are going to mutate it
+        return this;
+    }
+     Get the current TagSet for this Parser, which will be either this parser's default, or one that you have set.
+     @return the current TagSet. After the parse, this will contain any new tags that were found in the document.
+     @since 1.20.1
+    public TagSet tagSet() {
+        if (tagSet == null)
+            tagSet = treeBuilder.defaultTagSet();
+        return tagSet;
+    }
+    public String defaultNamespace() {
+        return getTreeBuilder().defaultNamespace();
+    }
+    public static Document parse(String html, String baseUri) {
+        TreeBuilder treeBuilder = new HtmlTreeBuilder();
+        return treeBuilder.parse(new StringReader(html), baseUri, new Parser(treeBuilder));
+    }
+    public static List<Node> parseFragment(String fragmentHtml, Element context, String baseUri) {
+        HtmlTreeBuilder treeBuilder = new HtmlTreeBuilder();
+        return treeBuilder.parseFragment(new StringReader(fragmentHtml), context, baseUri, new Parser(treeBuilder));
+    }
+    public static List<Node> parseFragment(String fragmentHtml, Element context, String baseUri, ParseErrorList errorList) {
+        HtmlTreeBuilder treeBuilder = new HtmlTreeBuilder();
+        Parser parser = new Parser(treeBuilder);
+        parser.errors = errorList;
+        return treeBuilder.parseFragment(new StringReader(fragmentHtml), context, baseUri, parser);
+    }
+    public static List<Node> parseXmlFragment(String fragmentXml, String baseUri) {
+        XmlTreeBuilder treeBuilder = new XmlTreeBuilder();
+        return treeBuilder.parseFragment(new StringReader(fragmentXml), null, baseUri, new Parser(treeBuilder));
+    }
+    public static Document parseBodyFragment(String bodyHtml, String baseUri) {
+        Document doc = Document.createShell(baseUri);
+        Element body = doc.body();
+        List<Node> nodeList = parseFragment(bodyHtml, body, baseUri);
+        body.appendChildren(nodeList);
+        return doc;
+    }
+    public static String unescapeEntities(String string, boolean inAttribute) {
+        Validate.notNull(string);
+        if (string.indexOf('&') < 0) return string; // nothing to unescape
+        Parser parser = Parser.htmlParser();
+        parser.treeBuilder.initialiseParse(new StringReader(string), "", parser);
+        Tokeniser tokeniser = new Tokeniser(parser.treeBuilder);
+        return tokeniser.unescapeEntities(inAttribute);
+    }
+    public static Parser htmlParser() {
+        return new Parser(new HtmlTreeBuilder());
+    }
+    public static Parser xmlParser() {
+        return new Parser(new XmlTreeBuilder());
+    }
+}

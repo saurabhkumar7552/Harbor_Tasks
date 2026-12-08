@@ -1,0 +1,1057 @@
+package org.jsoup.helper;
+
+import org.jsoup.Connection;
+import org.jspecify.annotations.Nullable;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.jsoup.helper.HttpConnection.Response;
+import static org.jsoup.helper.HttpConnection.Response.writePost;
+
+/**
+ Executes requests using the HttpClient, for http/2 support. Enabled by default when available. To disable, set
+ property {@code jsoup.useHttpClient} to {@code false}.
+ */
+class HttpClientExecutor extends RequestExecutor {
+    // HttpClient expects proxy settings per client; we do per request, so held as a thread local. Can't do same for
+    // auth because that callback is on a worker thread, so can only do auth per Connection. So we create a new client
+    // if the authenticator is different between requests
+    static ThreadLocal<Proxy> perRequestProxy = new ThreadLocal<>();
+
+    @Nullable
+    HttpResponse<InputStream> hRes;
+
+    public HttpClientExecutor(HttpConnection.Request request, HttpConnection.@Nullable Response previousResponse) {
+        super(request, previousResponse);
+    }
+
+    /**
+     Retrieve the HttpClient from the Connection, or create a new one. Allows for connection pooling of requests in the
+     same Connection (session).
+     */
+    HttpClient client() {
+        // we try to reuse the same Client across requests in a given Connection; but if the request's auth or ssl context have changed, we need to create a new client
+        if (req.connection.client != null) {
+            HttpClient client = (HttpClient) req.connection.client;
+            boolean reuse = true;
+
+            RequestAuthenticator prevAuth = req.connection.lastAuth;
+            req.connection.lastAuth = req.authenticator;
+            if (prevAuth != req.authenticator) // might both be null
+                reuse = false;
+            if (req.sslContext != null && !(client.sslContext() == req.sslContext)) // client returns default context if not otherwise set
+                reuse = false;
+            if (reuse) return client;
+        }
+
+        HttpClient.Builder builder = HttpClient.newBuilder();
+        builder.followRedirects(HttpClient.Redirect.NEVER); // customized redirects
+        builder.proxy(new ProxyWrap()); // thread local impl for per request; called on executing thread
+        if (req.authenticator != null) builder.authenticator(new AuthenticationHandler(req.authenticator));
+        if (req.sslContext    != null) builder.sslContext(req.sslContext);
+
+        HttpClient client = builder.build();
+        req.connection.client = client;
+        return client;
+    }
+
+    @Override
+    HttpConnection.Response execute() throws IOException {
+        try {
+            HttpRequest.Builder reqBuilder =
+                HttpRequest.newBuilder(req.url.toURI()).method(req.method.name(), requestBody(req));
+            if (req.timeout() > 0) reqBuilder.timeout(
+                Duration.ofMillis(req.timeout())); // infinite if unset (UrlConnection / jsoup uses 0 for same)
+            CookieUtil.applyCookiesToRequest(req, reqBuilder::header);
+
+            // headers:
+            req.multiHeaders().forEach((key, values) -> {
+                values.forEach(value -> reqBuilder.header(key, value));
+            });
+
+            if (req.proxy() != null) perRequestProxy.set(req.proxy()); // set up per request proxy
+            HttpRequest hReq = reqBuilder.build();
+            HttpClient client = client();
+            hRes = client.send(hReq, HttpResponse.BodyHandlers.ofInputStream());
+            HttpHeaders headers = hRes.headers();
+
+            // set up the response
+            Response res = new Response(req);
+            res.executor = this;
+            res.method = Connection.Method.valueOf(hRes.request().method());
+            res.url = hRes.uri().toURL();
+            res.statusCode = hRes.statusCode();
+            res.statusMessage = StatusMessage(res.statusCode);
+            res.contentType = headers.firstValue("content-type").orElse("");
+            long length = headers.firstValueAsLong("content-length").orElse(-1);
+            res.contentLength = length < Integer.MAX_VALUE ? (int) length : -1;
+            res.prepareResponse(headers.map(), prevRes);
+
+            return res;
+        } catch (IOException e) {
+            safeClose();
+            throw e;
+        } catch (InterruptedException e) {
+            safeClose();
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("Malformed URL: " + req.url, e);
+        } finally {
+            // detach per request proxy
+            perRequestProxy.remove();
+        }
+    }
+
+    /**
+     As HTTP/2 no longer provides a server-set status message, and HttpClient doesn't parse it for 1.1, just provide minimal stock ones, for loggers.
+     */
+    static String StatusMessage(int statusCode) {
+        if (statusCode < 400) return "OK";
+        if (statusCode == 404) return "Not Found";
+        return "Error " + statusCode;
+    }
+
+    @Override
+    InputStream responseBody() throws IOException {
+        if (hRes == null) throw new IllegalStateException("Not yet executed");
+        return hRes.body();
+    }
+
+    @Override
+    void safeClose() {
+        if (hRes != null) {
+            InputStream body = hRes.body();
+            if (body != null) {
+                try {
+                    body.close();
+                } catch (IOException ignored) {}
+            }
+            hRes = null;
+        }
+    }
+
+    static HttpRequest.BodyPublisher requestBody(final HttpConnection.Request req) throws IOException {
+        if (req.method.hasBody()) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            writePost(req, buf);
+            return HttpRequest.BodyPublishers.ofByteArray(buf.toByteArray());
+        } else {
+            return HttpRequest.BodyPublishers.noBody();
+        }
+    }
+
+    static class ProxyWrap extends ProxySelector {
+        // empty list for no proxy:
+        static final List<Proxy> NoProxy = new ArrayList<>(0);
+
+        @Override
+        public List<Proxy> select(URI uri) {
+            Proxy proxy = perRequestProxy.get();
+            return proxy != null ? Collections.singletonList(proxy) : NoProxy;
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            // no-op
+        }
+    }
+}
+package org.jsoup.helper;
+
+import java.net.HttpURLConnection;
+import java.net.http.HttpClient;
+
+/**
+ A per-request authentication shim, used in Java 9+.
+ */
+class RequestAuthHandler implements AuthenticationHandler.AuthShim {
+    public RequestAuthHandler() {}
+
+    @Override public void enable(RequestAuthenticator auth, Object connOrHttp) {
+        AuthenticationHandler authenticator = new AuthenticationHandler(auth);
+
+        // this is a bit ugly, but a simple way to support setting authentication on both urlconnection and httpclient without more multi-version shims
+        if (connOrHttp instanceof HttpURLConnection) {
+            HttpURLConnection conn = (HttpURLConnection) connOrHttp;
+            conn.setAuthenticator(authenticator);
+        } else if (connOrHttp instanceof HttpClient.Builder) {
+            HttpClient.Builder builder = (HttpClient.Builder) connOrHttp;
+            builder.authenticator(authenticator);
+        } else {
+            throw new IllegalArgumentException("Unsupported executor: " + connOrHttp.getClass().getName());
+        }
+    }
+
+    @Override public void remove() {
+        // noop; would remove thread-local in Global Handler
+    }
+
+    @Override public AuthenticationHandler get(AuthenticationHandler helper) {
+        // would get thread-local in Global Handler
+        return helper;
+    }
+}
+package org.jsoup.helper;
+
+import static org.jsoup.helper.HttpConnection.Request;
+import static org.jsoup.helper.HttpConnection.Response;
+
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+/**
+ A shim interface to support both HttpURLConnection and HttpClient implementations, in a multi-version jar.
+ */
+abstract class RequestExecutor {
+    final Request req;
+    final @Nullable Response prevRes;
+
+    RequestExecutor(Request request, @Nullable Response previousResponse) {
+        this.req = request;
+        this.prevRes = previousResponse;
+    }
+
+    abstract Response execute() throws IOException;
+
+    abstract InputStream responseBody() throws IOException;
+
+    abstract void safeClose();
+}
+package org.jsoup.helper;
+
+import org.jsoup.internal.SharedConstants;
+import org.jspecify.annotations.Nullable;
+
+import static org.jsoup.helper.HttpConnection.Request;
+import static org.jsoup.helper.HttpConnection.Response;
+
+import java.lang.reflect.Constructor;
+
+/**
+ Handles requests using either HttpClient (available in JVM 11+) or HttpURLConnection. During initialization, the
+ HttpClientExecutor class is used if it can be instantiated, unless the system property
+ {@link SharedConstants#UseHttpClient} is explicitly set to {@code false}.
+ */
+class RequestDispatch {
+
+    @Nullable
+    static Constructor<RequestExecutor> clientConstructor;
+
+    static {
+        try {
+            //noinspection unchecked
+            Class<RequestExecutor> httpClass =
+                (Class<RequestExecutor>) Class.forName("org.jsoup.helper.HttpClientExecutor");
+            clientConstructor = httpClass.getConstructor(Request.class, Response.class);
+        } catch (Exception ignored) {
+            // either not on Java11+, or on Android; will provide UrlConnectionExecutor
+        }
+
+    }
+
+    static RequestExecutor get(Request request, @Nullable Response previousResponse) {
+        boolean useHttpClient = Boolean.parseBoolean(System.getProperty(SharedConstants.UseHttpClient, "true"));
+
+        if (request.sslSocketFactory() != null) // downgrade if a socket factory is set, as it can't be supplied to the HttpClient
+            useHttpClient = false;
+
+        if (useHttpClient && clientConstructor != null) {
+            try {
+                return clientConstructor.newInstance(request, previousResponse);
+            } catch (Exception e) {
+                return new UrlConnectionExecutor(request, previousResponse);
+            }
+        } else {
+            return new UrlConnectionExecutor(request, previousResponse);
+        }
+    }
+}
+package org.jsoup.helper;
+
+import org.jsoup.Connection;
+import org.jsoup.internal.Functions;
+import org.jspecify.annotations.Nullable;
+
+import javax.net.ssl.HttpsURLConnection;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.jsoup.helper.HttpConnection.Response;
+
+/**
+ Execute HTTP requests using the HttpURLConnection implementation. The HttpClient is used by default if available; set system property
+ {@code jsoup.useHttpClient} to {@code false} to explicitly prefer the HttpUrlConnection.
+ */
+class UrlConnectionExecutor extends RequestExecutor {
+    @Nullable
+    HttpURLConnection conn;
+
+    UrlConnectionExecutor(HttpConnection.Request req, HttpConnection.@Nullable Response prevRes) {
+        super(req, prevRes);
+    }
+
+    @Override
+    HttpConnection.Response execute() throws IOException {
+        try {
+            conn = createConnection(req);
+            conn.connect();
+            if (conn.getDoOutput()) {
+                try (OutputStream out = conn.getOutputStream()) {
+                    Response.writePost(req, out);
+                } catch (IOException e) {
+                    conn.disconnect();
+                    throw e;
+                }
+            }
+
+            // set up url, method, header, cookies
+            Response res = new Response(req);
+            res.executor = this;
+            res.method = Connection.Method.valueOf(conn.getRequestMethod());
+            res.url = conn.getURL();
+            res.statusCode = conn.getResponseCode();
+            res.statusMessage = conn.getResponseMessage();
+            if (res.statusMessage == null) res.statusMessage = ""; // getResponseMessage may be null but statusMessage() is not null
+            res.contentType = conn.getContentType();
+            res.contentLength = conn.getContentLength();
+            Map<String, List<String>> resHeaders = createHeaderMap(conn);
+            res.prepareResponse(resHeaders, prevRes);
+
+            return res;
+        } catch (IOException e) {
+            safeClose();
+            throw e;
+        }
+    }
+
+    @Override
+    InputStream responseBody() throws IOException {
+        if (conn == null) throw new IllegalStateException("Not yet executed");
+        return conn.getErrorStream() != null ? conn.getErrorStream() : conn.getInputStream();
+    }
+
+    @Override
+    void safeClose() {
+        if (conn != null) {
+            conn.disconnect();
+            conn = null;
+        }
+    }
+
+    // set up connection defaults, and details from request
+    private static HttpURLConnection createConnection(HttpConnection.Request req) throws IOException {
+        Proxy proxy = req.proxy();
+        final HttpURLConnection conn = (HttpURLConnection) (
+            proxy == null ?
+                req.url().openConnection() :
+                req.url().openConnection(proxy)
+        );
+
+        conn.setRequestMethod(req.method().name());
+        conn.setInstanceFollowRedirects(false); // don't rely on native redirection support
+        conn.setConnectTimeout(req.timeout());
+        conn.setReadTimeout(req.timeout() / 2); // gets reduced after connection is made and status is read
+
+        if (conn instanceof HttpsURLConnection) {
+            HttpsURLConnection scon = (HttpsURLConnection) conn;
+            if (req.sslContext != null)
+                scon.setSSLSocketFactory(req.sslContext.getSocketFactory());
+            else if (req.sslSocketFactory() != null)
+                scon.setSSLSocketFactory(req.sslSocketFactory());
+        }
+        if (req.authenticator != null)
+            AuthenticationHandler.handler.enable(req.authenticator, conn); // removed in finally
+        if (req.method().hasBody())
+            conn.setDoOutput(true);
+        CookieUtil.applyCookiesToRequest(req, conn::addRequestProperty); // from the Request key/val cookies and the Cookie Store
+        for (Map.Entry<String, List<String>> header : req.multiHeaders().entrySet()) {
+            for (String value : header.getValue()) {
+                conn.addRequestProperty(header.getKey(), value);
+            }
+        }
+        return conn;
+    }
+
+    private static LinkedHashMap<String, List<String>> createHeaderMap(HttpURLConnection conn) {
+        // the default sun impl of conn.getHeaderFields() returns header values out of order
+        final LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        int i = 0;
+        while (true) {
+            final String key = conn.getHeaderFieldKey(i);
+            final String val = conn.getHeaderField(i);
+            if (key == null && val == null)
+                break;
+            i++;
+            if (key == null || val == null)
+                continue; // skip http1.1 line
+
+            final List<String> vals = headers.computeIfAbsent(key, Functions.listFunction());
+            vals.add(val);
+        }
+        return headers;
+    }
+}
+package org.jsoup.helper;
+
+import org.jsoup.Connection;
+import org.jsoup.internal.StringUtil;
+import org.jspecify.annotations.Nullable;
+
+import java.io.UnsupportedEncodingException;
+import java.net.IDN;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+
+import static org.jsoup.helper.DataUtil.UTF_8;
+
+/**
+ A utility class to normalize input URLs. jsoup internal; API subject to change.
+ <p>Normalization includes puny-coding the host, and encoding non-ascii path components. Any non-ascii characters in
+ the query string (or the fragment/anchor) are escaped, but any existing escapes in those components are preserved.</p>
+ */
+final class UrlBuilder {
+    URL u;
+    @Nullable StringBuilder q;
+
+    UrlBuilder(URL inputUrl) {
+        this.u = inputUrl;
+        if (u.getQuery() != null)
+            q = StringUtil.borrowBuilder().append(u.getQuery());
+    }
+
+    URL build() {
+        try {
+            // use the URI class to encode non-ascii in path
+            URI uri = new URI(
+                u.getProtocol(),
+                u.getUserInfo(),
+                IDN.toASCII(decodePart(u.getHost())), // puny-code
+                u.getPort(),
+                null, null, null // path, query and fragment appended later so as not to encode
+            );
+
+            StringBuilder normUrl = StringUtil.borrowBuilder().append(uri.toASCIIString());
+            appendToAscii(u.getPath(), false, normUrl);
+            if (q != null) {
+                normUrl.append('?');
+                appendToAscii(StringUtil.releaseBuilder(q), true, normUrl);
+            }
+            if (u.getRef() != null) {
+                normUrl.append('#');
+                appendToAscii(u.getRef(), false, normUrl);
+            }
+            u = new URL(StringUtil.releaseBuilder(normUrl));
+            return u;
+        } catch (MalformedURLException | URISyntaxException | UnsupportedEncodingException e) {
+            // we assert here so that any incomplete normalization issues can be caught in devel. but in practise,
+            // the remote end will be able to handle it, so in prod we just pass the original URL.
+            // The UnsupportedEncodingException would never happen as always UTF8
+            assert Validate.assertFail(e.toString());
+            return u;
+        }
+    }
+
+    void appendKeyVal(Connection.KeyVal kv) throws UnsupportedEncodingException {
+        if (q == null)
+            q = StringUtil.borrowBuilder();
+        else
+            q.append('&');
+        q
+            .append(URLEncoder.encode(kv.key(), UTF_8.name()))
+            .append('=')
+            .append(URLEncoder.encode(kv.value(), UTF_8.name()));
+    }
+
+    private static String decodePart(String encoded) {
+        try {
+            return URLDecoder.decode(encoded, UTF_8.name());
+        } catch (UnsupportedEncodingException e) {
+            throw new RuntimeException(e); // wtf!
+        }
+    }
+
+    private static final String unsafeCharacters = "<>\"{}|\\^[]`";
+
+    private static void appendToAscii(String s, boolean spaceAsPlus, StringBuilder sb) throws UnsupportedEncodingException {
+        for (int i = 0; i < s.length(); i++) {
+            int c = s.codePointAt(i);
+            if (c == ' ') {
+                sb.append(spaceAsPlus ? '+' : "%20");
+            } else if (c == '%') { // if already a valid escape, pass; otherwise, escape
+                if (i < s.length() - 2 && isHex(s.charAt(i + 1)) && isHex(s.charAt(i + 2))) {
+                    sb.append('%').append(s.charAt(i + 1)).append(s.charAt(i + 2));
+                    i += 2; // skip the next two characters
+                } else {
+                    sb.append("%25");
+                }
+            } else if (c > 127 || unsafeCharacters.indexOf(c) != -1) { // past ascii, or otherwise unsafe
+                sb.append(URLEncoder.encode(new String(Character.toChars(c)), UTF_8.name()));
+                if (Character.charCount(c) == 2) i++; // advance past supplemental
+            } else {
+                sb.append((char) c);
+            }
+        }
+    }
+
+    private static boolean isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    }
+
+
+}
+package org.jsoup.helper;
+
+import org.jsoup.Connection;
+import org.jsoup.internal.StringUtil;
+import org.jsoup.parser.CharacterReader;
+import org.jspecify.annotations.Nullable;
+
+import java.io.IOException;
+import java.net.CookieManager;
+import java.net.MalformedURLException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BiConsumer;
+
+/**
+ Helper functions to support the Cookie Manager / Cookie Storage in HttpConnection.
+
+ @since 1.14.1 */
+class CookieUtil {
+    // cookie manager get() wants request headers but doesn't use them, so we just pass a dummy object here
+    private static final Map<String, List<String>> EmptyRequestHeaders = Collections.unmodifiableMap(new HashMap<>());
+    private static final String Sep = "; ";
+    private static final String CookieName = "Cookie";
+    private static final String Cookie2Name = "Cookie2";
+
+    /**
+     Pre-request, get any applicable headers out of the Request cookies and the Cookie Store, and add them to the request
+     headers. If the Cookie Store duplicates any Request cookies (same name and value), they will be discarded.
+     */
+    static void applyCookiesToRequest(HttpConnection.Request req, BiConsumer<String, String> setter) throws IOException {
+        // Request key/val cookies. LinkedHashSet used to preserve order, as cookie store will return most specific path first
+        Set<String> cookieSet = requestCookieSet(req);
+        Set<String> cookies2 = null;
+
+        // stored:
+        Map<String, List<String>> storedCookies = req.cookieManager().get(asUri(req.url), EmptyRequestHeaders);
+        for (Map.Entry<String, List<String>> entry : storedCookies.entrySet()) {
+            // might be Cookie: name=value; name=value\nCookie2: name=value; name=value
+            List<String> cookies = entry.getValue(); // these will be name=val
+            if (cookies == null || cookies.size() == 0) // the cookie store often returns just an empty "Cookie" key, no val
+                continue;
+
+            String key = entry.getKey(); // Cookie or Cookie2
+            Set<String> set;
+            if (CookieName.equals(key))
+                set = cookieSet;
+            else if (Cookie2Name.equals(key)) {
+                set = new HashSet<>();
+                cookies2 = set;
+            } else {
+                continue; // unexpected header key
+            }
+            set.addAll(cookies);
+        }
+
+        if (cookieSet.size() > 0)
+            setter.accept(CookieName, StringUtil.join(cookieSet, Sep));
+        if (cookies2 != null && cookies2.size() > 0)
+            setter.accept(Cookie2Name, StringUtil.join(cookies2, Sep));
+    }
+
+    private static LinkedHashSet<String> requestCookieSet(Connection.Request req) {
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        // req cookies are the wildcard key/val cookies (no domain, path, etc)
+        for (Map.Entry<String, String> cookie : req.cookies().entrySet()) {
+            set.add(cookie.getKey() + "=" + cookie.getValue());
+        }
+        return set;
+    }
+
+    static URI asUri(URL url) throws IOException {
+        try {
+            return url.toURI();
+        } catch (URISyntaxException e) {  // this would be a WTF because we construct the URL
+            MalformedURLException ue = new MalformedURLException(e.getMessage());
+            ue.initCause(e);
+            throw ue;
+        }
+    }
+
+    /** Store the Result cookies into the cookie manager, and place relevant cookies into the Response object. */
+    static void storeCookies(HttpConnection.Request req, HttpConnection.Response res, URL url, Map<String, List<String>> resHeaders) throws IOException {
+        CookieManager manager = req.cookieManager();
+        URI uri = CookieUtil.asUri(url);
+        manager.put(uri, resHeaders); // stores cookies for session
+
+        // set up the simple cookies() map
+        // the response may include cookies that are not relevant to this request, but users may require them if they are not using the cookie manager (setting request cookies only from the simple cookies() response):
+        for (Map.Entry<String, List<String>> entry : resHeaders.entrySet()) {
+            String name = entry.getKey();
+            List<String> values = entry.getValue();
+            if (name.equalsIgnoreCase("Set-Cookie")) {
+                for (String value : values) {
+                    parseCookie(value, res);
+                }
+            }
+        }
+    }
+
+    static void parseCookie(@Nullable String value, HttpConnection.Response res) {
+        if (value == null) return;
+        CharacterReader reader = new CharacterReader(value);
+        String cookieName = reader.consumeTo('=').trim();
+        reader.advance();
+        String cookieVal = reader.consumeTo(';').trim();
+        // ignores path, date, domain, validateTLSCertificates et al. full details will be available in cookiestore if required
+        // name not blank, value not null
+        if (!cookieName.isEmpty())
+            res.cookie(cookieName, cookieVal); // if duplicate names, last set will win
+        reader.close();
+    }
+}
+package org.jsoup.internal;
+
+import org.jsoup.Progress;
+import org.jsoup.helper.Validate;
+import org.jspecify.annotations.Nullable;
+
+import java.io.BufferedInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
+import java.nio.ByteBuffer;
+
+import static org.jsoup.internal.SharedConstants.DefaultBufferSize;
+
+/**
+ * A jsoup internal class (so don't use it as there is no contract API) that enables controls on a buffered input stream,
+ * namely a maximum read size, and the ability to Thread.interrupt() the read.
+ */
+// reimplemented from ConstrainableInputStream for JDK21 - extending BufferedInputStream will pin threads during read
+public class ControllableInputStream extends FilterInputStream {
+    private final SimpleBufferedInput buff; // super.in, but typed as SimpleBufferedInput
+    private int maxSize;
+    private long startTime;
+    private long timeout = 0; // optional max time of request
+    private int remaining;
+    private int markPos;
+    private boolean interrupted;
+    private boolean allowClose = true; // for cases where we want to re-read the input, can ignore .close() from the parser
+
+    // if we are tracking progress, will have the expected content length, progress callback, connection
+    private @Nullable Progress<?> progress;
+    private @Nullable Object progressContext;
+    private int contentLength = -1;
+    private int readPos = 0; // amount read; can be reset()
+
+    private ControllableInputStream(SimpleBufferedInput in, int maxSize) {
+        super(in);
+        Validate.isTrue(maxSize >= 0);
+        buff = in;
+        this.maxSize = maxSize;
+        remaining = maxSize;
+        markPos = -1;
+        startTime = System.nanoTime();
+    }
+
+    /**
+     * If this InputStream is not already a ControllableInputStream, let it be one.
+     * @param in the input stream to (maybe) wrap. A {@code null} input will create an empty wrapped stream.
+     * @param maxSize the maximum size to allow to be read. 0 == infinite.
+     * @return a controllable input stream
+     */
+    public static ControllableInputStream wrap(@Nullable InputStream in, int maxSize) {
+        // bufferSize currently unused; consider implementing as a min size in the SoftPool recycler
+        if (in instanceof ControllableInputStream)
+            return (ControllableInputStream) in;
+        else
+            return new ControllableInputStream(new SimpleBufferedInput(in), maxSize);
+    }
+
+    /**
+     * If this InputStream is not already a ControllableInputStream, let it be one.
+     * @param in the input stream to (maybe) wrap
+     * @param bufferSize the buffer size to use when reading
+     * @param maxSize the maximum size to allow to be read. 0 == infinite.
+     * @return a controllable input stream
+     */
+    public static ControllableInputStream wrap(InputStream in, int bufferSize, int maxSize) {
+        // todo - bufferSize currently unused; consider implementing as a min size in the SoftPool recycler; or just deprecate if always DefaultBufferSize
+        return wrap(in, maxSize);
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+        if (readPos == 0) emitProgress(); // emits a progress
+
+        boolean capped = maxSize != 0;
+        if (interrupted || capped && remaining <= 0)
+            return -1;
+        if (Thread.currentThread().isInterrupted()) {
+            // interrupted latches, because parse() may call twice
+            interrupted = true;
+            return -1;
+        }
+
+        if (capped && len > remaining)
+            len = remaining; // don't read more than desired, even if available
+
+        while (true) { // loop trying to read until we get some data or hit the overall timeout, if we have one
+            if (expired())
+                throw new SocketTimeoutException("Read timeout");
+
+            try {
+                final int read = super.read(b, off, len);
+                if (read == -1) { // completed
+                    contentLength = readPos;
+                } else {
+                    remaining -= read;
+                    readPos += read;
+                }
+                emitProgress();
+                return read;
+            } catch (SocketTimeoutException e) {
+                if (expired() || timeout == 0)
+                    throw e;
+            }
+        }
+    }
+
+    /**
+     * Reads this inputstream to a ByteBuffer. The supplied max may be less than the inputstream's max, to support
+     * reading just the first bytes.
+     */
+    public static ByteBuffer readToByteBuffer(InputStream in, int max) throws IOException {
+        Validate.isTrue(max >= 0, "maxSize must be 0 (unlimited) or larger");
+        Validate.notNull(in);
+        final boolean capped = max > 0;
+        final byte[] readBuf = SimpleBufferedInput.BufferPool.borrow(); // Share the same byte[] pool as SBI
+        final int outSize = capped ? Math.min(max, DefaultBufferSize) : DefaultBufferSize;
+        ByteBuffer outBuf = ByteBuffer.allocate(outSize);
+
+        try {
+            int remaining = max;
+            int read;
+            while ((read = in.read(readBuf, 0, capped ? Math.min(remaining, DefaultBufferSize) : DefaultBufferSize)) != -1) {
+                if (outBuf.remaining() < read) { // needs to grow
+                    int newCapacity = (int) Math.max(outBuf.capacity() * 1.5, outBuf.capacity() + read);
+                    ByteBuffer newBuffer = ByteBuffer.allocate(newCapacity);
+                    outBuf.flip();
+                    newBuffer.put(outBuf);
+                    outBuf = newBuffer;
+                }
+                outBuf.put(readBuf, 0, read);
+                if (capped) {
+                    remaining -= read;
+                    if (remaining <= 0) break;
+                }
+            }
+            outBuf.flip(); // Prepare the buffer for reading
+            return outBuf;
+        } finally {
+            SimpleBufferedInput.BufferPool.release(readBuf);
+        }
+    }
+
+    @SuppressWarnings("NonSynchronizedMethodOverridesSynchronizedMethod") // not synchronized in later JDKs
+    @Override public void reset() throws IOException {
+        super.reset();
+        remaining = maxSize - markPos;
+        readPos = markPos; // readPos is used for progress emits
+    }
+
+    @SuppressWarnings("NonSynchronizedMethodOverridesSynchronizedMethod") // not synchronized in later JDKs
+    @Override public void mark(int readlimit) {
+        super.mark(readlimit);
+        markPos = maxSize - remaining;
+    }
+
+    /**
+     Check if the underlying InputStream has been read fully. There may still content in buffers to be consumed, and
+     read methods may return -1 if hit the read limit.
+     @return true if the underlying inputstream has been read fully.
+     */
+    public boolean baseReadFully() {
+        return buff.baseReadFully();
+    }
+
+    /**
+     Get the max size of this stream (how far at most will be read from the underlying stream)
+     * @return the max size
+     */
+    public int max() {
+        return maxSize;
+    }
+
+    public void max(int newMax) {
+        remaining += newMax - maxSize; // update remaining to reflect the difference in the new maxsize
+        maxSize = newMax;
+    }
+
+    public void allowClose(boolean allowClose) {
+        this.allowClose = allowClose;
+    }
+
+    @Override public void close() throws IOException {
+        if (allowClose) super.close();
+    }
+
+    public ControllableInputStream timeout(long startTimeNanos, long timeoutMillis) {
+        this.startTime = startTimeNanos;
+        this.timeout = timeoutMillis * 1000000;
+        return this;
+    }
+
+    private void emitProgress() {
+        if (progress == null) return;
+        // calculate percent complete if contentLength > 0 (and cap to 100.0 if totalRead > contentLength):
+        float percent = contentLength > 0 ? Math.min(100f, readPos * 100f / contentLength) : 0;
+        //noinspection unchecked
+        ((Progress<Object>) progress).onProgress(readPos, contentLength, percent, progressContext); // (not actually unchecked - verified when set)
+        if (percent == 100.0f) progress = null; // detach once we reach 100%, so that any subsequent buffer hits don't report 100 again
+    }
+
+    public <ProgressContext> ControllableInputStream onProgress(int contentLength, Progress<ProgressContext> callback, ProgressContext context) {
+        Validate.notNull(callback);
+        Validate.notNull(context);
+        this.contentLength = contentLength;
+        this.progress = callback;
+        this.progressContext = context;
+        return this;
+    }
+
+    private boolean expired() {
+        if (timeout == 0)
+            return false;
+
+        final long now = System.nanoTime();
+        final long dur = now - startTime;
+        return (dur > timeout);
+    }
+
+    public BufferedInputStream inputStream() {
+        // called via HttpConnection.Response.bodyStream(), needs an OG BufferedInputStream
+        return new BufferedInputStream(buff);
+    }
+}
+package org.jsoup.internal;
+
+import org.jsoup.helper.Validate;
+import org.jspecify.annotations.Nullable;
+
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+
+import static org.jsoup.internal.SharedConstants.DefaultBufferSize;
+
+/**
+ A simple implementation of a buffered input stream, in which we can control the byte[] buffer to recycle it. Not safe for
+ use between threads; no sync or locks. The buffer is borrowed on initial demand in fill.
+ @since 1.18.2
+ */
+class SimpleBufferedInput extends FilterInputStream {
+    static final int BufferSize = DefaultBufferSize;
+    static final SoftPool<byte[]> BufferPool = new SoftPool<>(() -> new byte[BufferSize]);
+
+    private byte @Nullable [] byteBuf; // the byte buffer; recycled via SoftPool. Created in fill if required
+    private int bufPos;
+    private int bufLength;
+    private int bufMark = -1;
+    private boolean inReadFully = false; // true when the underlying inputstream has been read fully
+
+    SimpleBufferedInput(@Nullable InputStream in) {
+        super(in);
+        if (in == null) inReadFully = true; // effectively an empty stream
+    }
+
+    @Override
+    public int read() throws IOException {
+        if (bufPos >= bufLength) {
+            fill();
+            if (bufPos >= bufLength)
+                return -1;
+        }
+        return getBuf()[bufPos++] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] dest, int offset, int desiredLen) throws IOException {
+        Validate.notNull(dest);
+        if (offset < 0 || desiredLen < 0 || desiredLen > dest.length - offset) {
+            throw new IndexOutOfBoundsException();
+        } else if (desiredLen == 0) {
+            return 0;
+        }
+
+        int bufAvail = bufLength - bufPos;
+        if (bufAvail <= 0) { // can't serve from the buffer
+            if (!inReadFully && bufMark < 0) {
+                // skip creating / copying into a local buffer; just pass through
+                int read = in.read(dest, offset, desiredLen);
+                closeIfDone(read);
+                return read;
+            }
+            fill();
+            bufAvail = bufLength - bufPos;
+        }
+
+        int read = Math.min(bufAvail, desiredLen);
+        if (read <= 0) {
+            return -1;
+        }
+
+        System.arraycopy(getBuf(), bufPos, dest, offset, read);
+        bufPos += read;
+        return read;
+    }
+
+    private void fill() throws IOException {
+        if (inReadFully) return;
+        if (byteBuf == null) { // get one on first demand
+            byteBuf = BufferPool.borrow();
+        }
+
+        if (bufMark < 0) { // no mark, can lose buffer (assumes we've read to bufLen)
+            bufPos = 0;
+        } else if (bufPos >= BufferSize) { // no room left in buffer
+            if (bufMark > 0) { // can throw away early part of the buffer
+                int size = bufPos - bufMark;
+                System.arraycopy(byteBuf, bufMark, byteBuf, 0, size);
+                bufPos = size;
+                bufMark = 0;
+            } else { // invalidate mark
+                bufMark = -1;
+                bufPos = 0;
+            }
+        }
+        bufLength = bufPos;
+        int read = in.read(byteBuf, bufPos, byteBuf.length - bufPos);
+        if (read > 0) {
+            bufLength = read + bufPos;
+            while (byteBuf.length - bufLength > 0) { // read in more if we have space, without blocking
+                if (in.available() < 1) break;
+                read = in.read(byteBuf, bufLength, byteBuf.length - bufLength);
+                if (read <= 0) break;
+                bufLength += read;
+            }
+        }
+        closeIfDone(read);
+    }
+
+    private void closeIfDone(int read) throws IOException {
+        if (read == -1) {
+            inReadFully = true;
+            super.close(); // close underlying stream immediately; frees resources a little earlier
+        }
+    }
+
+    byte[] getBuf() {
+        Validate.notNull(byteBuf);
+        return byteBuf;
+    }
+
+    /**
+     Check if the underlying InputStream has been read fully. There may still content in this buffer to be consumed.
+     @return true if the underlying inputstream has been read fully.
+     */
+    boolean baseReadFully() {
+        return inReadFully;
+    }
+
+    @Override
+    public int available() throws IOException {
+        if (byteBuf != null && bufLength - bufPos > 0)
+            return bufLength - bufPos; // doesn't include those in.available(), but mostly used as a block test
+        return inReadFully ? 0 : in.available();
+    }
+
+    @SuppressWarnings("NonSynchronizedMethodOverridesSynchronizedMethod") // explicitly not synced
+    @Override
+    public void mark(int readlimit) {
+        if (readlimit > BufferSize) {
+            throw new IllegalArgumentException("Read-ahead limit is greater than buffer size");
+        }
+        bufMark = bufPos;
+    }
+
+    @SuppressWarnings("NonSynchronizedMethodOverridesSynchronizedMethod") // explicitly not synced
+    @Override
+    public void reset() throws IOException {
+        if (bufMark < 0)
+            throw new IOException("Resetting to invalid mark");
+        bufPos = bufMark;
+    }
+
+    @Override
+    public void close() throws IOException {
+        if (in != null) super.close();
+        if (byteBuf == null) return; // already closed, or never allocated
+        BufferPool.release(byteBuf); // return the buffer to the pool
+        byteBuf = null; // NPE further attempts to read
+    }
+}
+package org.jsoup.internal;
+
+/**
+ jsoup constants used between packages. Do not use as they may change without warning. Users will not be able to see
+ this package when modules are enabled.
+ */
+public final class SharedConstants {
+    public static final String UserDataKey = "/jsoup.userdata";
+    public final static String AttrRangeKey = "jsoup.attrs";
+    public static final String RangeKey = "jsoup.start";
+    public static final String EndRangeKey = "jsoup.end";
+    public static final String XmlnsAttr = "jsoup.xmlns-";
+
+    public static final int DefaultBufferSize = 8 * 1024;
+
+    public static final String[] FormSubmitTags = {
+        "input", "keygen", "object", "select", "textarea"
+    };
+
+    public static final String DummyUri = "https://dummy.example/"; // used as a base URI if none provided, to allow abs url resolution to preserve relative links
+
+    public static final String UseHttpClient = "jsoup.useHttpClient";
+
+    private SharedConstants() {}
+}

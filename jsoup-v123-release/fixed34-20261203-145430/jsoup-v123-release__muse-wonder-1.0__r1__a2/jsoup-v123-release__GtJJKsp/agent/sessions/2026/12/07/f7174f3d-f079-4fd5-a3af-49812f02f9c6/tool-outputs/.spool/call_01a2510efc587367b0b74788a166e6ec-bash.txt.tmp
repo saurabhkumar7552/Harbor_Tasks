@@ -1,0 +1,63 @@
+31: * During parsing, attributes in with the same name in an element are deduplicated, according to the configured parser's
+32- * attribute case-sensitive setting. It is possible to have duplicate attributes subsequently if
+33- * {@link #add(String, String)} vs {@link #put(String, String)} is used.
+34- * </p>
+35- * <p>
+36- * Attribute name and value comparisons are generally <b>case sensitive</b>. By default for HTML, attribute names are
+37- * normalized to lower-case on parsing. That means you should use lower-case strings when referring to attributes by
+38- * name.
+39- * </p>
+40- *
+41- * @author Jonathan Hedley, jonathan@hedley.net
+42- */
+43-public class Attributes implements Iterable<Attribute>, Cloneable {
+44-    // The Attributes object is only created on the first use of an attribute; the Element will just have a null
+45-    // Attribute slot otherwise
+46-
+47-    static final char InternalPrefix = '/'; // Indicates an internal key. Can't be set via HTML. (It could be set via accessor, but not too worried about that. Suppressed from list, iter, size.)
+48-    protected static final String dataPrefix = "data-"; // data attributes
+49-    private static final String EmptyString = "";
+50-
+51-    // manages the key/val arrays
+52-    private static final int InitialCapacity = 3; // sampling found mean count when attrs present = 1.49; 1.08 overall. 2.6:1 don't have any attrs.
+53-    private static final int GrowthFactor = 2;
+54-    static final int NotFound = -1;
+55-
+56-    // the number of instance fields is kept as low as possible giving an object size of 24 bytes
+57-    int size = 0; // number of slots used (not total capacity, which is keys.length). Package visible for actual size (incl internal)
+58-    @Nullable String[] keys = new String[InitialCapacity]; // keys is not null, but contents may be. Same for vals
+59-    @Nullable Object[] vals = new Object[InitialCapacity]; // Genericish: all non-internal attribute values must be Strings and are cast on access.
+60-    // todo - make keys iterable without creating Attribute objects
+61-
+--
+624:    public int deduplicate(ParseSettings settings) {
+625-        if (size == 0) return 0;
+626-        boolean preserve = settings.preserveAttributeCase();
+627-        int dupes = 0;
+628-        for (int i = 0; i < size; i++) {
+629-            String keyI = keys[i];
+630-            assert keyI != null;
+631-            for (int j = i + 1; j < size; j++) {
+632-                if ((preserve && keyI.equals(keys[j])) || (!preserve && keyI.equalsIgnoreCase(keys[j]))) {
+633-                    dupes++;
+634-                    remove(j);
+635-                    j--;
+636-                }
+637-            }
+638-        }
+639-        return dupes;
+640-    }
+641-
+642-    private static class Dataset extends AbstractMap<String, String> {
+643-        private final Attributes attributes;
+644-
+645-        private Dataset(Attributes attributes) {
+646-            this.attributes = attributes;
+647-        }
+648-
+649-        @Override
+650-        public Set<Entry<String, String>> entrySet() {
+651-            return new EntrySet();
+652-        }
+653-
+654-        @Override

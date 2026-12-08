@@ -1,0 +1,974 @@
+package org.jsoup.select;
+
+import org.jsoup.internal.StringUtil;
+import org.jsoup.helper.Validate;
+import org.jsoup.nodes.CDataNode;
+import org.jsoup.nodes.Comment;
+import org.jsoup.nodes.DataNode;
+import org.jsoup.nodes.LeafNode;
+import org.jsoup.nodes.Node;
+import org.jsoup.nodes.TextNode;
+import org.jsoup.parser.TokenQueue;
+import org.jspecify.annotations.Nullable;
+
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.jsoup.select.StructuralEvaluator.ImmediateParentRun;
+import static org.jsoup.internal.Normalizer.normalize;
+
+/**
+ * Parses a CSS selector into an Evaluator tree.
+ */
+public class QueryParser implements AutoCloseable {
+    private final static char[] Combinators = {'>', '+', '~'}; // ' ' is also a combinator, but found implicitly
+    private final static String[] AttributeEvals = new String[]{"=", "!=", "^=", "$=", "*=", "~="};
+    private final static char[] SequenceEnders = {',', ')'};
+
+    private final TokenQueue tq;
+    private final String query;
+    private boolean inNodeContext; // ::comment:contains should act on node value, vs element text
+
+    /**
+     * Create a new QueryParser.
+     * @param query CSS query
+     */
+    private QueryParser(String query) {
+        Validate.notEmpty(query);
+        query = query.trim();
+        this.query = query;
+        this.tq = new TokenQueue(query);
+    }
+
+    /**
+     Parse a CSS query into an Evaluator. If you are evaluating the same query repeatedly, it may be more efficient to
+     parse it once and reuse the Evaluator.
+
+     @param query CSS query
+     @return Evaluator
+     @see Selector selector query syntax
+     @throws Selector.SelectorParseException if the CSS query is invalid
+     */
+    public static Evaluator parse(String query) {
+        try (QueryParser p = new QueryParser(query)) {
+            return p.parse();
+        } catch (IllegalArgumentException e) {
+            throw new Selector.SelectorParseException(e.getMessage());
+        }
+    }
+
+    /**
+     Parse the query. We use this simplified expression of the grammar:
+     <pre>
+     SelectorGroup   ::= Selector (',' Selector)*
+     Selector        ::= [ Combinator ] SimpleSequence ( Combinator SimpleSequence )*
+     SimpleSequence  ::= [ TypeSelector ] ( ID | Class | Attribute | Pseudo )*
+     Pseudo           ::= ':' Name [ '(' SelectorGroup ')' ]
+     Combinator      ::= S+         // descendant (whitespace)
+     | '>'       // child
+     | '+'       // adjacent sibling
+     | '~'       // general sibling
+     </pre>
+
+     See <a href="https://www.w3.org/TR/selectors-4/#grammar">selectors-4</a> for the real thing
+     */
+    Evaluator parse() {
+        Evaluator eval = parseSelectorGroup();
+        tq.consumeWhitespace();
+        if (!tq.isEmpty())
+            throw new Selector.SelectorParseException("Could not parse query '%s': unexpected token at '%s'", query, tq.remainder());
+        return eval;
+    }
+
+    Evaluator parseSelectorGroup() {
+        // SelectorGroup. Into an Or if > 1 Selector
+        Evaluator left = parseSelector();
+        while (tq.matchChomp(',')) {
+            Evaluator right = parseSelector();
+            left = or(left, right);
+        }
+        return left;
+    }
+
+    Evaluator parseSelector() {
+        // Selector ::= [ Combinator ] SimpleSequence ( Combinator SimpleSequence )*
+        tq.consumeWhitespace();
+
+        Evaluator left;
+        if (tq.matchesAny(Combinators)) {
+            // e.g. query is "> div"; left side is root element
+            left = new StructuralEvaluator.Root();
+        } else {
+            left = parseSimpleSequence();
+        }
+
+        while (true) {
+            char combinator = 0;
+            if (tq.consumeWhitespace())
+                combinator = ' ';            // maybe descendant?
+            if (tq.matchesAny(Combinators)) // no, explicit
+                combinator = tq.consume();
+            else if (tq.matchesAny(SequenceEnders)) // , - space after simple like "foo , bar"; ) - close of :has()
+                break;
+
+            if (combinator != 0) {
+                Evaluator right = parseSimpleSequence();
+                left = combinator(left, combinator, right);
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
+    Evaluator parseSimpleSequence() {
+        // SimpleSequence ::= TypeSelector? ( Hash | Class | Pseudo )*
+        Evaluator left = null;
+        tq.consumeWhitespace();
+
+        // one optional type selector
+        if (tq.matchesWord() || tq.matches("*|"))
+            left = byTag();
+        else if (tq.matchChomp('*'))
+            left = new Evaluator.AllElements();
+
+        // zero or more subclasses (#, ., [)
+        while(true) {
+            Evaluator right = parseSubclass();
+            if (right != null) {
+                left = and(left, right);
+            }
+            else break; // no more simple tokens
+        }
+
+        if (left == null)
+            throw new Selector.SelectorParseException("Could not parse query '%s': unexpected token at '%s'", query, tq.remainder());
+        return left;
+    }
+
+    static Evaluator combinator(Evaluator left, char combinator, Evaluator right) {
+        switch (combinator) {
+            case '>':
+                ImmediateParentRun run = left instanceof ImmediateParentRun ?
+                    (ImmediateParentRun) left : new ImmediateParentRun(left);
+                run.add(right);
+                return run;
+            case ' ':
+                return and(new StructuralEvaluator.Ancestor(left), right);
+            case '+':
+                return and(new StructuralEvaluator.ImmediatePreviousSibling(left), right);
+            case '~':
+                return and(new StructuralEvaluator.PreviousSibling(left), right);
+            default:
+                throw new Selector.SelectorParseException("Unknown combinator '%s'", combinator);
+        }
+    }
+
+    @Nullable Evaluator parseSubclass() {
+        //  Subclass: ID | Class | Attribute | Pseudo
+        if      (tq.matchChomp('#'))    return byId();
+        else if (tq.matchChomp('.'))    return byClass();
+        else if (tq.matches('['))       return byAttribute();
+        else if (tq.matchChomp("::"))   return parseNodeSelector(); // ::comment etc
+        else if (tq.matchChomp(':'))    return parsePseudoSelector();
+        else                            return null;
+    }
+
+    /** Merge two evals into an Or. */
+    static Evaluator or(Evaluator left, Evaluator right) {
+        if (left instanceof CombiningEvaluator.Or) {
+            ((CombiningEvaluator.Or) left).add(right);
+            return left;
+        }
+        return new CombiningEvaluator.Or(left, right);
+    }
+
+    /** Merge two evals into an And. */
+    static Evaluator and(@Nullable Evaluator left, Evaluator right) {
+        if (left == null) return right;
+        if (left instanceof CombiningEvaluator.And) {
+            ((CombiningEvaluator.And) left).add(right);
+            return left;
+        }
+        return new CombiningEvaluator.And(left, right);
+    }
+
+    private Evaluator parsePseudoSelector() {
+        final String pseudo = tq.consumeCssIdentifier();
+        switch (pseudo) {
+            case "lt":
+                return new Evaluator.IndexLessThan(consumeIndex());
+            case "gt":
+                return new Evaluator.IndexGreaterThan(consumeIndex());
+            case "eq":
+                return new Evaluator.IndexEquals(consumeIndex());
+            case "has":
+                return has();
+            case "is":
+                return is();
+            case "contains":
+                return contains(false);
+            case "containsOwn":
+                return contains(true);
+            case "containsWholeText":
+                return containsWholeText(false);
+            case "containsWholeOwnText":
+                return containsWholeText(true);
+            case "containsData":
+                return containsData();
+            case "matches":
+                return matches(false);
+            case "matchesOwn":
+                return matches(true);
+            case "matchesWholeText":
+                return matchesWholeText(false);
+            case "matchesWholeOwnText":
+                return matchesWholeText(true);
+            case "not":
+                return not();
+            case "nth-child":
+                return cssNthChild(false, false);
+            case "nth-last-child":
+                return cssNthChild(true, false);
+            case "nth-of-type":
+                return cssNthChild(false, true);
+            case "nth-last-of-type":
+                return cssNthChild(true, true);
+            case "first-child":
+                return new Evaluator.IsFirstChild();
+            case "last-child":
+                return new Evaluator.IsLastChild();
+            case "first-of-type":
+                return new Evaluator.IsFirstOfType();
+            case "last-of-type":
+                return new Evaluator.IsLastOfType();
+            case "only-child":
+                return new Evaluator.IsOnlyChild();
+            case "only-of-type":
+                return new Evaluator.IsOnlyOfType();
+            case "empty":
+                return new Evaluator.IsEmpty();
+            case "blank":
+                return new NodeEvaluator.BlankValue();
+            case "root":
+                return new Evaluator.IsRoot();
+            case "matchText":
+                return new Evaluator.MatchText();
+            default:
+                throw new Selector.SelectorParseException("Could not parse query '%s': unexpected token at '%s'", query, tq.remainder());
+        }
+    }
+
+    // ::comment etc
+    private Evaluator parseNodeSelector() {
+        final String pseudo = tq.consumeCssIdentifier();
+        inNodeContext = true;  // Enter node context
+
+        Evaluator left;
+        switch (pseudo) {
+            case "node":
+                left = new NodeEvaluator.InstanceType(Node.class, pseudo);
+                break;
+            case "leafnode":
+                left = new NodeEvaluator.InstanceType(LeafNode.class, pseudo);
+                break;
+            case "text":
+                left = new NodeEvaluator.InstanceType(TextNode.class, pseudo);
+                break;
+            case "comment":
+                left = new NodeEvaluator.InstanceType(Comment.class, pseudo);
+                break;
+            case "data":
+                left = new NodeEvaluator.InstanceType(DataNode.class, pseudo);
+                break;
+            case "cdata":
+                left = new NodeEvaluator.InstanceType(CDataNode.class, pseudo);
+                break;
+            default:
+                throw new Selector.SelectorParseException(
+                    "Could not parse query '%s': unknown node type '::%s'", query, pseudo);
+        }
+
+        // Handle following subclasses in node context (like ::comment:contains())
+        Evaluator right;
+        while ((right = parseSubclass()) != null) {
+            left = and(left, right);
+        }
+
+        inNodeContext = false;
+        return left;
+    }
+
+    private Evaluator byId() {
+        String id = tq.consumeCssIdentifier();
+        Validate.notEmpty(id);
+        return new Evaluator.Id(id);
+    }
+
+    private Evaluator byClass() {
+        String className = tq.consumeCssIdentifier();
+        Validate.notEmpty(className);
+        return new Evaluator.Class(className.trim());
+    }
+
+    private Evaluator byTag() {
+        // todo - these aren't dealing perfectly with case sensitivity. For case sensitive parsers, we should also make
+        // the tag in the selector case-sensitive (and also attribute names). But for now, normalize (lower-case) for
+        // consistency - both the selector and the element tag
+        String tagName = normalize(tq.consumeElementSelector());
+        Validate.notEmpty(tagName);
+
+        // namespaces:
+        if (tagName.startsWith("*|")) { // namespaces: wildcard match equals(tagName) or ending in ":"+tagName
+            String plainTag = tagName.substring(2); // strip *|
+            return new CombiningEvaluator.Or(
+                new Evaluator.Tag(plainTag),
+                new Evaluator.TagEndsWith(":" + plainTag)
+            );
+        } else if (tagName.endsWith("|*")) { // ns|*
+            String ns = tagName.substring(0, tagName.length() - 2) + ":"; // strip |*, to ns:
+            return new Evaluator.TagStartsWith(ns);
+        } else if (tagName.contains("|")) { // flip "abc|def" to "abc:def"
+            tagName = tagName.replace("|", ":");
+        }
+
+        return new Evaluator.Tag(tagName);
+    }
+
+    private Evaluator byAttribute() {
+        try (TokenQueue cq = new TokenQueue(tq.chompBalanced('[', ']'))) {
+            return evaluatorForAttribute(cq);
+        }
+    }
+
+    private Evaluator evaluatorForAttribute(TokenQueue cq) {
+        String key = cq.consumeToAny(AttributeEvals); // eq, not, start, end, contain, match, (no val)
+        Validate.notEmpty(key);
+        cq.consumeWhitespace();
+        final Evaluator eval;
+
+        if (cq.isEmpty()) {
+            if (key.startsWith("^"))
+                eval = new Evaluator.AttributeStarting(key.substring(1));
+            else if (key.equals("*")) // any attribute
+                eval = new Evaluator.AttributeStarting("");
+            else
+                eval = new Evaluator.Attribute(key);
+        } else {
+            if (cq.matchChomp('='))
+                eval = new Evaluator.AttributeWithValue(key, cq.remainder());
+            else if (cq.matchChomp("!="))
+                eval = new Evaluator.AttributeWithValueNot(key, cq.remainder());
+            else if (cq.matchChomp("^="))
+                eval = new Evaluator.AttributeWithValueStarting(key, cq.remainder());
+            else if (cq.matchChomp("$="))
+                eval = new Evaluator.AttributeWithValueEnding(key, cq.remainder());
+            else if (cq.matchChomp("*="))
+                eval = new Evaluator.AttributeWithValueContaining(key, cq.remainder());
+            else if (cq.matchChomp("~="))
+                eval = new Evaluator.AttributeWithValueMatching(key, Pattern.compile(cq.remainder()));
+            else
+                throw new Selector.SelectorParseException(
+                    "Could not parse attribute query '%s': unexpected token at '%s'", query, cq.remainder());
+        }
+        return eval;
+    }
+
+    //pseudo selectors :first-child, :last-child, :nth-child, ...
+    private static final Pattern NthStepOffset = Pattern.compile("(([+-])?(\\d+)?)n(\\s*([+-])?\\s*\\d+)?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NthOffset = Pattern.compile("([+-])?(\\d+)");
+
+    private Evaluator cssNthChild(boolean last, boolean ofType) {
+        String arg = normalize(consumeParens()); // arg is like "odd", or "-n+2", within nth-child(odd)
+        final int step, offset;
+        if ("odd".equals(arg)) {
+            step = 2;
+            offset = 1;
+        } else if ("even".equals(arg)) {
+            step = 2;
+            offset = 0;
+        } else {
+            Matcher stepOffsetM, stepM;
+            if ((stepOffsetM = NthStepOffset.matcher(arg)).matches()) {
+                if (stepOffsetM.group(3) != null) // has digits, like 3n+2 or -3n+2
+                    step = Integer.parseInt(stepOffsetM.group(1).replaceFirst("^\\+", ""));
+                else // no digits, might be like n+2, or -n+2. if group(2) == "-", it’s -1;
+                    step = "-".equals(stepOffsetM.group(2)) ? -1 : 1;
+                offset =
+                    stepOffsetM.group(4) != null ? Integer.parseInt(stepOffsetM.group(4).replaceFirst("^\\+", "")) : 0;
+            } else if ((stepM = NthOffset.matcher(arg)).matches()) {
+                step = 0;
+                offset = Integer.parseInt(stepM.group().replaceFirst("^\\+", ""));
+            } else {
+                throw new Selector.SelectorParseException("Could not parse nth-index '%s': unexpected format", arg);
+            }
+        }
+
+        return ofType
+            ? (last ? new Evaluator.IsNthLastOfType(step, offset) : new Evaluator.IsNthOfType(step, offset))
+            : (last ? new Evaluator.IsNthLastChild(step, offset) : new Evaluator.IsNthChild(step, offset));
+    }
+
+    private String consumeParens() {
+        return tq.chompBalanced('(', ')');
+    }
+
+    private int consumeIndex() {
+        String index = consumeParens().trim();
+        Validate.isTrue(StringUtil.isNumeric(index), "Index must be numeric");
+        return Integer.parseInt(index);
+    }
+
+    // pseudo selector :has(el)
+    private Evaluator has() {
+        return parseNested(StructuralEvaluator.Has::new, ":has() must have a selector");
+    }
+
+    // pseudo selector :is()
+    private Evaluator is() {
+        return parseNested(StructuralEvaluator.Is::new, ":is() must have a selector");
+    }
+
+    private Evaluator parseNested(Function<Evaluator, Evaluator> func, String err) {
+        Validate.isTrue(tq.matchChomp('('), err);
+        Evaluator eval = parseSelectorGroup();
+        Validate.isTrue(tq.matchChomp(')'), err);
+        return func.apply(eval);
+    }
+
+    // pseudo selector :contains(text), containsOwn(text)
+    private Evaluator contains(boolean own) {
+        String query = own ? ":containsOwn" : ":contains";
+        String searchText = TokenQueue.unescape(consumeParens());
+        Validate.notEmpty(searchText, query + "(text) query must not be empty");
+
+        if (inNodeContext)
+            return new NodeEvaluator.ContainsValue(searchText);
+
+        return own
+            ? new Evaluator.ContainsOwnText(searchText)
+            : new Evaluator.ContainsText(searchText);
+    }
+
+    private Evaluator containsWholeText(boolean own) {
+        String query = own ? ":containsWholeOwnText" : ":containsWholeText";
+        String searchText = TokenQueue.unescape(consumeParens());
+        Validate.notEmpty(searchText, query + "(text) query must not be empty");
+        return own
+            ? new Evaluator.ContainsWholeOwnText(searchText)
+            : new Evaluator.ContainsWholeText(searchText);
+    }
+
+    // pseudo selector :containsData(data)
+    private Evaluator containsData() {
+        String searchText = TokenQueue.unescape(consumeParens());
+        Validate.notEmpty(searchText, ":containsData(text) query must not be empty");
+        return new Evaluator.ContainsData(searchText);
+    }
+
+    // :matches(regex), matchesOwn(regex)
+    private Evaluator matches(boolean own) {
+        String query = own ? ":matchesOwn" : ":matches";
+        String regex = consumeParens(); // don't unescape, as regex bits will be escaped
+        Validate.notEmpty(regex, query + "(regex) query must not be empty");
+        Pattern pattern = Pattern.compile(regex);
+
+        if (inNodeContext)
+            return new NodeEvaluator.MatchesValue(pattern);
+
+        return own
+            ? new Evaluator.MatchesOwn(pattern)
+            : new Evaluator.Matches(pattern);
+    }
+
+    // :matches(regex), matchesOwn(regex)
+    private Evaluator matchesWholeText(boolean own) {
+        String query = own ? ":matchesWholeOwnText" : ":matchesWholeText";
+        String regex = consumeParens(); // don't unescape, as regex bits will be escaped
+        Validate.notEmpty(regex, query + "(regex) query must not be empty");
+
+        return own
+            ? new Evaluator.MatchesWholeOwnText(Pattern.compile(regex))
+            : new Evaluator.MatchesWholeText(Pattern.compile(regex));
+    }
+
+    // :not(selector)
+    private Evaluator not() {
+        String subQuery = consumeParens();
+        Validate.notEmpty(subQuery, ":not(selector) subselect must not be empty");
+
+        return new StructuralEvaluator.Not(parse(subQuery));
+    }
+
+    @Override
+    public String toString() {
+        return query;
+    }
+
+    @Override
+    public void close() {
+        tq.close();
+    }
+}
+package org.jsoup.select;
+
+import org.jsoup.helper.Validate;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Node;
+import org.jsoup.parser.TokenQueue;
+import org.jspecify.annotations.Nullable;
+
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.stream.Stream;
+
+/**
+ CSS element selector, that finds elements matching a query.
+
+ <h2>Selector syntax</h2>
+ <p>
+ A selector is a chain of simple selectors, separated by combinators. Selectors are <b>case-insensitive</b> (including
+ against elements, attributes, and attribute values).
+ </p>
+ <p>
+ The universal selector {@code *} is implicit when no element selector is supplied (i.e. {@code .header} and
+ {@code *.header} are equivalent).
+ </p>
+
+ <p>You can easily test different selectors using the <a href="https://try.jsoup.org/?utm_source=jsoup&amp;utm_medium=javadoc">Try jsoup online playground</a>.
+
+ <style>table.syntax tr td {vertical-align: top; padding-right: 2em; padding-top:0.5em; padding-bottom:0.5em; }
+ table.syntax tr:hover{background-color: #eee;} table.syntax {border-spacing: 0px 0px;}</style>
+
+ <table summary="" class="syntax"><colgroup><col span="1" style="width: 20%;"><col span="1" style="width: 40%;"><col span="1" style="width: 40%;"></colgroup>
+ <tr><th align="left">Pattern</th><th align="left">Matches</th><th align="left">Example</th></tr>
+ <tr><td><code>*</code></td><td>any element</td><td><code>*</code></td></tr>
+ <tr><td><code>tag</code></td><td>elements with the given tag name</td><td><code>div</code></td></tr>
+ <tr><td><code>*|E</code></td><td>elements of type E in any namespace (including non-namespaced)</td><td><code>*|name</code> finds <code>&lt;dc:name&gt;</code> and <code>&lt;name&gt;</code> elements</td></tr>
+ <tr><td><code>ns|E</code></td><td>elements of type E in the namespace <i>ns</i></td><td><code>dc|name</code> finds <code>&lt;dc:name&gt;</code> elements</td></tr>
+ <tr><td><code>ns|*</code></td><td>all elements in the namespace <i>ns</i></td><td><code>dc|*</code> finds <code>&lt;dc:p&gt;</code> and <code>&lt;dc:img&gt;</code>elements</td></tr>
+ <tr><td><code>#id</code></td><td>elements with attribute ID of "id"</td><td><code>div#wrap</code>, <code>#logo</code></td></tr>
+ <tr><td><code>.class</code></td><td>elements with a class name of "class"</td><td><code>div.left</code>, <code>.result</code></td></tr>
+ <tr><td><code>[attr]</code></td><td>elements with an attribute named "attr" (with any value)</td><td><code>a[href]</code>, <code>[title]</code></td></tr>
+ <tr><td><code>[^attrPrefix]</code></td><td>elements with an attribute name starting with "attrPrefix". Use to find elements with HTML5 datasets</td><td><code>[^data-]</code>, <code>div[^data-]</code></td></tr>
+ <tr><td><code>[attr=val]</code></td><td>elements with an attribute named "attr", and value equal to "val"</td><td><code>img[width=500]</code>, <code>a[rel=nofollow]</code></td></tr>
+ <tr><td><code>[attr=&quot;val&quot;]</code></td><td>elements with an attribute named "attr", and value equal to "val"</td><td><code>span[hello="Cleveland"][goodbye="Columbus"]</code>, <code>a[rel=&quot;nofollow&quot;]</code></td></tr>
+ <tr><td><code>[attr^=valPrefix]</code></td><td>elements with an attribute named "attr", and value starting with "valPrefix"</td><td><code>a[href^=http:]</code></td></tr>
+ <tr><td><code>[attr$=valSuffix]</code></td><td>elements with an attribute named "attr", and value ending with "valSuffix"</td><td><code>img[src$=.png]</code></td></tr>
+ <tr><td><code>[attr*=valContaining]</code></td><td>elements with an attribute named "attr", and value containing "valContaining"</td><td><code>a[href*=/search/]</code></td></tr>
+ <tr><td><code>[attr~=<em>regex</em>]</code></td><td>elements with an attribute named "attr", and value matching the regular expression</td><td><code>img[src~=(?i)\\.(png|jpe?g)]</code></td></tr>
+ <tr><td><code>[*]</code></td><td>elements with any attribute</td><td><code>p[*]</code> finds <code>p</code> elements that have at least one attribute; <code>p:not([*])</code> finds those with no attributes</td></tr>
+ <tr><td></td><td>The above may be combined in any order</td><td><code>div.header[title]</code></td></tr>
+
+ <tr><td colspan="3"><h3>Combinators</h3></td></tr>
+ <tr><td><code>E F</code></td><td>an F element descended from an E element</td><td><code>div a</code>, <code>.logo h1</code></td></tr>
+ <tr><td><code>E {@literal >} F</code></td><td>an F direct child of E</td><td><code>ol {@literal >} li</code></td></tr>
+ <tr><td><code>E + F</code></td><td>an F element immediately preceded by sibling E</td><td><code>li + li</code>, <code>div.head + div</code></td></tr>
+ <tr><td><code>E ~ F</code></td><td>an F element preceded by sibling E</td><td><code>h1 ~ p</code></td></tr>
+ <tr><td><code>E, F, G</code></td><td>all matching elements E, F, or G</td><td><code>a[href], div, h3</code></td></tr>
+
+ <tr><td colspan="3"><h3>Pseudo selectors</h3></td></tr>
+ <tr><td><code>:lt(<em>n</em>)</code></td><td>elements whose sibling index is less than <em>n</em></td><td><code>td:lt(3)</code> finds the first 3 cells of each row</td></tr>
+ <tr><td><code>:gt(<em>n</em>)</code></td><td>elements whose sibling index is greater than <em>n</em></td><td><code>td:gt(1)</code> finds cells after skipping the first two</td></tr>
+ <tr><td><code>:eq(<em>n</em>)</code></td><td>elements whose sibling index is equal to <em>n</em></td><td><code>td:eq(0)</code> finds the first cell of each row</td></tr>
+ <tr><td><code>:has(<em>selector</em>)</code></td><td>elements that contains at least one element matching the <em>selector</em></td><td><code>div:has(p)</code> finds <code>div</code>s that contain <code>p</code> elements.<br><code>div:has(&gt; a)</code> selects <code>div</code> elements that have at least one direct child <code>a</code> element.<br><code>section:has(h1, h2)</code> finds <code>section</code> elements that contain a <code>h1</code> or a <code>h2</code> element</td></tr>
+ <tr><td><code>:is(<em>selector list</em>)</code></td><td>elements that match any of the selectors in the selector list</td><td><code>:is(h1, h2, h3, h4, h5, h6)</code> finds any heading element.<br><code>:is(section, article) &gt; :is(h1, h2)</code> finds a <code>h1</code> or <code>h2</code> that is a direct child of a <code>section</code> or an <code>article</code></td></tr>
+ <tr><td><code>:not(<em>selector</em>)</code></td><td>elements that do not match the <em>selector</em>. See also {@link Elements#not(String)}</td><td><code>div:not(.logo)</code> finds all divs that do not have the "logo" class.<p><code>div:not(:has(div))</code> finds divs that do not contain divs.</p></td></tr>
+ <tr><td><code>:contains(<em>text</em>)</code></td><td>elements that contains the specified text. The search is case insensitive. The text may appear in the found element, or any of its descendants. The text is whitespace normalized. <p>To find content that includes parentheses, escape those with a {@code \}.</p></td><td><code>p:contains(jsoup)</code> finds p elements containing the text "jsoup".<p>{@code p:contains(hello \(there\) finds p elements containing the text "Hello (There)"}</p></td></tr>
+ <tr><td><code>:containsOwn(<em>text</em>)</code></td><td>elements that directly contain the specified text. The search is case insensitive. The text must appear in the found element, not any of its descendants.</td><td><code>p:containsOwn(jsoup)</code> finds p elements with own text "jsoup".</td></tr>
+ <tr><td><code>:containsData(<em>data</em>)</code></td><td>elements that contains the specified <em>data</em>. The contents of {@code script} and {@code style} elements, and {@code comment} nodes (etc) are considered data nodes, not text nodes. The search is case insensitive. The data may appear in the found element, or any of its descendants.</td><td><code>script:contains(jsoup)</code> finds script elements containing the data "jsoup".</td></tr>
+ <tr><td><code>:containsWholeText(<em>text</em>)</code></td><td>elements that contains the specified <b>non-normalized</b> text. The search is case sensitive, and will match exactly against spaces and newlines found in the original input. The text may appear in the found element, or any of its descendants. <p>To find content that includes parentheses, escape those with a {@code \}.</p></td><td><code>p:containsWholeText(jsoup\nThe Java HTML Parser)</code> finds p elements containing the text <code>"jsoup\nThe Java HTML Parser"</code> (and not other variations of whitespace or casing, as <code>:contains()</code> would. Note that {@code br} elements are presented as a newline.</p></td></tr>
+ <tr><td><code>:containsWholeOwnText(<em>text</em>)</code></td><td>elements that <b>directly</b> contain the specified <b>non-normalized</b> text. The search is case sensitive, and will match exactly against spaces and newlines found in the original input. The text may appear in the found element, but not in its descendants. <p>To find content that includes parentheses, escape those with a {@code \}.</p></td><td><code>p:containsWholeOwnText(jsoup\nThe Java HTML Parser)</code> finds p elements directly containing the text <code>"jsoup\nThe Java HTML Parser"</code> (and not other variations of whitespace or casing, as <code>:contains()</code> would. Note that {@code br} elements are presented as a newline.</p></td></tr>
+ <tr><td><code>:matches(<em>regex</em>)</code></td><td>elements containing <b>whitespace normalized</b> text that matches the specified regular expression. The text may appear in the found element, or any of its descendants.</td><td><code>td:matches(\\d+)</code> finds table cells containing digits. <code>div:matches((?i)login)</code> finds divs containing the text, case insensitively.</td></tr>
+ <tr><td><code>:matchesWholeText(<em>regex</em>)</code></td><td>elements containing <b>non-normalized</b> whole text that matches the specified regular expression. The text may appear in the found element, or any of its descendants.</td><td><code>td:matchesWholeText(\\s{2,})</code> finds table cells a run of at least two space characters.</td></tr>
+ <tr><td><code>:matchesWholeOwnText(<em>regex</em>)</code></td><td>elements whose own <b>non-normalized</b> whole text matches the specified regular expression. The text must appear in the found element, not any of its descendants.</td><td><code>td:matchesWholeOwnText(\n\\d+)</code> finds table cells directly containing digits following a neewline.</td></tr>
+ <tr><td></td><td>The above may be combined in any order and with other selectors</td><td><code>.light:contains(name):eq(0)</code></td></tr>
+ <tr><td><code>:matchText</code></td><td>treats text nodes as elements, and so allows you to match against and select text nodes.<p><b>Note</b> that using this selector will modify the DOM, so you may want to {@code clone} your document before using.<p><b>Deprecated</b>. This selector is deprecated and will be removed in a future version. Migrate to <code>::textnode</code> using the <code>Element#selectNodes()</code> method instead.</p></td><td>{@code p:matchText:firstChild} with input {@code <p>One<br />Two</p>} will return one {@link org.jsoup.nodes.PseudoTextElement} with text "{@code One}".</td></tr>
+
+ <tr><td colspan="3"><h3>Structural pseudo selectors</h3></td></tr>
+ <tr><td><code>:root</code></td><td>The element that is the root of the document. In HTML, this is the <code>html</code> element</td><td><code>:root</code></td></tr>
+ <tr><td><code>:nth-child(<em>a</em>n+<em>b</em>)</code></td><td><p>elements that have <code><em>a</em>n+<em>b</em>-1</code> siblings <b>before</b> it in the document tree, for any positive integer or zero value of <code>n</code>, and has a parent element. For values of <code>a</code> and <code>b</code> greater than zero, this effectively divides the element's children into groups of a elements (the last group taking the remainder), and selecting the <em>b</em>th element of each group. For example, this allows the selectors to address every other row in a table, and could be used to alternate the color of paragraph text in a cycle of four. The <code>a</code> and <code>b</code> values must be integers (positive, negative, or zero). The index of the first child of an element is 1.</p>
+ Additionally, <code>:nth-child()</code> supports <code>odd</code> and <code>even</code> as arguments. <code>odd</code> is the same as <code>2n+1</code>, and <code>even</code> is the same as <code>2n</code>.</td><td><code>tr:nth-child(2n+1)</code> finds every odd row of a table. <code>:nth-child(10n-1)</code> the 9th, 19th, 29th, etc, element. <code>li:nth-child(5)</code> the 5h li</td></tr>
+ <tr><td><code>:nth-last-child(<em>a</em>n+<em>b</em>)</code></td><td>elements that have <code><em>a</em>n+<em>b</em>-1</code> siblings <b>after</b> it in the document tree. Otherwise like <code>:nth-child()</code></td><td><code>tr:nth-last-child(-n+2)</code> the last two rows of a table</td></tr>
+ <tr><td><code>:nth-of-type(<em>a</em>n+<em>b</em>)</code></td><td>pseudo-class notation represents an element that has <code><em>a</em>n+<em>b</em>-1</code> siblings with the same expanded element name <em>before</em> it in the document tree, for any zero or positive integer value of n, and has a parent element</td><td><code>img:nth-of-type(2n+1)</code></td></tr>
+ <tr><td><code>:nth-last-of-type(<em>a</em>n+<em>b</em>)</code></td><td>pseudo-class notation represents an element that has <code><em>a</em>n+<em>b</em>-1</code> siblings with the same expanded element name <em>after</em> it in the document tree, for any zero or positive integer value of n, and has a parent element</td><td><code>img:nth-last-of-type(2n+1)</code></td></tr>
+ <tr><td><code>:first-child</code></td><td>elements that are the first child of some other element.</td><td><code>div {@literal >} p:first-child</code></td></tr>
+ <tr><td><code>:last-child</code></td><td>elements that are the last child of some other element.</td><td><code>ol {@literal >} li:last-child</code></td></tr>
+ <tr><td><code>:first-of-type</code></td><td>elements that are the first sibling of its type in the list of children of its parent element</td><td><code>dl dt:first-of-type</code></td></tr>
+ <tr><td><code>:last-of-type</code></td><td>elements that are the last sibling of its type in the list of children of its parent element</td><td><code>tr {@literal >} td:last-of-type</code></td></tr>
+ <tr><td><code>:only-child</code></td><td>elements that have a parent element and whose parent element have no other element children</td><td></td></tr>
+ <tr><td><code>:only-of-type</code></td><td> an element that has a parent element and whose parent element has no other element children with the same expanded element name</td><td></td></tr>
+ <tr><td><code>:empty</code></td><td>elements that contain no child elements or nodes, with the exception of blank text nodes, comments, XML declarations, and doctype declarations. In other words, it matches elements that are effectively empty of meaningful content.</td><td><code>li:not(:empty)</code></td></tr>
+
+ <tr><td colspan="3"><h3>Node pseudo selectors</h3></td></tr>
+ <tr><td colspan="3">These selectors enable matching specific leaf nodes, including Comments, TextNodes. When used with {@link Element#select(String)}, these can be used with structural selectors such as <code>:has()</code> to refine which Elements are matched. To retrieve matching Nodes directly, use {@Element#selectNodes(String)}.</td></tr>
+ <tr><td>::node</td><td>Matches any node</td><td></td></tr>
+ <tr><td>::leafnode</td><td>Matches any leaf-node (this is, a Node which is not an Element)</td><td></td></tr>
+ <tr><td>::comment</td><td>Matches a Comment node</td><td></td></tr>
+ <tr><td>::text</td><td>Matches a TextNode</td><td></td></tr>
+ <tr><td>::data</td><td>Matches a DataNode (e.g. the content of a <code>script</code> or a <code>style</code> element)</td><td></td></tr>
+ <tr><td>::cdata</td><td>Matches a CDataNode (which are only present in XML)</td><td></td></tr>
+ <tr><td>::node:contains(text)</td><td>Matches a node that has a (normalized, case-insensitive) value containing <i>text</i>.</td><td><code>::comment:contains(foo bar)</code></td></tr>
+ <tr><td>::node:matches(regex)</td><td>Matches a node that has a value matching the regex.</td><td><code>::comment:matches(\\d+)</code></td></tr>
+ <tr><td>::node:blank</td><td>Matches a node that has either no value, or a value of only whitespace.</td><td><code>::comment:not(:blank)</code></td></tr>
+ </table>
+
+ <p>A word on using regular expressions in these selectors: depending on the content of the regex, you will need to quote the pattern using <b><code>Pattern.quote("regex")</code></b> for it to parse correctly through both the selector parser and the regex parser. E.g. <code>String query = "div:matches(" + Pattern.quote(regex) + ");"</code>.</p>
+ <p><b>Escaping special characters:</b> to match a tag, ID, or other selector that does not follow the regular CSS syntax, the query must be escaped with the <code>\</code> character. For example, to match by ID {@code <p id="i.d">}, use {@code document.select("#i\\.d")}.</p>
+
+ @see Element#select(String css)
+ @see Element#selectFirst(String css)
+ @see Element#select(Evaluator eval)
+ @see Element#selectNodes(String css)
+ @see Element#selectNodes(String css, Class nodeType)
+ @see Elements#select(String css)
+ @see Element#selectXpath(String xpath) */
+public class Selector {
+    // not instantiable
+    private Selector() {}
+
+    /**
+     Find Elements matching the CSS query.
+
+     @param query CSS selector
+     @param root root element to descend into
+     @return matching elements, empty if none
+     @throws Selector.SelectorParseException (unchecked) on an invalid CSS query.
+     */
+    public static Elements select(String query, Element root) {
+        Validate.notEmpty(query);
+        return select(evaluatorOf(query), root);
+    }
+
+    /**
+     Find Elements matching the Evaluator.
+
+     @param evaluator CSS Evaluator
+     @param root root (context) element to start from
+     @return matching elements, empty if none
+     */
+    public static Elements select(Evaluator evaluator, Element root) {
+        Validate.notNull(evaluator);
+        Validate.notNull(root);
+        return Collector.collect(evaluator, root);
+    }
+
+    /**
+     Finds a Stream of elements matching the CSS query.
+
+     @param query CSS selector
+     @param root root element to descend into
+     @return a Stream of matching elements, empty if none
+     @throws Selector.SelectorParseException (unchecked) on an invalid CSS query.
+     @since 1.19.1
+     */
+    public static Stream<Element> selectStream(String query, Element root) {
+        Validate.notEmpty(query);
+        return selectStream(evaluatorOf(query), root);
+    }
+
+    /**
+     Finds a Stream of elements matching the evaluator.
+
+     @param evaluator CSS selector
+     @param root root element to descend into
+     @return matching elements, empty if none
+     @since 1.19.1
+     */
+    public static Stream<Element> selectStream(Evaluator evaluator, Element root) {
+        Validate.notNull(evaluator);
+        Validate.notNull(root);
+        return Collector.stream(evaluator, root);
+    }
+
+    /**
+     Find elements matching the query, across multiple roots. Elements will be deduplicated (in the case of
+     overlapping hierarchies).
+
+     @param query CSS selector
+     @param roots root elements to descend into
+     @return matching elements, empty if none
+     */
+    public static Elements select(String query, Iterable<Element> roots) {
+        Validate.notEmpty(query);
+        Validate.notNull(roots);
+        Evaluator evaluator = evaluatorOf(query);
+        Elements elements = new Elements();
+        HashSet<Element> seenElements = new HashSet<>(); // dedupe elements by identity, as .equals is ==
+
+        for (Element root : roots) {
+            selectStream(evaluator, root)
+                .filter(seenElements::add)
+                .forEach(elements::add);
+        }
+
+        return elements;
+    }
+
+    // exclude set. package open so that Elements can implement .not() selector.
+    static Elements filterOut(Collection<Element> elements, Collection<Element> outs) {
+        Elements output = new Elements();
+        for (Element el : elements) {
+            boolean found = false;
+            for (Element out : outs) {
+                if (el.equals(out)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                output.add(el);
+        }
+        return output;
+    }
+
+    /**
+     Find the first Element that matches the query.
+
+     @param cssQuery CSS selector
+     @param root root element to descend into
+     @return the matching element, or <b>null</b> if none.
+     */
+    public static @Nullable Element selectFirst(String cssQuery, Element root) {
+        Validate.notEmpty(cssQuery);
+        return Collector.findFirst(evaluatorOf(cssQuery), root);
+    }
+
+    /**
+     Find the first element matching the query, across multiple roots.
+
+     @param cssQuery CSS selector
+     @param roots root elements to descend into
+     @return the first matching element, or {@code null} if none
+     @since 1.19.1
+     */
+    public static @Nullable Element selectFirst(String cssQuery, Iterable<Element> roots) {
+        Validate.notEmpty(cssQuery);
+        Validate.notNull(roots);
+        Evaluator evaluator = evaluatorOf(cssQuery);
+
+        for (Element root : roots) {
+            Element first = Collector.findFirst(evaluator, root);
+            if (first != null) return first;
+        }
+
+        return null;
+    }
+
+    /**
+     Given a CSS identifier (such as a tag, ID, or class), escape any CSS special characters that would otherwise not be
+     valid in a selector.
+
+     @see <a href="https://www.w3.org/TR/cssom-1/#serialize-an-identifier">CSS Object Model, serialize an identifier</a>
+     @since 1.20.1
+     */
+    public static String escapeCssIdentifier(String in) {
+        return TokenQueue.escapeCssIdentifier(in);
+    }
+
+    /**
+     Consume a CSS identifier (ID or class) off the queue.
+     <p>Note: For backwards compatibility this method supports improperly formatted CSS identifiers, e.g. {@code 1} instead
+     of {@code \31}.</p>
+
+     @return The unescaped identifier.
+     @throws IllegalArgumentException if an invalid escape sequence was found.
+     @see <a href="https://www.w3.org/TR/css-syntax-3/#consume-name">CSS Syntax Module Level 3, Consume an ident sequence</a>
+     @see <a href="https://www.w3.org/TR/css-syntax-3/#typedef-ident-token">CSS Syntax Module Level 3, ident-token</a>
+     @since 1.20.1
+     */
+    public static String unescapeCssIdentifier(String in) {
+        try (TokenQueue tq = new TokenQueue(in)) {
+            return tq.consumeCssIdentifier();
+        }
+    }
+
+    /**
+     Parse a CSS query into an Evaluator. If you are evaluating the same query repeatedly, it may be more efficient to
+     parse it once and reuse the Evaluator.
+
+     @param css CSS query
+     @return Evaluator
+     @see Selector selector query syntax
+     @throws Selector.SelectorParseException if the CSS query is invalid
+     @since 1.21.1
+     */
+    public static Evaluator evaluatorOf(String css) {
+        return QueryParser.parse(css);
+    }
+
+    public static class SelectorParseException extends IllegalStateException {
+        public SelectorParseException(String msg) {
+            super(msg);
+        }
+
+        public SelectorParseException(String msg, Object... msgArgs) {
+            super(String.format(msg, msgArgs));
+        }
+
+        public SelectorParseException(Throwable cause, String msg, Object... msgArgs) {
+            super(String.format(msg, msgArgs), cause);
+        }
+    }
+}
+package org.jsoup.select;
+
+import org.jsoup.internal.StringUtil;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.LeafNode;
+import org.jsoup.nodes.Node;
+import org.jspecify.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * Base combining (and, or) evaluator.
+ */
+public abstract class CombiningEvaluator extends Evaluator {
+    final ArrayList<Evaluator> evaluators; // maintain original order so that #toString() is sensible
+    final List<Evaluator> sortedEvaluators; // cost ascending order
+    int num = 0;
+    int cost = 0;
+    boolean wantsNodes;
+
+    CombiningEvaluator() {
+        super();
+        evaluators = new ArrayList<>();
+        sortedEvaluators = new ArrayList<>();
+    }
+
+    CombiningEvaluator(Collection<Evaluator> evaluators) {
+        this();
+        this.evaluators.addAll(evaluators);
+        updateEvaluators();
+    }
+
+    public void add(Evaluator e) {
+        evaluators.add(e);
+        updateEvaluators();
+    }
+
+    @Override protected void reset() {
+        for (Evaluator evaluator : evaluators) {
+            evaluator.reset();
+        }
+        super.reset();
+    }
+
+    @Override protected int cost() {
+        return cost;
+    }
+
+    @Override
+    boolean wantsNodes() {
+        return wantsNodes;
+    }
+
+    void updateEvaluators() {
+        // used so we don't need to bash on size() for every match test
+        num = evaluators.size();
+
+        // sort the evaluators by lowest cost first, to optimize the evaluation order
+        cost = 0;
+        for (Evaluator evaluator : evaluators) {
+            cost += evaluator.cost();
+        }
+        sortedEvaluators.clear();
+        sortedEvaluators.addAll(evaluators);
+        sortedEvaluators.sort(Comparator.comparingInt(Evaluator::cost));
+
+        // any want nodes?
+        for (Evaluator evaluator : evaluators) {
+            if (evaluator.wantsNodes()) {
+                wantsNodes = true;
+                break;
+            }
+        }
+    }
+
+    public static final class And extends CombiningEvaluator {
+        public And(Collection<Evaluator> evaluators) {
+            super(evaluators);
+        }
+
+        And(Evaluator... evaluators) {
+            this(Arrays.asList(evaluators));
+        }
+
+        @Override
+        public boolean matches(Element root, Element el) {
+            for (int i = 0; i < num; i++) {
+                Evaluator eval = sortedEvaluators.get(i);
+                if (!eval.matches(root, el))
+                    return false;
+            }
+            return true;
+        }
+
+        @Override
+        public boolean matches(Element root, LeafNode leaf) {
+            for (int i = 0; i < num; i++) {
+                Evaluator eval = sortedEvaluators.get(i);
+                if (!eval.matches(root, leaf))
+                    return false;
+            }
+            return true;
+        }
+
+        @Override
+        public String toString() {
+            return StringUtil.join(evaluators, "");
+        }
+    }
+
+    public static final class Or extends CombiningEvaluator {
+        /**
+         * Create a new Or evaluator. The initial evaluators are ANDed together and used as the first clause of the OR.
+         * @param evaluators initial OR clause (these are wrapped into an AND evaluator).
+         */
+        public Or(Collection<Evaluator> evaluators) {
+            super();
+            if (num > 1)
+                this.evaluators.add(new And(evaluators));
+            else // 0 or 1
+                this.evaluators.addAll(evaluators);
+            updateEvaluators();
+        }
+
+        Or(Evaluator... evaluators) { this(Arrays.asList(evaluators)); }
+
+        Or() {
+            super();
+        }
+
+        @Override
+        public boolean matches(Element root, Element element) {
+            for (int i = 0; i < num; i++) {
+                Evaluator eval = sortedEvaluators.get(i);
+                if (eval.matches(root, element))
+                    return true;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean matches(Element root, LeafNode leaf) {
+            for (int i = 0; i < num; i++) {
+                Evaluator eval = sortedEvaluators.get(i);
+                if (eval.matches(root, leaf))
+                    return true;
+            }
+            return false;
+        }
+
+        @Override
+        public String toString() {
+            return StringUtil.join(evaluators, ", ");
+        }
+    }
+}
