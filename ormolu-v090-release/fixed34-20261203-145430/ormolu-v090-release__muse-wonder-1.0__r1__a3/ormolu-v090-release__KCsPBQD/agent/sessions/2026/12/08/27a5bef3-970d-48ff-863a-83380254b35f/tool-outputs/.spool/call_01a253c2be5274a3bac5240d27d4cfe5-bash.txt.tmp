@@ -1,0 +1,93 @@
+basic1-out.hs
+basic1.hs
+basic2-out.hs
+basic2.hs
+empty-out.hs
+empty.hs
+forall-0-out.hs
+forall-0.hs
+forall-1-out.hs
+forall-1.hs
+never-active-out.hs
+never-active.hs
+phase-out.hs
+phase.hs
+prelude1-out.hs
+prelude1.hs
+prelude2-out.hs
+prelude2.hs
+prelude3-out.hs
+prelude3.hs
+prelude4-out.hs
+prelude4.hs
+type-signature-out.hs
+type-signature.hs
+data/examples/declaration/rewrite-rule/basic1-out.hs
+data/examples/declaration/rewrite-rule/basic1.hs
+data/examples/declaration/rewrite-rule/basic2-out.hs
+data/examples/declaration/rewrite-rule/basic2.hs
+data/examples/declaration/rewrite-rule/empty-out.hs
+data/examples/declaration/rewrite-rule/empty.hs
+data/examples/declaration/rewrite-rule/forall-0-out.hs
+data/examples/declaration/rewrite-rule/forall-0.hs
+data/examples/declaration/rewrite-rule/forall-1-out.hs
+data/examples/declaration/rewrite-rule/forall-1.hs
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE RecordWildCards #-}
+
+module Ormolu.Printer.Meat.Declaration.Rule
+  ( p_ruleDecls,
+    p_ruleBndrs,
+  )
+where
+
+import GHC.Hs
+import GHC.Types.Basic
+import GHC.Types.SourceText
+import Ormolu.Printer.Combinators
+import Ormolu.Printer.Meat.Common
+import {-# SOURCE #-} Ormolu.Printer.Meat.Declaration.Signature
+import Ormolu.Printer.Meat.Declaration.Value
+import Ormolu.Printer.Meat.Type
+
+p_ruleDecls :: RuleDecls GhcPs -> R ()
+p_ruleDecls (HsRules _ xs) =
+  pragma "RULES" $ sep breakpoint (sitcc . located' p_ruleDecl) xs
+
+p_ruleDecl :: RuleDecl GhcPs -> R ()
+p_ruleDecl (HsRule _ ruleName activation ruleBndrs lhs rhs) = do
+  located ruleName p_ruleName
+  space
+  p_activation activation
+  space
+  p_ruleBndrs ruleBndrs
+  breakpoint
+  inci $ do
+    located lhs p_hsExpr
+    space
+    equals
+    inci $ do
+      breakpoint
+      located rhs p_hsExpr
+
+p_ruleName :: RuleName -> R ()
+p_ruleName name = atom (HsString NoSourceText name :: HsLit GhcPs)
+
+p_ruleBndrs :: RuleBndrs GhcPs -> R ()
+p_ruleBndrs (RuleBndrs HsRuleBndrsAnn {..} tyvars ruleBndrs) = do
+  case tyvars of
+    Nothing -> return ()
+    Just xs -> do
+      p_forallBndrs ForAllInvis p_hsTyVarBndr xs
+      space
+  case rb_tmanns of
+    Nothing -> pure ()
+    Just _ -> p_forallBndrs ForAllInvis p_ruleBndr ruleBndrs
+
+p_ruleBndr :: RuleBndr GhcPs -> R ()
+p_ruleBndr = \case
+  RuleBndr _ x -> p_rdrName x
+  RuleBndrSig _ x HsPS {..} -> parens N $ do
+    p_rdrName x
+    p_typeAscription (lhsTypeToSigType hsps_body)

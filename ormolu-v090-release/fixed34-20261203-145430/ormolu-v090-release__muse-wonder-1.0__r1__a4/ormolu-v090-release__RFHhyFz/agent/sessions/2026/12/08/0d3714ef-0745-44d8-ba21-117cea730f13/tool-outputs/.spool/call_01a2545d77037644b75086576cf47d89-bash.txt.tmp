@@ -1,0 +1,108 @@
+9:  ( p_hsDecls,
+10:    p_hsDeclsRespectGrouping,
+43:  = -- | Always put newlines where we think they should be
+49:p_hsDecls :: FamilyStyle -> [LHsDecl GhcPs] -> R ()
+50:p_hsDecls = p_hsDecls' Disregard
+52:-- | Like 'p_hsDecls' but respects user choices regarding grouping. If the
+53:-- user omits newlines between declarations, we also omit them in most
+56:-- Does some normalization (compress subsequent newlines into a single one)
+57:p_hsDeclsRespectGrouping :: FamilyStyle -> [LHsDecl GhcPs] -> R ()
+58:p_hsDeclsRespectGrouping = p_hsDecls' Respect
+60:p_hsDecls' :: UserGrouping -> FamilyStyle -> [LHsDecl GhcPs] -> R ()
+61:p_hsDecls' grouping style decls = do
+64:    -- Return a list of rendered declarations, adding a newline to separate
+76:          breakpoint : renderGroup curr
+78:          if separatedByBlankNE getLocA prev curr
+81:            then breakpoint : renderGroup curr
+197:    (Splice, Splice) -> not (separatedByBlank id l_x l_y)
+    p_classDecl
+      tcdCtxt
+      tcdLName
+      tcdTyVars
+      tcdFixity
+      tcdFDs
+      tcdSigs
+      tcdMeths
+      tcdATs
+      tcdATDefs
+      tcdDocs
+
+p_instDecl :: FamilyStyle -> InstDecl GhcPs -> R ()
+p_instDecl style = \case
+  ClsInstD _ x -> p_clsInstDecl x
+  TyFamInstD _ x -> p_tyFamInstDecl style x
+  DataFamInstD _ x -> p_dataFamInstDecl style x
+
+-- | Determine if these declarations should be grouped together.
+groupedDecls ::
+  LHsDecl GhcPs ->
+  LHsDecl GhcPs ->
+  Bool
+groupedDecls (L (locA -> l_x) x') (L (locA -> l_y) y') =
+  case (x', y') of
+    (TypeSignature ns, FunctionBody ns') -> ns `intersects` ns'
+    (TypeSignature ns, DefaultSignature ns') -> ns `intersects` ns'
+    (DefaultSignature ns, TypeSignature ns') -> ns `intersects` ns'
+    (DefaultSignature ns, FunctionBody ns') -> ns `intersects` ns'
+    (x, FunctionBody ns) | Just ns' <- isPragma x -> ns `intersects` ns'
+    (FunctionBody ns, x) | Just ns' <- isPragma x -> ns `intersects` ns'
+    (x, DataDeclaration n) | Just ns <- isPragma x -> n `elem` ns
+    (DataDeclaration n, x)
+      | Just ns <- isPragma x ->
+          let f = occNameFS . rdrNameOcc in f n `elem` map f ns
+    (x, y)
+      | Just ns <- isPragma x,
+        Just ns' <- isPragma y ->
+          ns `intersects` ns'
+    (x, TypeSignature ns) | Just ns' <- isPragma x -> ns `intersects` ns'
+    (TypeSignature ns, x) | Just ns' <- isPragma x -> ns `intersects` ns'
+    (PatternSignature ns, Pattern n) -> n `elem` ns
+    (KindSignature n, DataDeclaration n') -> n == n'
+    (KindSignature n, ClassDeclaration n') -> n == n'
+    (KindSignature n, FamilyDeclaration n') -> n == n'
+    (KindSignature n, TypeSynonym n') -> n == n'
+    -- Special case for TH splices, we look at locations
+    (Splice, Splice) -> not (separatedByBlank id l_x l_y)
+    -- This looks only at Haddocks, normal comments are handled elsewhere
+    (DocNext, _) -> True
+    (_, DocPrev) -> True
+    _ -> False
+
+-- | Detect declaration series that should not have blanks between them.
+declSeries ::
+  LHsDecl GhcPs ->
+  LHsDecl GhcPs ->
+  Bool
+declSeries (L _ x) (L _ y) =
+  case (x, y) of
+    ( SigD _ (TypeSig _ _ _),
+      SigD _ (TypeSig _ _ _)
+      ) -> True
+    _ -> False
+
+intersects :: (Ord a) => [a] -> [a] -> Bool
+intersects a b = go (sort a) (sort b)
+  where
+    go :: (Ord a) => [a] -> [a] -> Bool
+    go _ [] = False
+    go [] _ = False
+    go (x : xs) (y : ys)
+      | x < y = go xs (y : ys)
+      | x > y = go (x : xs) ys
+      | otherwise = True
+
+isPragma ::
+  HsDecl GhcPs ->
+  Maybe [RdrName]
+isPragma = \case
+  InlinePragma n -> Just [n]
+  SpecializePragma n -> Just [n]
+  SCCPragma n -> Just [n]
+  AnnTypePragma n -> Just [n]
+  AnnValuePragma n -> Just [n]
+  WarningPragma n -> Just n
+  _ -> Nothing
+
+-- Declarations that do not refer to names
+
+pattern Splice :: HsDecl GhcPs

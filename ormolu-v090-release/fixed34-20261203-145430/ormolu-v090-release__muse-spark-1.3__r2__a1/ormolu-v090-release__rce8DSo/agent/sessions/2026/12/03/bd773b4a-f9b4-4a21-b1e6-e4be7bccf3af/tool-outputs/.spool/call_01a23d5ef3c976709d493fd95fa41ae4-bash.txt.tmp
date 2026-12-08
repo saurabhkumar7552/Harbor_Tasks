@@ -1,0 +1,314 @@
+/workspace:
+repo
+spec
+
+/workspace/repo:
+CHANGELOG.md
+CONTRIBUTING.md
+DESIGN.md
+LICENSE.md
+README.md
+app
+cabal.project
+data
+expected-failures
+extract-hackage-info
+extract-hackage-info.sh
+fixity-tests
+flake.lock
+flake.nix
+nix
+ormolu-live
+ormolu.cabal
+region-tests
+src
+stack.yaml
+tests
+weeder.toml
+
+/workspace/repo/app:
+Main.hs
+
+/workspace/repo/data:
+cabal-tests
+diff-tests
+examples
+parse-failures
+
+/workspace/repo/data/cabal-tests:
+Bar.hs
+Foo.hs
+test.cabal
+
+/workspace/repo/data/diff-tests:
+inputs
+outputs
+
+/workspace/repo/data/diff-tests/inputs:
+applicative-after.hs
+applicative-before.hs
+empty.hs
+longer-v2.hs
+longer.hs
+main-and-bar-v2.hs
+main-and-bar.hs
+main-and-baz-v2.hs
+main-and-baz.hs
+main-and-foo-v2.hs
+main-and-foo.hs
+main-foo.hs
+main-v2.hs
+main.hs
+no-trailing-blank-line.hs
+one-line.hs
+spaced-v2.hs
+spaced.hs
+with-trailing-blank-line.hs
+
+/workspace/repo/data/diff-tests/outputs:
+joined-hunk.txt
+no-following.txt
+no-preceding.txt
+one-line-added.txt
+one-line-removed.txt
+simple-hunk.txt
+trailing-blank-line.txt
+trimming-trailing-both-eof.txt
+trimming-trailing-both-out-of-margin.txt
+trimming.txt
+two-hunks.txt
+
+/workspace/repo/data/examples:
+backpack
+declaration
+import
+module-header
+other
+
+/workspace/repo/data/examples/backpack:
+signature-0-out.hsig
+signature-0.hsig
+
+/workspace/repo/data/examples/declaration:
+annotation
+class
+data
+default
+deriving
+foreign
+instance
+rewrite-rule
+===
+packages: . extract-hackage-info
+
+index-state: 2026-02-17T00:12:25Z
+
+tests: True
+multi-repl: True
+
+constraints: ormolu +dev
+
+allow-newer:
+    *:template-haskell,
+    *:base,
+===
+# Ormolu
+
+*This document represents our discussions and plans at early stages of
+development, it is no longer being updated.*
+
+* [Analysis of the existing solutions](#analysis-of-the-existing-solutions)
+    * [Brittany](#brittany)
+    * [Hindent](#hindent)
+    * [Stylish Haskell](#stylish-haskell)
+    * [Haskell formatter](#haskell-formatter)
+* [Proposed design](#proposed-design)
+    * [Parsing](#parsing)
+    * [CPP](#cpp)
+    * [Printing](#printing)
+    * [Configuration](#configuration)
+    * [Handling of language extensions](#handling-of-language-extensions)
+    * [Testing](#testing)
+    * [Functionality of executable](#functionality-of-executable)
+    * [Why not contribute to/fork Hindent or Brittany?](#why-not-contribute-tofork-hindent-or-brittany)
+* [Examples](#examples)
+
+This document describes design of a new formatter for Haskell source code.
+It also includes recommendations for future implementers.
+
+We set for the following goals (mostly taken from
+[brittany](https://github.com/lspitzner/brittany)):
+* Preserve the meaning of the formatted functions when no CPP is used;
+* Make reasonable use of screen space;
+* Use linear space and computation time on the size of the input;
+* Preserve comments;
+* Be idempotent.
+
+## Analysis of the existing solutions
+
+In order to design a new formatter we need to study the existing solutions
+so we can borrow the good bits and avoid making the same mistakes.
+
+### Brittany
+
+[Brittany][brittany] builds on top of [`ghc-exactprint`][ghc-exactprint]—a
+library that uses parser of GHC itself for parsing and thus it guarantees
+that at least parsing phase is bug-free (which is admittedly the cause of
+majority of bugs in other projects, see below).
+
+After parsing, Haskell AST and a collection of annotations are available.
+The annotations are there because Haskell AST doesn't provide enough
+information to reconstruct source code (for example it doesn't include
+comments). The AST and the annotations are converted into a `BriDoc` value.
+A `BriDoc` value is a document representation like the `Doc` from the
+[pretty][pretty-doc] or the [wl-pprint][wl-pprint-doc] libraries.
+
+Brittany implements its own document type in an attempt to find a
+satisfactory rendering of the source code that fits a page-width
+constraint. Because of this, a `BriDoc` value represents a collection
+of many candidate layouts (i.e. renderings) of the source code.
+
+This collection is pruned until it contains a single layout. The
+structure of the chosen layout is then adjusted to leave it in a
+form which can be easily traversed to produce the final rendering.
+
+Brittany invests the majority of its implementation to manage
+the `BriDoc` values. Given that the amount of possible layouts is
+exponential, the representation is clever enough to fit them in
+linear space. There are multiple ways to build a `BriDoc`, not all
+of which fit in linear space. So care is necessary to keep memory
+bounded.
+
+The complexities of the `BriDoc` structure, together with the lack of
+documentation, make Brittany at least challenging to maintain.
+
+### Hindent
+
+[Hindent][hindent] uses [`haskell-src-exts`][haskell-src-exts] for parsing
+like all older projects. `haskell-src-exts` does not use parser of GHC
+itself, and is a source of endless parsing bugs. `Hindent` is affected by
+these upstream issues as well as Stylish Haskell and Haskell formatter (see
+below). This already makes all these projects unusable with some valid
+Haskell source code, but let's continue studying Hindent anyway.
+
+Hindent is quite different from Brittany in the sense that it does not
+attempt to build a document representation to render
+afterwards, instead it just prints the parsed code straight away. This means
+that the 70-80% of what the code does is a printing traversal.
+
+Hindent code is easier to read and debug. Pretty-printing functions are
+very straightforward. If there is a bug (in pretty-printer, not in parser
+which Hindent cannot control), it's easy to fix AFAIU.
+
+Hindent is also notable for its ability to handle CPP and inputs that do not
+constitute complete modules. It splits input stream into so-called “code
+blocks” recognizing CPP macros and then only pretty-prints “normal code”
+without touching CPP directives. After that CPP is inserted between
+pretty-printed blocks of source code. The approach fails when CPP breaks
+code in such a way that separate blocks do not form valid Haskell
+expressions, see
+[this](https://github.com/commercialhaskell/hindent/issues/383) for example.
+
+Looking at the bug tracker there are many bugs. Part of them is because of
+the use of `haskell-src-exts`, the other part is because the maintainer
+doesn't care (anymore?) and doesn't fix them. Well it's as simple as that,
+with any sort of commercial backing the bugs in pretty printer would be
+fixed long time ago.
+
+### Stylish Haskell
+
+[Stylish Haskell][stylish-haskell] also uses `haskell-src-exts` and suffers
+from the same upstream problems. I haven't studied the transformations it
+performs, but it looks like it transforms the parsed source code partially
+by manipulating AST and partially by manipulating raw text (e.g. to drop
+trailing whitespace from each line). CPP Macros are just filtered out
+silently as a preprocessing step before feeding the code to
+`haskell-src-exts`.
+
+Stylish Haskell is not so invasive as the other formatters and most reported
+bugs are about parsing issues and CPP. As I understand it, people mostly use
+it to sort their import lists.
+
+### Haskell formatter
+
+[Haskell formatter][haskell-formatter] is an older project that didn't get
+much traction. It also uses `haskell-src-ext` and also tries to do
+manipulations on the parsed AST. The issue tracker doesn't have many issues
+probably because it never got popular enough (only 15 stars on GitHub). All
+the issues are about upstream problems with `haskell-src-exts`.
+
+## Proposed design
+
+This section describes a solution that combines all the good things from the
+projects above.
+
+### Parsing and CPP
+
+It is clear that `ghc-exactprint` is better than `haskell-src-exts`, so we
+should use that. If we go with `ghc-exactprint` though, we'll need to
+specify which parser to use, e.g. the parser that parses whole module or the
+one which parsers declarations/expressions/etc. It seems that in general
+it's better to use the parser for modules because it should work with all
+input files containing complete modules, while with other parsers it's
+impossible to guess what they'll be called on.
+
+### CPP
+
+We allow CPP directives in the input, but we forgo the goal to preserve the
+meaning of the formatted functions in that case.
+Instead of supporting CPP better, we hope for a solution to replace CPP to
+do conditional compilation.
+
+There are the following challenges when formatting a module with CPP:
+
+* GHC parser won't accept anything but a valid, complete module. Therefore,
+  formatting the Haskell code between CPP directives is not an option.
+
+* Ignoring the CPP directives and formatting the Haskell code can change
+  its meaning. An example follows.
+
+Let's suppose that we want to format the following program:
+
+```
+$ cat test.hs
+{-# LANGUAGE CPP #-}
+main = print (g && f1)
+  where
+        f1 = h
+          where
+            h = True
+#ifdef C1
+g = g1
+  where
+    g1 = g2
+      where
+        g2 = False
+#else
+        g = True
+#endif
+
+#ifndef C1
+g = False
+#endif
+
+$ runhaskell test.hs
+True
+```
+
+At the time of this writing, formatting this program with Hindent
+or Ormolu produces the same output we would get if the CPP directives
+were considered comments:
+
+```
+$ ormolu --version
+ormolu 0.0.5.0 HEAD fc64eada5c4da7a5b07d2872e253671b48aec115
+using ghc-lib-parser 8.10.1.20200412
+
+$ ormolu --mode inplace test.hs
+
+$ cat test.hs
+{-# LANGUAGE CPP #-}
+
+main = print (g && f1)
+  where
+    f1 = h

@@ -1,0 +1,80 @@
+396:    p_stmts S isApp cmdPlacement (p_hsCmd' NotApplicand) es
+404:withSpacing ::
+410:withSpacing f l = located l $ \x -> do
+501:    sitcc . located recS_stmts $ sepSemi (withSpacing (p_stmt' s placer render))
+503:p_stmts ::
+517:p_stmts s isApp placer render es = do
+521:        ub' $ withSpacing (p_stmt' s placer render) stmt
+551:            withSpacing (either p_valDecl p_sigDecl) item
+784:          p_stmts S isApp exprPlacement (p_hsExpr' NotApplicand) es
+    if isSection
+      then
+        switchLayout [] . parens' s $
+          sep comma p_arg args
+      else
+        switchLayout enclSpan . parens' s $
+          sep commaDel p_arg args
+  ExplicitSum _ tag arity e ->
+    p_unboxedSum N tag arity (located e p_hsExpr)
+  HsCase _ e mgroup ->
+    p_case isApp exprPlacement p_hsExpr e mgroup
+  HsIf anns if' then' else' ->
+    p_if exprPlacement p_hsExpr anns if' then' else'
+  HsMultiIf _ guards -> do
+    txt "if"
+    breakpoint
+    inciApplicand isApp $
+      sep breakpoint (located' (p_grhs RightArrow)) (NE.toList guards)
+  HsLet _ localBinds e ->
+    p_let p_hsExpr localBinds e
+  HsDo _ doFlavor es -> do
+    let doBody moduleName header = do
+          forM_ moduleName $ \m -> atom m *> txt "."
+          txt header
+          p_stmts S isApp exprPlacement (p_hsExpr' NotApplicand) es
+    case doFlavor of
+      DoExpr moduleName -> doBody moduleName "do"
+      MDoExpr moduleName -> doBody moduleName "mdo"
+      ListComp -> p_listComp s es
+      MonadComp -> p_listComp s es
+      GhciStmtCtxt -> notImplemented "GhciStmtCtxt"
+  ExplicitList _ xs ->
+    brackets s $
+      sep commaDel (sitcc . located' p_hsExpr) xs
+  RecordCon {..} -> do
+    p_rdrName rcon_con
+    breakpoint
+    let HsRecFields {..} = rcon_flds
+        p_lhs = located' $ p_rdrName . foLabel
+        fields = located' (p_hsFieldBind p_lhs) <$> rec_flds
+        dotdot = case rec_dotdot of
+          Just {} -> [txt ".."]
+          Nothing -> []
+    inci . braces N $
+      sep commaDel sitcc (fields <> dotdot)
+  RecordUpd {..} -> do
+    located rupd_expr p_hsExpr
+    breakpoint
+    let p_recFields p_lbl =
+          sep commaDel (sitcc . located' (p_hsFieldBind p_lbl))
+        p_fieldLabelStrings (FieldLabelStrings flss) =
+          p_dotFieldOccs $ unLoc <$> flss
+    inci . braces N $ case rupd_flds of
+      RegularRecUpdFields {..} ->
+        p_recFields (located' p_fieldOcc) recUpdFields
+      OverloadedRecUpdFields {..} ->
+        p_recFields (located' p_fieldLabelStrings) olRecUpdFields
+  HsGetField {..} -> do
+    located gf_expr p_hsExpr
+    txt "."
+    located gf_field p_dotFieldOcc
+  HsProjection {..} -> parens N $ do
+    txt "."
+    p_dotFieldOccs proj_flds
+  ExprWithTySig _ x HsWC {hswc_body} -> sitcc $ do
+    located x p_hsExpr
+    space
+    txt "::"
+    breakpoint
+    inci $ located hswc_body p_hsSigType
+  ArithSeq _ _ x ->

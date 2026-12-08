@@ -1,0 +1,964 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TypeFamilies #-}
+
+-- | Rendering of types.
+module Ormolu.Printer.Meat.Type
+  ( p_hsType,
+    hasDocStrings,
+    p_hsContext,
+    p_hsContext',
+    p_hsTyVarBndr,
+    ForAllVisibility (..),
+    p_forallBndrs,
+    p_hsConDeclRecFields,
+    p_hsConDeclField,
+    p_hsConDeclFieldWithDoc,
+    p_lhsTypeArg,
+    p_hsSigType,
+    p_hsForAllTelescope,
+    p_hsOuterTyVarBndrs,
+    lhsTypeToSigType,
+  )
+where
+
+import Data.Choice (pattern With)
+import GHC.Data.Strict qualified as Strict
+import GHC.Hs hiding (isPromoted)
+import GHC.Types.SourceText
+import GHC.Types.SrcLoc
+import GHC.Types.Var
+import Ormolu.Printer.Combinators
+import Ormolu.Printer.Meat.Common
+import {-# SOURCE #-} Ormolu.Printer.Meat.Declaration.OpTree (p_tyOpTree, tyOpTree)
+import Ormolu.Printer.Meat.Declaration.StringLiteral
+import {-# SOURCE #-} Ormolu.Printer.Meat.Declaration.Value (p_hsUntypedSplice)
+import Ormolu.Printer.Operators
+import Ormolu.Utils
+
+p_hsType :: HsType GhcPs -> R ()
+p_hsType t = p_hsType' (hasDocStrings t) t
+
+p_hsType' :: Bool -> HsType GhcPs -> R ()
+p_hsType' multilineArgs = \case
+  HsForAllTy _ tele t -> do
+    p_hsForAllTelescope tele
+    interArgBreak
+    located t p_hsType
+  HsQualTy _ qs t -> do
+    located qs p_hsContext
+    space
+    txt "=>"
+    interArgBreak
+    case unLoc t of
+      HsQualTy {} -> p_hsTypeR (unLoc t)
+      HsFunTy {} -> located t p_hsType
+      _ -> located t p_hsTypeR
+  HsTyVar _ p n -> do
+    case p of
+      IsPromoted -> do
+        txt "'"
+        case showOutputable (unLoc n) of
+          _ : '\'' : _ -> space
+          _ -> return ()
+      NotPromoted -> return ()
+    p_rdrName n
+  HsAppTy _ f x -> do
+    let -- In order to format type applications with multiple parameters
+        -- nicer, traverse the AST to gather the function and all the
+        -- parameters together.
+        gatherArgs f' knownArgs =
+          case f' of
+            L _ (HsAppTy _ l r) -> gatherArgs l (r : knownArgs)
+            _ -> (f', knownArgs)
+        (func, args) = gatherArgs f [x]
+    switchLayout (getLocA f : fmap getLocA args) . sitcc $ do
+      located func p_hsType
+      breakpoint
+      inci $
+        sep breakpoint (located' p_hsType) args
+  HsAppKindTy _ ty kd -> sitcc $ do
+    -- The first argument is the location of the "@..." part. Not 100% sure,
+    -- but I think we can ignore it as long as we use 'located' on both the
+    -- type and the kind.
+    located ty p_hsType
+    breakpoint
+    inci $ do
+      txt "@"
+      located kd p_hsType
+  HsFunTy _ multAnn x y -> do
+    located x p_hsType
+    space
+    p_hsMultAnn (located' p_hsTypeR) multAnn
+    space
+    txt "->"
+    interArgBreak
+    case unLoc y of
+      HsFunTy {} -> p_hsTypeR (unLoc y)
+      _ -> located y p_hsTypeR
+  HsListTy _ t ->
+    located t (brackets N . p_hsType)
+  HsTupleTy _ tsort xs ->
+    let parens' =
+          case tsort of
+            HsUnboxedTuple -> parensHash N
+            HsBoxedOrConstraintTuple -> parens N
+     in parens' $ sep commaDel (sitcc . located' p_hsType) xs
+  HsSumTy _ xs ->
+    parensHash N $
+      sep (space >> txt "|" >> breakpoint) (sitcc . located' p_hsType) xs
+  HsOpTy _ _ x op y -> do
+    modFixityMap <- askModuleFixityMap
+    debug <- askDebug
+    let opTree = BinaryOpBranches (tyOpTree x) op (tyOpTree y)
+    p_tyOpTree
+      (reassociateOpTree debug (Just . unLoc) modFixityMap opTree)
+  HsParTy _ t -> do
+    csSpans <-
+      fmap (flip RealSrcSpan Strict.Nothing . getLoc) <$> getEnclosingComments
+    switchLayout (locA t : csSpans) $
+      parens N (located t p_hsType)
+  HsIParamTy _ n t -> sitcc $ do
+    located n atom
+    space
+    txt "::"
+    breakpoint
+    inci (located t p_hsType)
+  HsStarTy _ _ -> txt "*"
+  HsKindSig _ t k -> sitcc $ do
+    located t p_hsType
+    space
+    txt "::"
+    breakpoint
+    inci (located k p_hsType)
+  HsSpliceTy _ splice -> p_hsUntypedSplice DollarSplice splice
+  HsDocTy _ t str -> do
+    p_hsDoc Pipe (With #endNewline) str
+    located t p_hsType
+  HsExplicitListTy _ p xs -> do
+    case p of
+      IsPromoted -> txt "'"
+      NotPromoted -> return ()
+    brackets N $ do
+      -- If this list is promoted and the first element starts with a single
+      -- quote, we need to put a space in between or it fails to parse.
+      case (p, xs) of
+        (IsPromoted, L _ t : _) | startsWithSingleQuote t -> space
+        _ -> return ()
+      sep commaDel (sitcc . located' p_hsType) xs
+  HsExplicitTupleTy _ p xs -> do
+    case p of
+      IsPromoted -> txt "'"
+      NotPromoted -> return ()
+    parens N $ do
+      -- If this tuple is promoted and the first element starts with a single
+      -- quote, we need to put a space in between or it fails to parse.
+      case (p, xs) of
+        (IsPromoted, L _ t : _) | startsWithSingleQuote t -> space
+        _ -> return ()
+      sep commaDel (located' p_hsType) xs
+  HsTyLit _ t ->
+    case t of
+      HsStrTy (SourceText s) _ -> p_stringLit s
+      a -> atom a
+  HsWildCardTy _ -> txt "_"
+  XHsType ext -> case ext of
+    HsCoreTy t -> atom @HsCoreTy t
+    HsBangTy _ (HsSrcBang _ u s) t -> do
+      case u of
+        SrcUnpack -> txt "{-# UNPACK #-}" >> space
+        SrcNoUnpack -> txt "{-# NOUNPACK #-}" >> space
+        NoSrcUnpack -> return ()
+      case s of
+        SrcLazy -> txt "~"
+        SrcStrict -> txt "!"
+        NoSrcStrict -> return ()
+      located t p_hsType
+    HsRecTy _ fields ->
+      p_hsConDeclRecFields fields
+  where
+    startsWithSingleQuote = \case
+      HsAppTy _ (L _ f) _ -> startsWithSingleQuote f
+      HsTyVar _ IsPromoted _ -> True
+      HsExplicitTupleTy {} -> True
+      HsExplicitListTy {} -> True
+      HsTyLit _ HsCharTy {} -> True
+      _ -> False
+    interArgBreak =
+      if multilineArgs
+        then newline
+        else breakpoint
+    p_hsTypeR = p_hsType' multilineArgs
+
+-- | Return 'True' if at least one argument in 'HsType' has a doc string
+-- attached to it.
+hasDocStrings :: HsType GhcPs -> Bool
+hasDocStrings = \case
+  HsDocTy {} -> True
+  HsFunTy _ _ (L _ x) (L _ y) -> hasDocStrings x || hasDocStrings y
+  HsForAllTy _ _ (L _ x) -> hasDocStrings x
+  HsQualTy _ _ (L _ x) -> hasDocStrings x
+  _ -> False
+
+p_hsContext :: HsContext GhcPs -> R ()
+p_hsContext = p_hsContext' p_hsType
+
+p_hsContext' :: (HasLoc (Anno a)) => (a -> R ()) -> [XRec GhcPs a] -> R ()
+p_hsContext' f = \case
+  [] -> txt "()"
+  [x] -> located x f
+  xs -> parens N $ sep commaDel (sitcc . located' f) xs
+
+class IsTyVarBndrFlag flag where
+  isInferred :: flag -> Bool
+  p_tyVarBndrFlag :: flag -> R ()
+  p_tyVarBndrFlag _ = pure ()
+
+instance IsTyVarBndrFlag () where
+  isInferred () = False
+
+instance IsTyVarBndrFlag Specificity where
+  isInferred = \case
+    InferredSpec -> True
+    SpecifiedSpec -> False
+
+instance IsTyVarBndrFlag (HsBndrVis GhcPs) where
+  isInferred _ = False
+  p_tyVarBndrFlag = \case
+    HsBndrRequired NoExtField -> pure ()
+    HsBndrInvisible _ -> txt "@"
+
+p_hsTyVarBndr :: (IsTyVarBndrFlag flag) => HsTyVarBndr flag GhcPs -> R ()
+p_hsTyVarBndr HsTvb {..} = do
+  p_tyVarBndrFlag tvb_flag
+  let wrap
+        | isInferred tvb_flag = braces N
+        | otherwise = case tvb_kind of
+            HsBndrKind {} -> parens N
+            HsBndrNoKind {} -> id
+  wrap $ do
+    case tvb_var of
+      HsBndrVar _ x -> p_rdrName x
+      HsBndrWildCard _ -> txt "_"
+    case tvb_kind of
+      HsBndrKind _ k -> do
+        space
+        txt "::"
+        breakpoint
+        inci (located k p_hsType)
+      HsBndrNoKind _ -> pure ()
+
+data ForAllVisibility = ForAllInvis | ForAllVis
+
+-- | Render several @forall@-ed variables.
+p_forallBndrs ::
+  (HasLoc l) =>
+  ForAllVisibility ->
+  (a -> R ()) ->
+  [GenLocated l a] ->
+  R ()
+p_forallBndrs ForAllInvis _ [] = txt "forall."
+p_forallBndrs ForAllVis _ [] = txt "forall ->"
+p_forallBndrs vis p tyvars =
+  switchLayout (locA <$> tyvars) $ do
+    txt "forall"
+    breakpoint
+    inci $ do
+      sitcc $ sep breakpoint (sitcc . located' p) tyvars
+      case vis of
+        ForAllInvis -> txt "."
+        ForAllVis -> space >> txt "->"
+
+p_hsConDeclRecFields :: [LHsConDeclRecField GhcPs] -> R ()
+p_hsConDeclRecFields xs =
+  braces N $ sep commaDel (sitcc . located' p_hsConDeclRecField) xs
+
+p_hsConDeclRecField :: HsConDeclRecField GhcPs -> R ()
+p_hsConDeclRecField HsConDeclRecField {..} = do
+  mapM_ (p_hsDoc Pipe (With #endNewline)) (cdf_doc cdrf_spec)
+  sitcc $
+    sep
+      commaDel
+      (located' (p_rdrName . foLabel))
+      cdrf_names
+  space
+  p_hsMultAnn (located' p_hsType) (cdf_multiplicity cdrf_spec)
+  space
+  txt "::"
+  breakpoint
+  sitcc . inci $ p_hsConDeclField cdrf_spec
+
+-- | This does not print 'cdf_doc' and 'cdf_multiplicity' as there is no single
+-- strategy for where to print them (see call sites).
+p_hsConDeclField :: HsConDeclField GhcPs -> R ()
+p_hsConDeclField CDF {..} = do
+  case cdf_unpack of
+    SrcUnpack -> txt "{-# UNPACK #-}" *> space
+    SrcNoUnpack -> txt "{-# NOUNPACK #-}" *> space
+    NoSrcUnpack -> pure ()
+  located cdf_type $ \ty -> do
+    case cdf_bang of
+      SrcLazy -> txt "~"
+      SrcStrict -> txt "!"
+      NoSrcStrict -> pure ()
+    p_hsType ty
+
+p_hsConDeclFieldWithDoc :: HsConDeclField GhcPs -> R ()
+p_hsConDeclFieldWithDoc cdf = do
+  mapM_ (p_hsDoc Pipe (With #endNewline)) (cdf_doc cdf)
+  p_hsConDeclField cdf
+
+p_lhsTypeArg :: LHsTypeArg GhcPs -> R ()
+p_lhsTypeArg = \case
+  HsValArg NoExtField ty -> located ty p_hsType
+  -- first argument is the SrcSpan of the @,
+  -- but the @ always has to be directly before the type argument
+  HsTypeArg _ ty -> txt "@" *> located ty p_hsType
+  -- NOTE(amesgen) is this unreachable or just not implemented?
+  HsArgPar _ -> notImplemented "HsArgPar"
+
+p_hsSigType :: HsSigType GhcPs -> R ()
+p_hsSigType HsSig {..} = do
+  p_hsOuterTyVarBndrs sig_bndrs
+  case sig_bndrs of
+    HsOuterImplicit {} -> pure ()
+    HsOuterExplicit {} -> breakpoint
+  located sig_body p_hsType
+
+p_hsForAllTelescope :: HsForAllTelescope GhcPs -> R ()
+p_hsForAllTelescope = \case
+  HsForAllInvis _ bndrs -> p_forallBndrs ForAllInvis p_hsTyVarBndr bndrs
+  HsForAllVis _ bndrs -> p_forallBndrs ForAllVis p_hsTyVarBndr bndrs
+
+p_hsOuterTyVarBndrs ::
+  HsOuterTyVarBndrs Specificity GhcPs ->
+  R ()
+p_hsOuterTyVarBndrs = \case
+  HsOuterImplicit _ -> pure ()
+  HsOuterExplicit _ bndrs -> p_hsForAllTelescope $ mkHsForAllInvisTele noAnn bndrs
+
+----------------------------------------------------------------------------
+-- Conversion functions
+
+lhsTypeToSigType :: LHsType GhcPs -> LHsSigType GhcPs
+lhsTypeToSigType ty =
+  L (getLoc ty) . HsSig NoExtField (HsOuterImplicit NoExtField) $ ty
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE PatternSynonyms #-}
+
+-- | This module helps handle operator chains composed of different
+-- operators that may have different precedence and fixities.
+module Ormolu.Printer.Operators
+  ( OpTree (..),
+    pattern BinaryOpBranches,
+    OpInfo (..),
+    opTreeLoc,
+    reassociateOpTree,
+    isHardSplitterOp,
+  )
+where
+
+import Data.Choice (Choice)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
+import GHC.Parser.Annotation
+import GHC.Types.Name.Reader
+import GHC.Types.SrcLoc
+import Ormolu.Fixity
+import Ormolu.Utils
+
+-- | Intermediate representation of operator trees, where a branching is not
+-- just a binary branching (with a left node, right node, and operator like
+-- in the GHC's AST), but rather a n-ary branching, with n + 1 nodes and n
+-- operators (n >= 1).
+--
+-- This representation allows us to put all the operators with the same
+-- precedence level as direct siblings in this tree, to better represent the
+-- idea of a chain of operators.
+data OpTree ty op
+  = -- | A node which is not an operator application
+    OpNode ty
+  | -- | A subtree of operator application(s); the invariant is: @length
+    -- exprs == length ops + 1@. @OpBranches [x, y, z] [op1, op2]@
+    -- represents the expression @x op1 y op2 z@.
+    OpBranches (NonEmpty (OpTree ty op)) [op]
+  deriving (Eq, Show)
+
+pattern BinaryOpBranches :: OpTree ty op -> op -> OpTree ty op -> OpTree ty op
+pattern BinaryOpBranches x op y = OpBranches (x :| [y]) [op]
+
+-- | Wrapper for an operator, carrying information about its name and
+-- fixity.
+data OpInfo op = OpInfo
+  { -- | The actual operator
+    opiOp :: op,
+    -- | Its name, if available. We use 'Maybe RdrName' here instead of
+    -- 'RdrName' because the name-fetching function received by
+    -- 'reassociateOpTree' returns a 'Maybe'
+    opiName :: Maybe RdrName,
+    -- | Information about the fixity direction and precedence level of the
+    -- operator
+    opiFixityApproximation :: FixityApproximation
+  }
+  deriving (Eq)
+
+-- | Compare the precedence level of two operators. 'OpInfo' is required
+-- (and not just 'FixityInfo') because operator names are used in the case
+-- of equality.
+compareOp :: OpInfo op -> OpInfo op -> Maybe Ordering
+compareOp
+  (OpInfo _ mName1 FixityApproximation {faMinPrecedence = min1, faMaxPrecedence = max1})
+  (OpInfo _ mName2 FixityApproximation {faMinPrecedence = min2, faMaxPrecedence = max2}) =
+    if
+      -- Only declare two precedence levels as equal when
+      --  * either both precedence levels are precise
+      --    (fiMinPrecedence == fiMaxPrecedence) and match
+      --  * or when the precedence levels are imprecise but when the
+      --    operator names match
+      | min1 == min2
+          && max1 == max2
+          && (min1 == max1 || sameSymbol) ->
+          Just EQ
+      | max1 < min2 -> Just LT
+      | max2 < min1 -> Just GT
+      | otherwise -> Nothing
+    where
+      sameSymbol = case (mName1, mName2) of
+        (Just n1, Just n2) -> n1 == n2
+        _ -> False
+
+-- | Return combined 'SrcSpan's of all elements in this 'OpTree'.
+opTreeLoc :: (HasLoc l) => OpTree (GenLocated l a) b -> SrcSpan
+opTreeLoc (OpNode n) = getHasLoc n
+opTreeLoc (OpBranches exprs _) =
+  combineSrcSpans' . fmap opTreeLoc $ exprs
+
+-- | Re-associate an 'OpTree' taking into account precedence of operators.
+-- Users are expected to first construct an initial 'OpTree', then
+-- re-associate it using this function before printing.
+reassociateOpTree ::
+  -- | Whether to print debug info regarding fixity inference
+  Choice "debug" ->
+  -- | How to get name of an operator
+  (op -> Maybe RdrName) ->
+  -- | Fixity Map
+  ModuleFixityMap ->
+  -- | Original 'OpTree'
+  OpTree ty op ->
+  -- | Re-associated 'OpTree', with added context and info around operators
+  OpTree ty (OpInfo op)
+reassociateOpTree debug getOpName modFixityMap =
+  reassociateFlatOpTree
+    . makeFlatOpTree
+    . addFixityInfo debug modFixityMap getOpName
+
+-- | Wrap every operator of the tree with 'OpInfo' to carry the information
+-- about its fixity (extracted from the specified fixity map).
+addFixityInfo ::
+  -- | Whether to print debug info regarding fixity inference
+  Choice "debug" ->
+  -- | Fixity map for operators
+  ModuleFixityMap ->
+  -- | How to get the name of an operator
+  (op -> Maybe RdrName) ->
+  -- | 'OpTree'
+  OpTree ty op ->
+  -- | 'OpTree', with fixity info wrapped around each operator
+  OpTree ty (OpInfo op)
+addFixityInfo _ _ _ (OpNode n) = OpNode n
+addFixityInfo debug modFixityMap getOpName (OpBranches exprs ops) =
+  OpBranches
+    (addFixityInfo debug modFixityMap getOpName <$> exprs)
+    (toOpInfo <$> ops)
+  where
+    toOpInfo o = OpInfo o mrdrName fixityApproximation
+      where
+        mrdrName = getOpName o
+        fixityApproximation = case mrdrName of
+          Nothing -> defaultFixityApproximation
+          Just rdrName -> inferFixity debug rdrName modFixityMap
+
+-- | Given a 'OpTree' of any shape, produce a flat 'OpTree', where every
+-- node and operator is directly connected to the root.
+makeFlatOpTree :: OpTree ty op -> OpTree ty op
+makeFlatOpTree (OpNode n) = OpNode n
+makeFlatOpTree (OpBranches exprs ops) =
+  OpBranches rExprs rOps
+  where
+    makeFlatOpTree' expr = case makeFlatOpTree expr of
+      OpNode n -> (NE.singleton (OpNode n), [])
+      OpBranches noptExprs noptOps -> (noptExprs, noptOps)
+    flattenedSubTrees = makeFlatOpTree' <$> exprs
+    rExprs = fst =<< flattenedSubTrees
+    rOps = concat $ interleave (snd <$> NE.toList flattenedSubTrees) (pure <$> ops)
+    interleave (x : xs) (y : ys) = x : y : interleave xs ys
+    interleave [] ys = ys
+    interleave xs [] = xs
+
+-- | Starting from a flat 'OpTree' (i.e. a n-ary tree of depth 1,
+-- without regard for operator fixities), build an 'OpTree' with proper
+-- sub-trees (according to the fixity info carried by the nodes).
+--
+-- We have two complementary ways to build the proper sub-trees:
+--
+-- * if we can find a set of operators "minOps" at the current level where
+--     forall (op1, op2) \in minOps x minOps, op1 `equal` op2
+--     forall (op1, op2) \in minOps x (opsOfCurrentLevel \ minOps),
+--       op1 `lessThan` op2
+--   then we can build a subtree with the exprs and ops located "between"
+--   each element of minOps.
+--   For example, if minOps = {op0, op2, op5},
+--   and if [...] means "extract a subtree", then
+--   currentLevel =
+--     [ex0 op0 ex1 op1 ex2 op2 ex3 op3 ex4 op4 ex5 op5 ex6 op6 ex7]
+--   will become
+--     [ex0 op0 [ex1 op1 ex2] op2 [ex3 op3 ex4 op4 ex5] op5 [ex6 op6 ex7]]
+-- * if we can find a set of operators "maxOps" at the current level where
+--     forall (op1, op2) \in maxOps x maxOps, op1 `equal` op2
+--     forall (op1, op2) \in maxOps x (opsOfCurrentLevel \ maxOps),
+--       op1 `greaterThan` op2
+--   then we can build a subtree with every contiguous range of elements
+--   from maxOps (and the exprs on their sides)
+--   For example, if maxOps = {op0, op1, op4},
+--   and if [...] means "extract a subtree", then
+--   currentLevel =
+--     [ex0 op0 ex1 op1 ex2 op2 ex3 op3 ex4 op4 ex5 op5 ex6 op6 ex7]
+--   will become
+--     [[ex0 op0 ex1 op1 ex2] op2 ex3 op3 [ex4 op4 ex5] op5 ex6 op6 ex7]
+--
+-- We will also recursively apply the same logic on every sub-tree built
+-- during the process. The two principles are not overlapping and thus are
+-- required, because we are comparing precedence level ranges. In the case
+-- where we can't find a non-empty set {min,max}Ops with one logic or the
+-- other, we finally try to split the tree on “hard splitters” if there is
+-- any.
+reassociateFlatOpTree ::
+  -- | Flat 'OpTree', with fixity info wrapped around each operator
+  OpTree ty (OpInfo op) ->
+  -- | Re-associated 'OpTree', with fixity info wrapped around each operator
+  OpTree ty (OpInfo op)
+reassociateFlatOpTree tree@(OpNode _) = tree
+reassociateFlatOpTree tree@(OpBranches noptExprs noptOps) =
+  case indexOfMinMaxPrecOps noptOps of
+    (Just minIndices, _) -> splitTree noptExprs noptOps minIndices
+    (_, Just maxIndices) -> groupTree noptExprs noptOps maxIndices
+    _ -> case indicesOfHardSplitter of
+      [] -> tree
+      indices -> splitTree noptExprs noptOps indices
+  where
+    indicesOfHardSplitter =
+      fmap fst $
+        filter (isHardSplitterOp . opiFixityApproximation . snd) $
+          zip [0 ..] noptOps
+    indexOfMinMaxPrecOps [] = (Nothing, Nothing)
+    indexOfMinMaxPrecOps (oo : oos) = go oos 1 oo (Just [0]) oo (Just [0])
+      where
+        go ::
+          -- Remaining operators to look up
+          [OpInfo op] ->
+          -- Index of the next operator
+          Int ->
+          -- representative of the current minOps set, if there is one,
+          -- or representative of the lowest precedence level encountered
+          -- so far otherwise
+          OpInfo op ->
+          -- indices of the elements of the candidate minOps set,
+          -- if there is any
+          Maybe [Int] ->
+          -- representative of the current maxOps set, if there is one, or
+          -- representative of the highest precedence level encountered
+          -- so far otherwise
+          OpInfo op ->
+          -- indices of the elements of the candidate maxOps set,
+          -- if there is any
+          Maybe [Int] ->
+          -- (indices of minOps elements, indices of maxOps elements)
+          (Maybe [Int], Maybe [Int])
+        go [] _ _ minRes _ maxRes = (reverse <$> minRes, reverse <$> maxRes)
+        go (o : os) i minOpi minRes maxOpi maxRes =
+          let (minOpi', minRes') = case compareOp o minOpi of
+                Just EQ -> (minOpi, (:) i <$> minRes)
+                Just LT -> (o, Just [i])
+                Just GT -> (minOpi, minRes)
+                Nothing -> (combine minOpi o, Nothing)
+              (maxOpi', maxRes') = case compareOp o maxOpi of
+                Just EQ -> (maxOpi, (:) i <$> maxRes)
+                Just LT -> (maxOpi, maxRes)
+                Just GT -> (o, Just [i])
+                Nothing -> (combine maxOpi o, Nothing)
+              -- Merge two potential {min/max}Ops representatives for
+              -- which the comparison gave 'OpUnknown' into a representative
+              -- of the {lowest/highest} precedence level encountered so far
+              combine (OpInfo x _ fix1) (OpInfo _ _ fix2) =
+                OpInfo x Nothing (fix1 <> fix2)
+           in go os (i + 1) minOpi' minRes' maxOpi' maxRes'
+    -- If indices = [0, 2, 5], transform
+    --   [ex0 op0 ex1 op1 ex2 op2 ex3 op3 ex4 op4 ex5 op5 ex6 op6 ex7]
+    -- into
+    --   [ex0 op0 [ex1 op1 ex2] op2 [ex3 op3 ex4 op4 ex5] op5 [ex6 op6 ex7]]
+    splitTree nExprs nOps indices = go (NE.toList nExprs) nOps indices 0 [] [] [] []
+      where
+        go ::
+          -- Remaining exprs to look up
+          [OpTree ty (OpInfo op)] ->
+          -- Remaining ops to look up
+          [OpInfo op] ->
+          -- Remaining list of indices of operators on which to split
+          -- (sorted)
+          [Int] ->
+          -- Index of the next expr/op
+          Int ->
+          -- Bag for exprs for the subtree we are building
+          [OpTree ty (OpInfo op)] ->
+          -- Bag for ops for the subtree we are building
+          [OpInfo op] ->
+          -- Bag for exprs of the result tree
+          [OpTree ty (OpInfo op)] ->
+          -- Bag for ops of the result tree
+          [OpInfo op] ->
+          -- Result tree
+          OpTree ty (OpInfo op)
+        go [] _ _ _ subExprs subOps resExprs resOps =
+          -- No expr left to process.
+          -- because we are in a "splitting" logic, there is at least one
+          -- expr in the subExprs bag, so we build a subtree (if necessary)
+          -- with sub-bags, add the node/subtree to the result bag, and then
+          -- emit the result tree
+          let resExpr = buildFromSub (NE.fromList subExprs) subOps
+           in OpBranches (NE.reverse (resExpr :| resExprs)) (reverse resOps)
+        go (x : xs) (o : os) (idx : idxs) i subExprs subOps resExprs resOps
+          | i == idx =
+              -- The op we are looking at is one on which we need to split.
+              -- So we build a subtree from the sub-bags and the current
+              -- expr, append it to the result exprs, and continue with
+              -- cleared sub-bags
+              let resExpr = buildFromSub (x :| subExprs) subOps
+               in go xs os idxs (i + 1) [] [] (resExpr : resExprs) (o : resOps)
+        go (x : xs) ops idxs i subExprs subOps resExprs resOps =
+          -- Either there is no op left, or the op we are looking at is not
+          -- one on which we need to split. So we just add both the current
+          -- expr and current op (if there is any) to the sub-bags
+          let (ops', subOps') = moveOneIfPossible ops subOps
+           in go xs ops' idxs (i + 1) (x : subExprs) subOps' resExprs resOps
+
+    -- If indices = [0, 1, 4], transform
+    --   [ex0 op0 ex1 op1 ex2 op2 ex3 op3 ex4 op4 ex5 op5 ex6 op6 ex7]
+    -- into
+    --   [[ex0 op0 ex1 op1 ex2] op2 ex3 op3 [ex4 op4 ex5] op5 ex6 op6 ex7]
+    groupTree nExprs nOps indices = go (NE.toList nExprs) nOps indices 0 [] [] [] []
+      where
+        go ::
+          -- remaining exprs to look up
+          [OpTree ty (OpInfo op)] ->
+          -- remaining ops to look up
+          [OpInfo op] ->
+          -- remaining list of indices of operators on which to group
+          -- (sorted)
+          [Int] ->
+          -- index of the next expr/op
+          Int ->
+          -- bag for exprs for the subtree we are building
+          [OpTree ty (OpInfo op)] ->
+          -- bag for ops for the subtree we are building
+          [OpInfo op] ->
+          -- bag for exprs of the result tree
+          [OpTree ty (OpInfo op)] ->
+          -- bag for ops of the result tree
+          [OpInfo op] ->
+          -- result tree
+          OpTree ty (OpInfo op)
+        go [] _ _ _ subExprs subOps resExprs resOps =
+          -- no expr left to process
+          -- because we are in a "grouping" logic, the subExprs bag might be
+          -- empty. If it is not, we build a subtree (if necessary) with
+          -- sub-bags and add the resulting node/subtree to the result bag.
+          -- In any case, we then emit the result tree
+          let resExprs' = case NE.nonEmpty subExprs of
+                Nothing -> NE.fromList resExprs
+                Just subExprs' -> buildFromSub subExprs' subOps :| resExprs
+           in OpBranches (NE.reverse resExprs') (reverse resOps)
+        go (x : xs) (o : os) (idx : idxs) i subExprs subOps resExprs resOps
+          | i == idx =
+              -- The op we are looking at is one on which we need to group.
+              -- So we just add the current expr and op to the sub-bags.
+              go xs os idxs (i + 1) (x : subExprs) (o : subOps) resExprs resOps
+        go (x : xs) ops idxs i subExprs@(_ : _) subOps resExprs resOps =
+          -- Either there is no op left, or the op we are looking at is not
+          -- one on which we need to split, but in any case the sub-bags are
+          -- not empty. So we finalize the started group using sub-bags and
+          -- the current expr, to form a subtree which is then added to the
+          -- result bag.
+          let (ops', resOps') = moveOneIfPossible ops resOps
+              resExpr = buildFromSub (x :| subExprs) subOps
+           in go xs ops' idxs (i + 1) [] [] (resExpr : resExprs) resOps'
+        go (x : xs) ops idxs i [] subOps resExprs resOps =
+          -- Either there is no op left, or the op we are looking at is not
+          -- one on which we need to split, but the sub-bags are empty. So
+          -- we just add both the current expr and current op (if there is
+          -- any) to the result bags
+          let (ops', resOps') = moveOneIfPossible ops resOps
+           in go xs ops' idxs (i + 1) [] subOps (x : resExprs) resOps'
+
+    moveOneIfPossible [] bs = ([], bs)
+    moveOneIfPossible (a : as) bs = (as, a : bs)
+
+    buildFromSub subExprs subOps = reassociateFlatOpTree $ case subExprs of
+      -- Do not build a subtree when the potential subtree would have
+      -- 1 expr(s) and 0 op(s)
+      x :| [] -> x
+      _ -> OpBranches (NE.reverse subExprs) (reverse subOps)
+
+-- | Indicate if an operator has @'InfixR' 0@ fixity. We special-case this
+-- class of operators because they often have, like ('$'), a specific
+-- “separator” use-case, and we sometimes format them differently than other
+-- operators.
+isHardSplitterOp :: FixityApproximation -> Bool
+isHardSplitterOp = (== FixityApproximation (Just InfixR) 0 0)
+{-# LANGUAGE BlockArguments #-}
+{-# LANGUAGE LambdaCase #-}
+
+-- | Printing of operator trees.
+module Ormolu.Printer.Meat.Declaration.OpTree
+  ( p_exprOpTree,
+    exprOpTree,
+    p_cmdOpTree,
+    cmdOpTree,
+    p_tyOpTree,
+    tyOpTree,
+    getOpName,
+    getOpNameStr,
+  )
+where
+
+import Data.Functor ((<&>))
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
+import GHC.Hs
+import GHC.Types.Fixity
+import GHC.Types.Name (occNameString)
+import GHC.Types.Name.Reader (RdrName, rdrNameOcc)
+import GHC.Types.SrcLoc
+import Ormolu.Printer.Combinators
+import Ormolu.Printer.Meat.Common (p_rdrName)
+import Ormolu.Printer.Meat.Declaration.Value
+  ( IsApplicand (..),
+    cmdTopPlacement,
+    exprPlacement,
+    p_hsCmdTop,
+    p_hsExpr,
+    p_hsExpr',
+  )
+import Ormolu.Printer.Meat.Type (p_hsType)
+import Ormolu.Printer.Operators
+
+-- | Extract the operator name of the specified 'HsExpr' if this expression
+-- corresponds to an operator.
+getOpName :: HsExpr GhcPs -> Maybe RdrName
+getOpName = \case
+  HsVar _ (L _ a) -> Just a
+  _ -> Nothing
+
+-- | Convert an operator name to a 'String'.
+getOpNameStr :: RdrName -> String
+getOpNameStr = occNameString . rdrNameOcc
+
+-- | Decide if the operands of an operator chain should be hanging.
+opBranchPlacement ::
+  (HasLoc l) =>
+  -- | Placer function for nodes
+  (ty -> Placement) ->
+  -- | first expression of the chain
+  OpTree (GenLocated l ty) op ->
+  -- | last expression of the chain
+  OpTree (GenLocated l ty) op ->
+  Placement
+opBranchPlacement placer firstExpr lastExpr
+  -- If the beginning of the first argument and the last argument starts on
+  -- the same line, and the second argument has a hanging form, use hanging
+  -- placement.
+  | isOneLineSpan
+      ( mkSrcSpan
+          (srcSpanStart (opTreeLoc firstExpr))
+          (srcSpanStart (opTreeLoc lastExpr))
+      ),
+    OpNode (L _ n) <- lastExpr =
+      placer n
+  | otherwise = Normal
+
+-- | Decide whether to use braces or not based on the layout and placement
+-- of an expression in an infix operator application.
+opBranchBraceStyle :: Placement -> R (R () -> R ())
+opBranchBraceStyle placement =
+  getLayout <&> \case
+    SingleLine -> useBraces
+    MultiLine -> case placement of
+      Hanging -> useBraces
+      Normal -> dontUseBraces
+
+-- | Convert a 'LHsExpr' containing an operator tree to the 'OpTree'
+-- intermediate representation.
+exprOpTree :: LHsExpr GhcPs -> OpTree (LHsExpr GhcPs) (LHsExpr GhcPs)
+exprOpTree (L _ (OpApp _ x op y)) = BinaryOpBranches (exprOpTree x) op (exprOpTree y)
+exprOpTree n = OpNode n
+
+-- | Print an operator tree where leaves are values.
+p_exprOpTree ::
+  -- | Bracket style to use
+  BracketStyle ->
+  -- | N-ary 'OpTree' to render, enhanced with information regarding
+  -- operator fixity
+  OpTree (LHsExpr GhcPs) (OpInfo (LHsExpr GhcPs)) ->
+  R ()
+p_exprOpTree s (OpNode x) = located x (p_hsExpr' NotApplicand s)
+p_exprOpTree s t@(OpBranches exprs@(firstExpr :| otherExprs) ops) = do
+  let placement =
+        opBranchPlacement
+          exprPlacement
+          firstExpr
+          (last otherExprs)
+      rightMostNode = \case
+        n@(OpNode _) -> n
+        OpBranches exprs'' _ -> rightMostNode (NE.last exprs'')
+      isDoBlock = \case
+        OpNode (L _ (HsDo _ ctx _)) -> case ctx of
+          DoExpr _ -> True
+          MDoExpr _ -> True
+          _ -> False
+        _ -> False
+      -- Whether we could place the operator in a trailing position,
+      -- followed by a breakpoint before the RHS
+      couldBeTrailing (prevExpr, opi) =
+        -- An operator with fixity InfixR 0, like seq, $, and $ variants,
+        -- is required
+        isHardSplitterOp (opiFixityApproximation opi)
+          -- the LHS must be single-line
+          && isOneLineSpan (opTreeLoc prevExpr)
+          -- can only happen when a breakpoint would have been added anyway
+          && placement == Normal
+          -- if the node just on the left of the operator (so the rightmost
+          -- node of the subtree prevExpr) is a do-block, then we cannot
+          -- place the operator in a trailing position (because it would be
+          -- read as being part of the do-block)
+          && not (isDoBlock $ rightMostNode prevExpr)
+      -- If all operators at the current level match the conditions to be
+      -- trailing, then put them in a trailing position
+      isTrailing = all couldBeTrailing $ zip (NE.toList exprs) ops
+  ub <- if isTrailing then return useBraces else opBranchBraceStyle placement
+  let p_x = ub $ p_exprOpTree s firstExpr
+      putOpsExprs prevExpr (opi : ops') (expr : exprs') = do
+        let isLast = null exprs'
+            ub' = if not isLast then ub else id
+            p_op = located (opiOp opi) p_hsExpr
+            p_y = ub' $ p_exprOpTree N expr
+        if isTrailing
+          then do
+            space
+            p_op
+            placeHanging
+              -- When we have a chain of trailing operators (staircase style),
+              -- the last operand, when multiline, is allowed to hang
+              -- (ex: do block, lambda...)
+              ( if isLast && (not . isOneLineSpan . opTreeLoc $ expr)
+                  then opBranchPlacement exprPlacement prevExpr expr
+                  else Normal
+              )
+              $ do
+                p_y
+                putOpsExprs expr ops' exprs'
+          else do
+            placeHanging placement $ do
+              p_op
+              space
+              p_y
+            putOpsExprs expr ops' exprs'
+      putOpsExprs _ _ _ = pure ()
+  switchLayout [opTreeLoc t] $ do
+    p_x
+    putOpsExprs firstExpr ops otherExprs
+
+-- | Convert a 'LHsCmdTop' containing an operator tree to the 'OpTree'
+-- intermediate representation.
+cmdOpTree :: LHsCmdTop GhcPs -> OpTree (LHsCmdTop GhcPs) (LHsExpr GhcPs)
+cmdOpTree = \case
+  (L _ (HsCmdTop _ (L _ (HsCmdArrForm _ op Infix [x, y])))) ->
+    BinaryOpBranches (cmdOpTree x) op (cmdOpTree y)
+  n -> OpNode n
+
+-- | Print an operator tree where leaves are commands.
+p_cmdOpTree ::
+  -- | Bracket style to use
+  BracketStyle ->
+  -- | N-ary OpTree to render, enhanced with information regarding operator
+  -- fixity
+  OpTree (LHsCmdTop GhcPs) (OpInfo (LHsExpr GhcPs)) ->
+  R ()
+p_cmdOpTree s (OpNode x) = located x (p_hsCmdTop s)
+p_cmdOpTree s t@(OpBranches (firstExpr :| otherExprs) ops) = do
+  let placement =
+        opBranchPlacement
+          cmdTopPlacement
+          firstExpr
+          (last otherExprs)
+  ub <- opBranchBraceStyle placement
+  let p_x = ub $ p_cmdOpTree s firstExpr
+      putOpsExprs (opi : ops') (expr : exprs') = do
+        let ub' = if not (null exprs') then ub else id
+            p_op = located (opiOp opi) p_hsExpr
+            p_y = ub' $ p_cmdOpTree N expr
+        placeHanging placement $ do
+          p_op
+          space
+          p_y
+        putOpsExprs ops' exprs'
+      putOpsExprs _ _ = pure ()
+  switchLayout [opTreeLoc t] $ do
+    p_x
+    putOpsExprs ops otherExprs
+
+-- | Check if given expression has a hanging form. Added for symmetry with
+-- exprPlacement and cmdTopPlacement, which are all used in p_xxxOpTree
+-- functions with opBranchPlacement.
+tyOpPlacement :: HsType GhcPs -> Placement
+tyOpPlacement = \case
+  _ -> Normal
+
+-- | Convert a LHsType containing an operator tree to the 'OpTree'
+-- intermediate representation.
+tyOpTree :: LHsType GhcPs -> OpTree (LHsType GhcPs) (LocatedN RdrName)
+tyOpTree (L _ (HsOpTy _ _ l op r)) =
+  BinaryOpBranches (tyOpTree l) op (tyOpTree r)
+tyOpTree n = OpNode n
+
+-- | Print an operator tree where leaves are types.
+p_tyOpTree ::
+  -- | N-ary 'OpTree' to render, enhanced with information regarding
+  -- operator fixity
+  OpTree (LHsType GhcPs) (OpInfo (LocatedN RdrName)) ->
+  R ()
+p_tyOpTree (OpNode n) = located n p_hsType
+p_tyOpTree t@(OpBranches (firstExpr :| otherExprs) ops) = do
+  let placement =
+        opBranchPlacement
+          tyOpPlacement
+          firstExpr
+          (last otherExprs)
+      p_x = p_tyOpTree firstExpr
+      putOpsExprs (opi : ops') (expr : exprs') = do
+        let p_op = p_rdrName (opiOp opi)
+            p_y = p_tyOpTree expr
+        placeHanging
+          placement
+          $ do
+            p_op
+            space
+            p_y
+        putOpsExprs ops' exprs'
+      putOpsExprs _ _ = pure ()
+  switchLayout [opTreeLoc t] $ do
+    ub <- opBranchBraceStyle placement
+    ub p_x
+    putOpsExprs ops otherExprs

@@ -1,0 +1,52 @@
+286:        unless (eqEmptyLocalBinds grhssLocalBinds) $ do
+  HsLocalBinds GhcPs ->
+  LocatedA body ->
+  R ()
+p_let render localBinds e = sitcc $ do
+  txt "let"
+  space
+  dontUseBraces $ sitcc (p_hsLocalBinds localBinds)
+  vlayout space (newline >> txt " ")
+  txt "in"
+  space
+  sitcc (located e render)
+
+p_pat :: Pat GhcPs -> R ()
+p_pat = p_pat' False
+
+p_pat' :: Bool -> Pat GhcPs -> R ()
+p_pat' inAsPat = \case
+  WildPat _ -> txt "_"
+  VarPat _ name -> p_rdrName name
+  LazyPat _ pat -> do
+    txt "~"
+    located pat (p_pat' inAsPat)
+  AsPat _ name pat -> do
+    p_rdrName name
+    txt "@"
+    located pat (p_pat' True)
+  ParPat _ pat ->
+    located pat (parens S . p_pat' inAsPat)
+  BangPat _ pat -> do
+    txt "!"
+    located pat (p_pat' inAsPat)
+  ListPat _ pats ->
+    brackets S $ sep commaDel (located' (p_pat' inAsPat)) pats
+  TuplePat _ pats boxing -> do
+    let parens' =
+          case boxing of
+            Boxed -> parens S
+            Unboxed -> parensHash S
+    parens' $ sep commaDel (sitcc . located' (p_pat' inAsPat)) pats
+  OrPat _ pats -> do
+    sepSemi' inAsPat (located' (p_pat' inAsPat)) (NE.toList pats)
+  SumPat _ pat tag arity ->
+    p_unboxedSum S tag arity (located pat (p_pat' inAsPat))
+  ConPat _ pat details ->
+    case details of
+      PrefixCon xs -> sitcc $ do
+        p_rdrName pat
+        unless (null xs) breakpoint
+        inci . sitcc $ sep breakpoint (sitcc . located' (p_pat' inAsPat)) xs
+      RecCon (HsRecFields _ fields dotdot) -> do
+        p_rdrName pat

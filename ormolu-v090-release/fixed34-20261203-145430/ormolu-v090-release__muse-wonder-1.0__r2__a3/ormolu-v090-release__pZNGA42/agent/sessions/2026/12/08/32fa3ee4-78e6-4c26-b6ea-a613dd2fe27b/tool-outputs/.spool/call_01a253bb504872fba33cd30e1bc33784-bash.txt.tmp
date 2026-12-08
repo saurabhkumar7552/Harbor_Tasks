@@ -1,0 +1,90 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DeepSubsumption #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE ViewPatterns #-}
+
+-- | This module allows us to diff two 'ParseResult's.
+module Ormolu.Diff.ParseResult
+  ( ParseResultDiff (..),
+    diffParseResult,
+  )
+where
+
+import Data.ByteString (ByteString)
+import Data.Foldable
+import Data.Function
+import Data.Generics
+import GHC.Data.FastString (FastString)
+import GHC.Hs
+import GHC.Types.SourceText
+import GHC.Types.SrcLoc
+import Ormolu.Parser.CommentStream
+import Ormolu.Parser.Result
+import Ormolu.Utils
+import Type.Reflection qualified as TR
+
+-- | Result of comparing two 'ParseResult's.
+data ParseResultDiff
+  = -- | Two parse results are the same
+    Same
+  | -- | Two parse results differ
+    Different [RealSrcSpan]
+  deriving (Show)
+
+instance Semigroup ParseResultDiff where
+  Same <> a = a
+  a <> Same = a
+  Different xs <> Different ys = Different (xs ++ ys)
+
+instance Monoid ParseResultDiff where
+  mempty = Same
+
+-- | Return 'Diff' of two 'ParseResult's.
+diffParseResult ::
+  ParseResult ->
+  ParseResult ->
+  ParseResultDiff
+diffParseResult
+  ParseResult
+    { prCommentStream = cstream0,
+      prParsedSource = hs0
+    }
+  ParseResult
+    { prCommentStream = cstream1,
+      prParsedSource = hs1
+    } =
+    diffCommentStream cstream0 cstream1
+      <> diffHsModule hs0 hs1
+
+diffCommentStream :: CommentStream -> CommentStream -> ParseResultDiff
+diffCommentStream (CommentStream cs) (CommentStream cs')
+  | commentLines cs == commentLines cs' = Same
+  | otherwise = Different []
+  where
+    commentLines = concatMap (toList . unComment . unLoc)
+
+-- | Compare two modules for equality disregarding certain semantically
+-- irrelevant features like exact print annotations.
+diffHsModule :: HsModule GhcPs -> HsModule GhcPs -> ParseResultDiff
+diffHsModule = genericQuery
+  where
+    genericQuery :: GenericQ (GenericQ ParseResultDiff)
+    genericQuery x y
+      -- 'ByteString' implements 'Data' instance manually and does not
+      -- implement 'toConstr', so we have to deal with it in a special way.
+      | Just x' <- cast x,
+        Just y' <- cast y =
+          if x' == (y' :: ByteString)
+            then Same
+            else Different []
+      | Just rep <- isEpTokenish x,
+        Just rep' <- isEpTokenish y =
+          -- Only check whether the Ep(Uni)Tokens are of the same type; don't
+          -- look at the actual payload (e.g. the location).
+          if rep == rep' then Same else Different []
+      | typeOf x == typeOf y,
+        toConstr x == toConstr y =
+          mconcat $
+            gzipWithQ
+              ( genericQuery

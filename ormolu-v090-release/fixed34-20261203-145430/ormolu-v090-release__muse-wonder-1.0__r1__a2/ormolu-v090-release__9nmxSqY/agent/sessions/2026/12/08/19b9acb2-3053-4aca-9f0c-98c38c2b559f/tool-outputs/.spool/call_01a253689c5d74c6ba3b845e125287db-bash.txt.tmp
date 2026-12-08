@@ -1,0 +1,65 @@
+Doc.hs
+ImpExp.hs
+47:data HsDocString
+48-  = MultiLineDocString !HsDocStringDecorator !(NonEmpty LHsDocStringChunk)
+49-     -- ^ The first chunk is preceded by "-- <decorator>" and each following chunk is preceded by "--"
+50-     -- Example: -- | This is a docstring for 'foo'. It is the line with the decorator '|' and is always included
+51-     --          -- This continues that docstring and is the second element in the NonEmpty list
+52-     --          foo :: a -> a
+53-  | NestedDocString !HsDocStringDecorator LHsDocStringChunk
+54-     -- ^ The docstring is preceded by "{-<decorator>" and followed by "-}"
+55-     -- The chunk contains balanced pairs of '{-' and '-}'
+56-  | GeneratedDocString HsDocStringChunk
+57-     -- ^ A docstring generated either internally or via TH
+58-     -- Pretty printed with the '-- |' decorator
+59-     -- This is because it may contain unbalanced pairs of '{-' and '-}' and
+60-     -- not form a valid 'NestedDocString'
+61-  deriving (Eq, Data, Show)
+62-
+63-instance Outputable HsDocString where
+64-  ppr = text . renderHsDocString
+65-
+66-instance NFData HsDocString where
+67-  rnf (MultiLineDocString a b) = rnf a `seq` rnf b
+68-  rnf (NestedDocString a b) = rnf a `seq` rnf b
+69-  rnf (GeneratedDocString a) = rnf a
+70-
+71--- | Annotate a pretty printed thing with its doc
+72--- The docstring comes after if is 'HsDocStringPrevious'
+73--- Otherwise it comes before.
+74--- Note - we convert MultiLineDocString HsDocStringPrevious to HsDocStringNext
+75--- because we can't control if something else will be pretty printed on the same line
+76-pprWithDocString :: HsDocString -> SDoc -> SDoc
+77-pprWithDocString  (MultiLineDocString HsDocStringPrevious ds) sd = pprWithDocString (MultiLineDocString HsDocStringNext ds) sd
+--
+103:data HsDocStringDecorator
+104-  = HsDocStringNext -- ^ '|' is the decorator
+105-  | HsDocStringPrevious -- ^ '^' is the decorator
+106-  | HsDocStringNamed !String -- ^ '$<string>' is the decorator
+107-  | HsDocStringGroup !Int -- ^ The decorator is the given number of '*'s
+108-  deriving (Eq, Ord, Show, Data)
+109-
+110-instance Outputable HsDocStringDecorator where
+111-  ppr = text . printDecorator
+112-
+113-instance NFData HsDocStringDecorator where
+114-  rnf HsDocStringNext = ()
+115-  rnf HsDocStringPrevious = ()
+116-  rnf (HsDocStringNamed x) = rnf x
+117-  rnf (HsDocStringGroup x) = rnf x
+118-
+119-printDecorator :: HsDocStringDecorator -> String
+120-printDecorator HsDocStringNext = "|"
+121-printDecorator HsDocStringPrevious = "^"
+122-printDecorator (HsDocStringNamed n) = '$':n
+123-printDecorator (HsDocStringGroup n) = replicate n '*'
+124-
+125-instance Binary HsDocStringDecorator where
+126-  put_ bh x = case x of
+127-    HsDocStringNext -> putByte bh 0
+128-    HsDocStringPrevious -> putByte bh 1
+129-    HsDocStringNamed n -> putByte bh 2 >> put_ bh n
+130-    HsDocStringGroup n -> putByte bh 3 >> put_ bh n
+131-  get bh = do
+132-    tag <- getByte bh
+133-    case tag of

@@ -1,0 +1,36 @@
+1376:cmdTopPlacement :: HsCmdTop GhcPs -> Placement
+1377:cmdTopPlacement (HsCmdTop _ (L _ x)) = cmdPlacement x
+1378-
+1379--- | Check if given expression has a hanging form.
+1380:exprPlacement :: HsExpr GhcPs -> Placement
+1381:exprPlacement = \case
+1382-  -- Only hang lambdas with single line parameter lists
+1383-  HsLam _ variant mg -> case variant of
+1384-    LamSingle -> case mg of
+1385-      MG _ (L _ [L _ (Match _ _ (L _ (x : xs)) _)])
+1386-        | isOneLineSpan (combineSrcSpans' $ fmap getLocA (x :| xs)) ->
+1387-            Hanging
+1388-      _ -> Normal
+1389-    LamCase -> Hanging
+1390-    LamCases -> Hanging
+1391-  HsCase _ _ _ -> Hanging
+1392-  HsDo _ (DoExpr _) _ -> Hanging
+1393-  HsDo _ (MDoExpr _) _ -> Hanging
+1394-  OpApp _ _ op y ->
+1395-    case (fmap getOpNameStr . getOpName . unLoc) op of
+1396-      Just "$" -> exprPlacement (unLoc y)
+1397-      _ -> Normal
+1398-  HsApp _ _ y -> exprPlacement (unLoc y)
+1399-  HsProc _ p _ ->
+1400-    -- Indentation breaks if pattern is longer than one line and left
+1401-    -- hanging. Consequently, only apply hanging when it is safe.
+1402-    if isOneLineSpan (getLocA p)
+1403-      then Hanging
+1404-      else Normal
+1405-  _ -> Normal
+1406-
+1407--- | Return 'True' if any of the RHS expressions has guards.
+1408-withGuards :: NonEmpty (LGRHS GhcPs body) -> Bool
+1409-withGuards = any (checkOne . unLoc)
+1410-  where
+1411-    checkOne (GRHS _ [] _) = False

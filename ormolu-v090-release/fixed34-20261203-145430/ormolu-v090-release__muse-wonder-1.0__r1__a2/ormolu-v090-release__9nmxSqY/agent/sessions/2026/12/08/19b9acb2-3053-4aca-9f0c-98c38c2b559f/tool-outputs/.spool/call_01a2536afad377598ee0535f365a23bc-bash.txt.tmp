@@ -1,0 +1,60 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedLabels #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TypeFamilies #-}
+
+-- | Rendering of types.
+module Ormolu.Printer.Meat.Type
+  ( p_hsType,
+    hasDocStrings,
+    p_hsContext,
+    p_hsContext',
+    p_hsTyVarBndr,
+    ForAllVisibility (..),
+    p_forallBndrs,
+    p_hsConDeclRecFields,
+    p_hsConDeclField,
+    p_hsConDeclFieldWithDoc,
+    p_lhsTypeArg,
+    p_hsSigType,
+    p_hsForAllTelescope,
+    p_hsOuterTyVarBndrs,
+    lhsTypeToSigType,
+  )
+where
+
+import Data.Choice (pattern With)
+import GHC.Data.Strict qualified as Strict
+import GHC.Hs hiding (isPromoted)
+import GHC.Types.SourceText
+import GHC.Types.SrcLoc
+import GHC.Types.Var
+import Ormolu.Printer.Combinators
+import Ormolu.Printer.Meat.Common
+import {-# SOURCE #-} Ormolu.Printer.Meat.Declaration.OpTree (p_tyOpTree, tyOpTree)
+import Ormolu.Printer.Meat.Declaration.StringLiteral
+import {-# SOURCE #-} Ormolu.Printer.Meat.Declaration.Value (p_hsUntypedSplice)
+import Ormolu.Printer.Operators
+import Ormolu.Utils
+
+p_hsType :: HsType GhcPs -> R ()
+p_hsType t = p_hsType' (hasDocStrings t) t
+
+p_hsType' :: Bool -> HsType GhcPs -> R ()
+p_hsType' multilineArgs = \case
+  HsForAllTy _ tele t -> do
+    p_hsForAllTelescope tele
+    interArgBreak
+    located t p_hsType
+  HsQualTy _ qs t -> do
+    located qs p_hsContext
+    space
+    txt "=>"
+    interArgBreak
+    case unLoc t of
+      HsQualTy {} -> p_hsTypeR (unLoc t)
+      HsFunTy {} -> located t p_hsType
+      _ -> located t p_hsTypeR
+  HsTyVar _ p n -> do

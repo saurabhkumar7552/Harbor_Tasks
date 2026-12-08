@@ -1,0 +1,123 @@
+1:{-# LANGUAGE LambdaCase #-}
+55:  | Lambda
+56:  | LambdaCase
+99:        LambdaCase -> bracesIfEmpty
+193:        LambdaCase -> True
+222:          Lambda -> do
+232:          LambdaCase -> do
+373:  HsCmdLam _ variant mgroup -> p_lam isApp variant cmdPlacement p_hsCmd mgroup
+622:    p_lam isApp variant exprPlacement p_hsExpr mgroup
+1066:p_lam ::
+1080:p_lam isApp variant placer render mgroup = do
+1085:      mgs = if isJust mCaseTxt then LambdaCase else Lambda
+      r -> atom r
+  HsLam _ variant mgroup ->
+    p_lam isApp variant exprPlacement p_hsExpr mgroup
+  HsApp _ f x -> do
+    let -- In order to format function applications with multiple parameters
+        -- nicer, traverse the AST to gather the function and all the
+        -- parameters together.
+        gatherArgs f' knownArgs =
+          case f' of
+            L _ (HsApp _ l r) -> gatherArgs l (r <| knownArgs)
+            _ -> (f', knownArgs)
+        (func, args) = gatherArgs f (x :| [])
+        -- We need to handle the last argument specially if it is a
+        -- hanging construct, so separate it from the rest.
+        (initp, lastp) = (NE.init args, NE.last args)
+        initSpan =
+          combineSrcSpans' $
+            getLocA f :| [(srcLocSpan . srcSpanStart . getLocA) lastp]
+        -- Hang the last argument only if the initial arguments span one
+        -- line.
+        placement =
+          if isOneLineSpan initSpan
+            then exprPlacement (unLoc lastp)
+            else Normal
+    -- If the last argument is not hanging, just separate every argument as
+    -- usual. If it is hanging, print the initial arguments and hang the
+    -- last one. Also, use braces around the every argument except the last
+    -- one.
+    case placement of
+      Normal -> do
+        ub <-
+          getLayout <&> \case
+            SingleLine -> useBraces
+            MultiLine -> id
+        ub $ do
+          located func (p_hsExpr' Applicand s)
+          breakpoint
+          inci $ sep breakpoint (located' p_hsExpr) initp
+        inci $ do
+          unless (null initp) breakpoint
+          located lastp p_hsExpr
+      Hanging -> do
+        useBraces . switchLayout [initSpan] $ do
+          located func (p_hsExpr' Applicand s)
+          breakpoint
+          sep breakpoint (located' p_hsExpr) initp
+        placeHanging placement $
+          located lastp p_hsExpr
+  HsAppType _ e a -> do
+    located e p_hsExpr
+    breakpoint
+    inci $ do
+      txt "@"
+      located (hswc_body a) p_hsType
+  OpApp _ x op y -> do
+    modFixityMap <- askModuleFixityMap
+    debug <- askDebug
+    let opTree = BinaryOpBranches (exprOpTree x) op (exprOpTree y)
+    p_exprOpTree
+      s
+      (reassociateOpTree debug (getOpName . unLoc) modFixityMap opTree)
+  NegApp _ e _ -> do
+    negativeLiterals <- isExtensionEnabled NegativeLiterals
+    let isLiteral = case unLoc e of
+          HsLit {} -> True
+          HsOverLit {} -> True
+          _ -> False
+    txt "-"
+    -- If NegativeLiterals is enabled, we have to insert a space before
+    -- negated literals, as `- 1` and `-1` have differing AST.
+    when (negativeLiterals && isLiteral) space
+    located e p_hsExpr
+  HsPar _ e -> do
+    csSpans <-
+      fmap (flip RealSrcSpan Strict.Nothing . getLoc) <$> getEnclosingComments
+    switchLayout (locA e : csSpans) $
+      parens s (located e (dontUseBraces . p_hsExpr))
+  SectionL _ x op -> do
+    located x p_hsExpr
+    breakpoint
+    inci (located op p_hsExpr)
+  SectionR _ op x -> do
+    located op p_hsExpr
+    breakpoint
+    inci (located x p_hsExpr)
+  ExplicitTuple _ args boxity -> do
+    let isSection = any isMissing args
+        isMissing = \case
+          Missing _ -> True
+          _ -> False
+        p_arg =
+          sitcc . \case
+            Present _ x -> located x p_hsExpr
+            Missing _ -> pure ()
+        parens' =
+          case boxity of
+            Boxed -> parens
+            Unboxed -> parensHash
+    enclSpan <-
+      fmap (flip RealSrcSpan Strict.Nothing) . maybeToList
+        <$> getEnclosingSpan
+    if isSection
+      then
+        switchLayout [] . parens' s $
+          sep comma p_arg args
+      else
+        switchLayout enclSpan . parens' s $
+          sep commaDel p_arg args
+  ExplicitSum _ tag arity e ->
+    p_unboxedSum N tag arity (located e p_hsExpr)
+  HsCase _ e mgroup ->

@@ -1,0 +1,100 @@
+13:    p_hsExpr',
+364:    located l $ p_hsExpr' NotApplicand s
+437:p_stmt = p_stmt' N exprPlacement (p_hsExpr' NotApplicand)
+607:p_hsExpr = p_hsExpr' NotApplicand N
+623:p_hsExpr' :: IsApplicand -> BracketStyle -> HsExpr GhcPs -> R ()
+624:p_hsExpr' isApp s = \case
+673:          located func (p_hsExpr' Applicand s)
+681:          located func (p_hsExpr' Applicand s)
+763:          p_stmts S isApp exprPlacement (p_hsExpr' NotApplicand) es
+      -- to be careful not to override comment marks.
+      getSpanMark >>= \case
+        Just (HaddockSpan _ _) -> return ()
+        Just (CommentSpan _) -> return ()
+        _ -> setSpanMark (StatementSpan currentSpn)
+
+p_stmt :: Stmt GhcPs (LHsExpr GhcPs) -> R ()
+p_stmt = p_stmt' N exprPlacement (p_hsExpr' NotApplicand)
+
+p_stmt' ::
+  ( Anno [LStmt GhcPs (XRec GhcPs body)] ~ SrcSpanAnnLW,
+    Anno (Stmt GhcPs (XRec GhcPs body)) ~ SrcSpanAnnA,
+    Anno body ~ SrcSpanAnnA
+  ) =>
+  BracketStyle ->
+  -- | Placer
+  (body -> Placement) ->
+  -- | Render
+  (BracketStyle -> body -> R ()) ->
+  -- | Statement to render
+  Stmt GhcPs (XRec GhcPs body) ->
+  R ()
+p_stmt' s placer render = \case
+  LastStmt _ body _ _ -> located body (render s)
+  BindStmt _ p f@(getLocA -> l) -> do
+    located p p_pat
+    space
+    txt "<-"
+    let loc = getLocA p
+        placement
+          | isOneLineSpan (mkSrcSpan (srcSpanEnd loc) (srcSpanStart l)) = placer (unLoc f)
+          | otherwise = Normal
+    switchLayout [loc, l] $
+      placeHanging placement (located f (render N))
+  BodyStmt _ body _ _ -> located body (render s)
+  LetStmt _ binds -> do
+    txt "let"
+    space
+    sitcc $ p_hsLocalBinds binds
+  ParStmt {} ->
+    -- 'ParStmt' should always be eliminated in 'gatherStmts' already, such
+    -- that it never occurs in 'p_stmt''. Consequently, handling it here
+    -- would be redundant.
+    notImplemented "ParStmt"
+  TransStmt {..} ->
+    -- 'TransStmt' only needs to account for render printing itself, since
+    -- pretty printing of relevant statements (e.g., in 'trS_stmts') is
+    -- handled through 'gatherStmts'.
+    case (trS_form, trS_by) of
+      (ThenForm, Nothing) -> do
+        txt "then"
+        breakpoint
+        inci $ located trS_using p_hsExpr
+      (ThenForm, Just e) -> do
+        txt "then"
+        breakpoint
+        inci $ located trS_using p_hsExpr
+        breakpoint
+        txt "by"
+        breakpoint
+        inci $ located e p_hsExpr
+      (GroupForm, Nothing) -> do
+        txt "then group using"
+        breakpoint
+        inci $ located trS_using p_hsExpr
+      (GroupForm, Just e) -> do
+        txt "then group by"
+        breakpoint
+        inci $ located e p_hsExpr
+        breakpoint
+        txt "using"
+        breakpoint
+        inci $ located trS_using p_hsExpr
+  RecStmt {..} -> do
+    txt "rec"
+    space
+    sitcc . located recS_stmts $ sepSemi (withSpacing (p_stmt' s placer render))
+
+p_stmts ::
+  ( Anno [LStmt GhcPs (XRec GhcPs body)] ~ SrcSpanAnnLW,
+    Anno (Stmt GhcPs (XRec GhcPs body)) ~ SrcSpanAnnA,
+    Anno body ~ SrcSpanAnnA
+  ) =>
+  BracketStyle ->
+  IsApplicand ->
+  -- | Placer
+  (body -> Placement) ->
+  -- | Render
+  (BracketStyle -> body -> R ()) ->
+  -- | Statements to render
+  XRec GhcPs [LStmt GhcPs (XRec GhcPs body)] ->

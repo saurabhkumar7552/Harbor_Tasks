@@ -1,0 +1,550 @@
+######## declaration/value/function/parallel-comprehensions-complex INPUT:
+baz x y z w = [
+    (a,b,c,d,e,
+     f,g,h,i,j) |
+    a<-                         -- Foo 1
+      x,                        -- Foo 2
+    b<-                         -- Bar 1
+        y,                      -- Bar 2
+    a
+      `mod` b                   -- Value
+      == 0|
+    c<-                         -- Baz 1
+    z *                         -- Baz 2
+    z|                          -- Baz 3
+    d<- w |                     -- Other
+    e <- x * x |                -- Foo bar
+    f                           -- Foo baz 1
+      <- y + y |                -- Foo baz 2
+     h <- z + z * w ^ 2 |       -- Bar foo
+    i <-                        -- Bar bar 1
+      a +                       -- Bar bar 2
+      b,                        -- Bar bar 3
+    j <-                        -- Bar baz 1
+      a + b                     -- Bar baz 2
+  ]
+---- EXPECTED(-out):
+baz x y z w =
+  [ ( a,
+      b,
+      c,
+      d,
+      e,
+      f,
+      g,
+      h,
+      i,
+      j
+    )
+  | a <- -- Foo 1
+      x, -- Foo 2
+    b <- -- Bar 1
+      y, -- Bar 2
+    a
+      `mod` b == -- Value
+        0
+  | c <- -- Baz 1
+      z
+        * z -- Baz 2
+        -- Baz 3
+  | d <- w -- Other
+  | e <- x * x -- Foo bar
+  | f <- -- Foo baz 1
+      y + y -- Foo baz 2
+  | h <- z + z * w ^ 2 -- Bar foo
+  | i <- -- Bar bar 1
+      a
+        + b, -- Bar bar 2
+        -- Bar bar 3
+    j <- -- Bar baz 1
+      a + b -- Bar baz 2
+  ]
+---- GOT(first):
+baz x y z w =
+  [ ( a,
+      b,
+      c,
+      d,
+      e,
+      f,
+      g,
+      h,
+      i,
+      j
+    )
+  | a <- -- Foo 1
+      x, -- Foo 2
+    b <- -- Bar 1
+      y, -- Bar 2
+    a
+      `mod` b == -- Value
+        0
+  | c <- -- Baz 1
+      z
+        * z -- Baz 2
+        -- Baz 3
+  | d <- w -- Other
+  | e <- x * x -- Foo bar
+  | f <- -- Foo baz 1
+      y + y -- Foo baz 2
+  | h <- z + z * w ^ 2 -- Bar foo
+  | i <- -- Bar bar 1
+      a
+        + b, -- Bar bar 2
+        -- Bar bar 3
+    j <- -- Bar baz 1
+      a + b -- Bar baz 2
+  ]
+---- GOT(second, formatting -out):
+baz x y z w =
+  [ ( a,
+      b,
+      c,
+      d,
+      e,
+      f,
+      g,
+      h,
+      i,
+      j
+    )
+  | a <- -- Foo 1
+      x, -- Foo 2
+    b <- -- Bar 1
+      y, -- Bar 2
+    a
+      `mod` b
+      == 0 -- Value
+  | c <- -- Baz 1
+      z
+        * z -- Baz 2
+        -- Baz 3
+  | d <- w -- Other
+  | e <- x * x -- Foo bar
+  | f <- -- Foo baz 1
+      y + y -- Foo baz 2
+  | h <- z + z * w ^ 2 -- Bar foo
+  | i <- -- Bar bar 1
+      a
+        + b, -- Bar bar 2
+        -- Bar bar 3
+    j <- -- Bar baz 1
+      a + b -- Bar baz 2
+  ]
+---- diff expected vs second:
+18,19c18,19
+<       `mod` b == -- Value
+<         0
+---
+>       `mod` b
+>       == 0 -- Value
+######## declaration/value/function/arrow/proc-do-complex INPUT:
+{-# LANGUAGE Arrows #-}
+foo
+  f
+  g
+  h
+  ma = proc (
+        (a, b),
+        (c, d),
+        (e, f)
+      ) ->
+    do -- Begin do
+        (x,y) -- GHC parser fails if laid out over multiple lines
+         <- f -- Call into f
+              (a,
+               c) -- Tuple together arguments
+              (b,
+               d)
+         -< (b + 1, -- Funnel into arrow
+             d * b)
+        if
+          x `mod` y == 0 -- Basic condition
+        then case e -- Only left case is relevant
+            of Left (z,
+                     w) -> \u -> -- Procs can have lambdas
+                let
+                    v
+                      = u -- Actually never used
+                        ^ 2
+                in
+                    (returnA
+                      -< -- Just do the calculation
+                     (x + y * z))
+        else do
+          let u = x -- Let bindings bind expressions, not commands
+          -- Could pattern match directly on x
+          i <- case u of
+            0 -> (g . h -< u)
+            n -> (
+                  (h . g
+                   -< y) -- First actual use of y
+                  )
+          returnA -< ()
+          -- Sometimes execute effects
+          if i > 0
+            then ma -< ()
+            else returnA -< ()
+          returnA -< (i +
+                      x *
+                      y) -- Just do the calculation
+
+traverseA_ f = proc (e, (xs, s)) ->
+  (| foldlA' (\() x -> do { (e, (x, s)) >- f; () >- returnA }) |) () xs
+---- EXPECTED(-out):
+{-# LANGUAGE Arrows #-}
+
+foo
+  f
+  g
+  h
+  ma =
+    proc
+      ( (a, b),
+        (c, d),
+        (e, f)
+        )
+    -> do
+      -- Begin do
+      (x, y) <- -- GHC parser fails if laid out over multiple lines
+        f -- Call into f
+          ( a,
+            c -- Tuple together arguments
+          )
+          ( b,
+            d
+          )
+          -<
+            ( b + 1, -- Funnel into arrow
+              d * b
+            )
+      if x `mod` y == 0 -- Basic condition
+        then case e of -- Only left case is relevant
+          Left
+            ( z,
+              w
+              ) -> \u -> -- Procs can have lambdas
+              let v =
+                    u ^ -- Actually never used
+                      2
+               in ( returnA
+                      -<
+                        -- Just do the calculation
+                        (x + y * z)
+                  )
+        else do
+          let u = x -- Let bindings bind expressions, not commands
+          -- Could pattern match directly on x
+          i <- case u of
+            0 -> (g . h -< u)
+            n ->
+              ( ( h . g
+                    -<
+                      y -- First actual use of y
+                )
+              )
+          returnA -< ()
+          -- Sometimes execute effects
+          if i > 0
+            then ma -< ()
+            else returnA -< ()
+          returnA
+            -<
+              ( i
+                  + x
+                    * y -- Just do the calculation
+              )
+
+traverseA_ f = proc (e, (xs, s)) ->
+  (| foldlA' (\() x -> do (e, (x, s)) >- f; () >- returnA) |) () xs
+---- GOT(first):
+{-# LANGUAGE Arrows #-}
+
+foo
+  f
+  g
+  h
+  ma =
+    proc
+      ( (a, b),
+        (c, d),
+        (e, f)
+        )
+    -> do
+      -- Begin do
+      (x, y) <- -- GHC parser fails if laid out over multiple lines
+        f -- Call into f
+          ( a,
+            c -- Tuple together arguments
+          )
+          ( b,
+            d
+          )
+          -<
+            ( b + 1, -- Funnel into arrow
+              d * b
+            )
+      if x `mod` y == 0 -- Basic condition
+        then case e of -- Only left case is relevant
+          Left
+            ( z,
+              w
+              ) -> \u -> -- Procs can have lambdas
+              let v =
+                    u ^ -- Actually never used
+                      2
+               in ( returnA
+                      -<
+                        -- Just do the calculation
+                        (x + y * z)
+                  )
+        else do
+          let u = x -- Let bindings bind expressions, not commands
+          -- Could pattern match directly on x
+          i <- case u of
+            0 -> (g . h -< u)
+            n ->
+              ( ( h . g
+                    -<
+                      y -- First actual use of y
+                )
+              )
+          returnA -< ()
+          -- Sometimes execute effects
+          if i > 0
+            then ma -< ()
+            else returnA -< ()
+          returnA
+            -<
+              ( i
+                  + x
+                    * y -- Just do the calculation
+              )
+
+traverseA_ f = proc (e, (xs, s)) ->
+  (| foldlA' (\() x -> do (e, (x, s)) >- f; () >- returnA) |) () xs
+---- GOT(second, formatting -out):
+{-# LANGUAGE Arrows #-}
+
+foo
+  f
+  g
+  h
+  ma =
+    proc
+      ( (a, b),
+        (c, d),
+        (e, f)
+        )
+    -> do
+      -- Begin do
+      (x, y) <- -- GHC parser fails if laid out over multiple lines
+        f -- Call into f
+          ( a,
+            c -- Tuple together arguments
+          )
+          ( b,
+            d
+          )
+          -<
+            ( b + 1, -- Funnel into arrow
+              d * b
+            )
+      if x `mod` y == 0 -- Basic condition
+        then case e of -- Only left case is relevant
+          Left
+            ( z,
+              w
+              ) -> \u -> -- Procs can have lambdas
+              let v =
+                    u
+                      ^ 2 -- Actually never used
+               in ( returnA
+                      -<
+                        -- Just do the calculation
+                        (x + y * z)
+                  )
+        else do
+          let u = x -- Let bindings bind expressions, not commands
+          -- Could pattern match directly on x
+          i <- case u of
+            0 -> (g . h -< u)
+            n ->
+              ( ( h . g
+                    -<
+                      y -- First actual use of y
+                )
+              )
+          returnA -< ()
+          -- Sometimes execute effects
+          if i > 0
+            then ma -< ()
+            else returnA -< ()
+          returnA
+            -<
+              ( i
+                  + x
+                    * y -- Just do the calculation
+              )
+
+traverseA_ f = proc (e, (xs, s)) ->
+  (| foldlA' (\() x -> do (e, (x, s)) >- f; () >- returnA) |) () xs
+---- diff expected vs second:
+34,35c34,35
+<                     u ^ -- Actually never used
+<                       2
+---
+>                     u
+>                       ^ 2 -- Actually never used
+######## declaration/value/function/infix/qualified-ops INPUT:
+lenses = Just $ M.fromList
+  $ "type"       Foo..= ("user.connection" :: Text)
+  Bar.# "connection" Foo..= uc
+  Bar.# "user"       Foo..= case name of
+      Just  n -> Just $ object ["name" .= n]
+      Nothing -> Nothing
+  Bar.# []
+---- EXPECTED(-out):
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      Foo..= ("user.connection" :: Text)
+      Bar.# "connection"
+      Foo..= uc
+      Bar.# "user"
+      Foo..= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+      Bar.# []
+---- GOT(first):
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      Foo..= ("user.connection" :: Text)
+      Bar.# "connection"
+      Foo..= uc
+      Bar.# "user"
+      Foo..= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+      Bar.# []
+---- GOT(second, formatting -out):
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      Foo..= ("user.connection" :: Text)
+      Bar.# "connection"
+      Foo..= uc
+      Bar.# "user"
+      Foo..= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+      Bar.# []
+---- diff expected vs second:
+######## declaration/value/function/infix/lenses INPUT:
+import Control.Lens
+
+lenses = Just $ M.fromList
+  $ "type"       .= ("user.connection" :: Text)
+  # "connection" .= uc
+  # "user"       .= case name of
+      Just  n -> Just $ object ["name" .= n]
+      Nothing -> Nothing
+  # []
+
+foo = a
+  & b .~ 2 & c .~ 3
+
+wreq =
+  let opts = defaults & auth ?~ awsAuth AWSv4 "key" "secret"
+                          & header "Accept" .~ ["application/json"]
+                          & header "Runscope-Bucket-Auth" .~ ["1example-1111-4yyyy-zzzz-xxxxxxxx"]
+  in  getWith opts
+---- EXPECTED(-out):
+import Control.Lens
+
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      .= ("user.connection" :: Text)
+        # "connection"
+      .= uc
+        # "user"
+      .= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+        # []
+
+foo =
+  a
+    & b .~ 2
+    & c .~ 3
+
+wreq =
+  let opts =
+        defaults
+          & auth ?~ awsAuth AWSv4 "key" "secret"
+          & header "Accept" .~ ["application/json"]
+          & header "Runscope-Bucket-Auth" .~ ["1example-1111-4yyyy-zzzz-xxxxxxxx"]
+   in getWith opts
+---- GOT(first):
+import Control.Lens
+
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      .= ("user.connection" :: Text)
+        # "connection"
+      .= uc
+        # "user"
+      .= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+        # []
+
+foo =
+  a
+    & b .~ 2
+    & c .~ 3
+
+wreq =
+  let opts =
+        defaults
+          & auth ?~ awsAuth AWSv4 "key" "secret"
+          & header "Accept" .~ ["application/json"]
+          & header "Runscope-Bucket-Auth" .~ ["1example-1111-4yyyy-zzzz-xxxxxxxx"]
+   in getWith opts
+---- GOT(second, formatting -out):
+import Control.Lens
+
+lenses =
+  Just
+    $ M.fromList
+    $ "type"
+      .= ("user.connection" :: Text)
+        # "connection"
+      .= uc
+        # "user"
+      .= case name of
+        Just n -> Just $ object ["name" .= n]
+        Nothing -> Nothing
+        # []
+
+foo =
+  a
+    & b .~ 2
+    & c .~ 3
+
+wreq =
+  let opts =
+        defaults
+          & auth ?~ awsAuth AWSv4 "key" "secret"
+          & header "Accept" .~ ["application/json"]
+          & header "Runscope-Bucket-Auth" .~ ["1example-1111-4yyyy-zzzz-xxxxxxxx"]
+   in getWith opts
+---- diff expected vs second:

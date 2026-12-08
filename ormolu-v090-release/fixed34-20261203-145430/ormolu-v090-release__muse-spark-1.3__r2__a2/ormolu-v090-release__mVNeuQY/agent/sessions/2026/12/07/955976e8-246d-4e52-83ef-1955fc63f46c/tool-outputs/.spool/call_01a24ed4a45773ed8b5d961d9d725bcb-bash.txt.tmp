@@ -1,0 +1,47 @@
+-rwxr-xr-x 1 root root 89832928 Dec  7 04:47 dist-newstyle/build/x86_64-linux/ghc-9.12.4/ormolu-0.9.0.0/x/ormolu/build/ormolu/ormolu
+  let hasGuardsHere = withGuards grhssGRHSs
+      -- Whether @=@ (or @->@) is printed right after the left-hand side.
+      -- When it is, the last pattern is printed without its following
+      -- comments, which are printed after the separator instead, so that
+      -- a comment written after the separator stays on its line and a
+      -- comment written after the left-hand side moves after the
+      -- separator.
+      printsSep =
+        length grhssGRHSs <= 1 && case style of
+          Function _ | hasGuardsHere -> False
+          Function _ -> True
+          PatternBind | hasGuardsHere -> False
+          PatternBind -> True
+          s | isCase s && hasGuardsHere -> False
+          _ -> True
+      -- Render the given patterns, printing the following comments of
+      -- the last one separately (after the separator) when 'printsSep'.
+      renderPats :: [LPat GhcPs] -> [R ()]
+      renderPats ps = case (printsSep, unsnoc ps) of
+        (True, Just (ini, lst)) ->
+          (located' p_pat <$> ini) ++ [locatedNoFollowing lst p_pat]
+        _ -> located' p_pat <$> ps
+  indentBody <- case NE.nonEmpty m_pats of
+    Nothing ->
+      False <$ case style of
+        Function name -> p_rdrName name
+        _ -> return ()
+    Just ne_pats@(head_pat :| tail_pats) -> do
+      let combinedSpans = case style of
+            Function name -> combineSrcSpans (getLocA name) patSpans
+            _ -> patSpans
+          patSpans = combineSrcSpans' (getLocA <$> ne_pats)
+          containsOrPat = everything (||) $ \b -> case cast @_ @(Pat GhcPs) b of
+            Just OrPat {} -> True
+            _ -> False
+          indentBody =
+            not (isOneLineSpan combinedSpans)
+              && not (isCase style && containsOrPat ne_pats)
+      switchLayout [combinedSpans] $ do
+        let stdCase = sep breakpoint id (renderPats m_pats)
+        case style of
+          Function name ->
+            p_infixDefHelper
+              isInfix
+              indentBody
+              (p_rdrName name)
