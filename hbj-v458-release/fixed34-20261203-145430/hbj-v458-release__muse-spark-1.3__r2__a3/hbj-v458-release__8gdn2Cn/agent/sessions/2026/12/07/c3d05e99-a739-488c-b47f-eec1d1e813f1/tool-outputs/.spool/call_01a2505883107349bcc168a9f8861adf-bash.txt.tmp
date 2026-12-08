@@ -1,0 +1,220 @@
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+import java.io.Writer;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+import com.github.jknack.handlebars.Context;
+import com.github.jknack.handlebars.Handlebars;
+import com.github.jknack.handlebars.TagType;
+import com.github.jknack.handlebars.Template;
+
+/**
+ * A list of templates.
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+class TemplateList extends BaseTemplate implements Iterable<Template> {
+
+  /** The list of child templates. */
+  private final List<Template> nodes = new ArrayList<>();
+
+  /** Keep track of direct decorators and run them before merge. */
+  private final List<BaseTemplate> decorators = new ArrayList<>();
+
+  /** True, if this block has decorators. */
+  private boolean decorate;
+
+  /**
+   * Creates a new template list.
+   *
+   * @param handlebars A handlebars instance. Required.
+   */
+  TemplateList(final Handlebars handlebars) {
+    super(handlebars);
+  }
+
+  /**
+   * Add a child template. Empty templates aren't added.
+   *
+   * @param child The child template.
+   * @return True, if the template was added.
+   */
+  public boolean add(final Template child) {
+    nodes.add(child);
+    if (child instanceof VarDecorator
+        || child instanceof BlockDecorator
+        || child instanceof Partial) {
+      decorators.add((BaseTemplate) child);
+      decorate = true;
+    }
+    return true;
+  }
+
+  @Override
+  public void before(final Context context, final Writer writer) throws IOException {
+    for (BaseTemplate node : decorators) {
+      node.before(context, writer);
+    }
+  }
+
+  @Override
+  public void after(final Context context, final Writer writer) throws IOException {
+    for (BaseTemplate node : decorators) {
+      node.after(context, writer);
+    }
+  }
+
+  @Override
+  protected void merge(final Context context, final Writer writer) throws IOException {
+    for (Template node : nodes) {
+      node.apply(context, writer);
+    }
+  }
+
+  @Override
+  public final boolean decorate() {
+    return decorate;
+  }
+
+  @Override
+  public String text() {
+    StringBuilder buffer = new StringBuilder();
+    for (Template node : nodes) {
+      buffer.append(node.text());
+    }
+    return buffer.toString();
+  }
+
+  @Override
+  public Iterator<Template> iterator() {
+    return nodes.iterator();
+  }
+
+  /**
+   * The number of children.
+   *
+   * @return The number of children.
+   */
+  public int size() {
+    return nodes.size();
+  }
+
+  @Override
+  public List<String> collect(final TagType... tagType) {
+    Set<String> tagNames = new LinkedHashSet<>();
+    for (Template node : nodes) {
+      tagNames.addAll(node.collect(tagType));
+    }
+    return new ArrayList<>(tagNames);
+  }
+
+  @Override
+  public List<String> collectReferenceParameters() {
+    Set<String> paramNames = new LinkedHashSet<>();
+    for (Template node : nodes) {
+      paramNames.addAll(node.collectReferenceParameters());
+    }
+    return new ArrayList<>(paramNames);
+  }
+
+  @Override
+  public String toString() {
+    return nodes.toString();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.Token;
+import org.apache.commons.lang3.StringUtils;
+
+import com.github.jknack.handlebars.internal.HbsParser.AmpvarContext;
+import com.github.jknack.handlebars.internal.HbsParser.BlockContext;
+import com.github.jknack.handlebars.internal.HbsParser.CommentContext;
+import com.github.jknack.handlebars.internal.HbsParser.DelimitersContext;
+import com.github.jknack.handlebars.internal.HbsParser.ElseStmtChainContext;
+import com.github.jknack.handlebars.internal.HbsParser.ElseStmtContext;
+import com.github.jknack.handlebars.internal.HbsParser.PartialContext;
+import com.github.jknack.handlebars.internal.HbsParser.TvarContext;
+import com.github.jknack.handlebars.internal.HbsParser.UnlessContext;
+import com.github.jknack.handlebars.internal.HbsParser.VarContext;
+
+/**
+ * Implementation of white-space control. It trims output on left/right of mustache expressions or
+ * text.
+ *
+ * @author edgar.espina
+ * @since 0.10.0
+ */
+public class WhiteSpaceControl extends HbsParserBaseListener {
+
+  /** The token stream. */
+  private CommonTokenStream tokens;
+
+  /**
+   * Constructor.
+   *
+   * @param tokens The token stream.
+   */
+  public WhiteSpaceControl(final CommonTokenStream tokens) {
+    this.tokens = tokens;
+  }
+
+  @Override
+  public void enterBlock(final BlockContext ctx) {
+    trim(ctx.start, ctx.END(0).getSymbol());
+  }
+
+  @Override
+  public void enterElseStmt(final ElseStmtContext ctx) {
+    trim(ctx.start, ctx.END().getSymbol());
+  }
+
+  @Override
+  public void enterElseStmtChain(final ElseStmtChainContext ctx) {
+    trim(ctx.start, ctx.END().getSymbol());
+  }
+
+  @Override
+  public void exitBlock(final BlockContext ctx) {
+    trim(ctx.END_BLOCK().getSymbol(), ctx.END(1).getSymbol());
+  }
+
+  @Override
+  public void enterComment(final CommentContext ctx) {
+    trim(ctx.start, ctx.stop);
+  }
+
+  @Override
+  public void enterPartial(final PartialContext ctx) {
+    trim(ctx.start, ctx.stop);
+  }
+
+  @Override
+  public void enterDelimiters(final DelimitersContext ctx) {
+    trim(ctx.start, ctx.stop);
+  }
+
+  @Override
+  public void enterUnless(final UnlessContext ctx) {
+    trim(ctx.start, ctx.END().get(0).getSymbol());
+  }
+
+  @Override

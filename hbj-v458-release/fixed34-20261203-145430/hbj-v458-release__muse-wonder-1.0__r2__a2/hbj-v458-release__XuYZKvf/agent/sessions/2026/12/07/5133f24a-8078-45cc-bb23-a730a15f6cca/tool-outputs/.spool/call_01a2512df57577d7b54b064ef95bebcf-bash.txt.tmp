@@ -1,0 +1,203 @@
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.helper;
+
+import java.io.IOException;
+
+import com.github.jknack.handlebars.Helper;
+import com.github.jknack.handlebars.Options;
+import com.github.jknack.handlebars.Options.Buffer;
+
+/**
+ * You can use the if helper to conditionally render a block. If its argument returns false, null or
+ * empty list/array (a "falsy" value), Handlebars will not render the block.
+ *
+ * @author edgar.espina
+ * @since 0.3.0
+ */
+public class IfHelper implements Helper<Object> {
+
+  /** A singleton instance of this helper. */
+  public static final Helper<Object> INSTANCE = new IfHelper();
+
+  /** The helper's name. */
+  public static final String NAME = "if";
+
+  @Override
+  public Object apply(final Object context, final Options options) throws IOException {
+    Buffer buffer = options.buffer();
+    if (options.isFalsy(context)) {
+      buffer.append(options.inverse());
+    } else {
+      buffer.append(options.fn());
+    }
+    return buffer;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.context;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import com.github.jknack.handlebars.ValueResolver;
+
+/**
+ * A specialization of {@link MemberValueResolver} with lookup and invocation support for {@link
+ * Method}. It matches a public method.
+ *
+ * @author edgar.espina
+ * @since 0.1.1
+ */
+public class MethodValueResolver extends MemberValueResolver<Method> {
+
+  /** The default instance. */
+  public static final ValueResolver INSTANCE = new MethodValueResolver();
+
+  /** Args for getters. */
+  private static final Object[] EMPTY_ARGS = new Object[0];
+
+  @Override
+  public boolean matches(final Method method, final String name) {
+    int parameterCount = method.getParameterTypes().length;
+    return isPublic(method) && method.getName().equals(name) && parameterCount == 0;
+  }
+
+  @Override
+  protected Object invokeMember(final Method member, final Object context) {
+    try {
+      return member.invoke(context, EMPTY_ARGS);
+    } catch (InvocationTargetException ex) {
+      Throwable cause = ex.getCause();
+      if (cause instanceof RuntimeException) {
+        throw (RuntimeException) cause;
+      }
+      throw new IllegalStateException("Execution of '" + member.getName() + "' failed", cause);
+    } catch (IllegalAccessException ex) {
+      throw new IllegalStateException("Could not access method:  '" + member.getName() + "'", ex);
+    }
+  }
+
+  @Override
+  protected Set<Method> members(final Class<?> clazz) {
+    Set<Method> members = new LinkedHashSet<>();
+    members(clazz, members);
+    return members;
+  }
+
+  /**
+   * Collect all the method from the given class.
+   *
+   * @param clazz The base class.
+   * @param members The members result set.
+   */
+  protected void members(final Class<?> clazz, final Set<Method> members) {
+    if (clazz != Object.class) {
+      // Keep backing up the inheritance hierarchy.
+      Method[] methods = clazz.getDeclaredMethods();
+      for (Method method : methods) {
+        if (matches(method, memberName(method))) {
+          members.add(method);
+        }
+      }
+      if (clazz.getSuperclass() != null) {
+        members(clazz.getSuperclass(), members);
+      }
+      for (Class<?> superIfc : clazz.getInterfaces()) {
+        members(superIfc, members);
+      }
+    }
+  }
+
+  @Override
+  protected String memberName(final Method member) {
+    return member.getName();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars;
+
+import static java.util.Arrays.asList;
+import static java.util.Collections.unmodifiableList;
+
+import java.util.List;
+import java.util.Map.Entry;
+import java.util.Set;
+
+import com.github.jknack.handlebars.context.JavaBeanValueResolver;
+import com.github.jknack.handlebars.context.MapValueResolver;
+import com.github.jknack.handlebars.context.MethodValueResolver;
+
+/**
+ * A hook interface for resolving values from the {@link Context context stack}.
+ *
+ * @author edgar.espina
+ * @since 0.1.1
+ */
+public interface ValueResolver {
+
+  /** A mark object. */
+  Object UNRESOLVED = new Object();
+
+  /**
+   * Resolve the attribute's name in the context object. If a {@link #UNRESOLVED} is returned, the
+   * {@link Context context stack} will continue with the next value resolver in the chain.
+   *
+   * @param context The context object. Not null.
+   * @param name The attribute's name. Not null.
+   * @return A {@link #UNRESOLVED} is returned, the {@link Context context stack} will continue with
+   *     the next value resolver in the chain. Otherwise, it returns the associated value.
+   */
+  Object resolve(Object context, String name);
+
+  /**
+   * Resolve the the context object by optionally converting the value if necessary. If a {@link
+   * #UNRESOLVED} is returned, the {@link Context context stack} will continue with the next value
+   * resolver in the chain.
+   *
+   * @param context The context object. Not null.
+   * @return A {@link #UNRESOLVED} is returned, the {@link Context context stack} will continue with
+   *     the next value resolver in the chain. Otherwise, it returns the associated value.
+   */
+  Object resolve(Object context);
+
+  /**
+   * List all the properties and their values for the given object.
+   *
+   * @param context The context object. Not null.
+   * @return All the properties and their values for the given object.
+   */
+  Set<Entry<String, Object>> propertySet(Object context);
+
+  /**
+   * Default value resolvers. Including:
+   *
+   * <p>- {@link MapValueResolver} - {@link JavaBeanValueResolver} - {@link MethodValueResolver}. On
+   * Java 14 or higher.
+   *
+   * @return Immutable list of value resolvers.
+   */
+  static List<ValueResolver> defaultValueResolvers() {
+    if (Handlebars.Utils.javaVersion14) {
+      return unmodifiableList(
+          asList(
+              MapValueResolver.INSTANCE,
+              JavaBeanValueResolver.INSTANCE,
+              MethodValueResolver.INSTANCE));
+    }
+    return unmodifiableList(asList(MapValueResolver.INSTANCE, JavaBeanValueResolver.INSTANCE));
+  }
+}

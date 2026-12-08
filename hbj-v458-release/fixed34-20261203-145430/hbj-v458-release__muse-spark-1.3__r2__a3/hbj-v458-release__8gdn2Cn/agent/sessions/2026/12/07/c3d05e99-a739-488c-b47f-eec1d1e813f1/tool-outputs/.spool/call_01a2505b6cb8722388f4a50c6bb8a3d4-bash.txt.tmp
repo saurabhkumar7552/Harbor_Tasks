@@ -1,0 +1,118 @@
+  @Override
+  public HelperRegistry registerDecorator(final String name, final Decorator decorator) {
+    notEmpty(name, "A decorator's name is required.");
+    notNull(decorator, "A decorator is required.");
+
+    Decorator old = decorators.put(name, decorator);
+    if (old != null) {
+      logger.warn("Decorator '{}' has been replaced by '{}'", name, decorator);
+    }
+    return this;
+  }
+
+  @Override
+  public DefaultHelperRegistry setCharset(final Charset charset) {
+    this.charset = notNull(charset, "Charset required.");
+    return this;
+  }
+
+  /**
+   * @return Nashorn engine.
+   */
+  private ScriptEngine engine() {
+    synchronized (this) {
+      if (this.engine == null) {
+        this.engine = new ScriptEngineManager().getEngineByName("nashorn");
+
+        this.engine.put("Handlebars_java", this);
+
+        Throwing.run(() -> engine.eval(HELPERS_ENV));
+      }
+      return this.engine;
+    }
+  }
+}
+====
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+
+import com.github.jknack.handlebars.Context;
+
+/**
+ * Var sub-expr param.
+ *
+ * @author edgar
+ * @since 4.0.3
+ */
+public class VarParam implements Param {
+
+  /** Value. */
+  public final Variable fn;
+
+  /**
+   * Creates a new {@link VarParam}.
+   *
+   * @param value Value.
+   */
+  public VarParam(final Variable value) {
+    this.fn = value;
+  }
+
+  @Override
+  public Object apply(final Context context) throws IOException {
+    return this.fn.value(context, new FastStringWriter());
+  }
+
+  @Override
+  public String toString() {
+    return fn.text();
+  }
+}
+====
+26:public class BlockDecorator extends Block {
+27-
+28-  /** Underlying decorator. */
+29-  private Decorator decorator;
+30-
+31-  /** True, if this is top level decorator. */
+32-  private boolean root;
+33-
+34-  /**
+35-   * Creates a new {@link BlockDecorator}.
+36-   *
+37-   * @param handlebars The handlebars object.
+38-   * @param name The section's name.
+39-   * @param inverted True if it's inverted.
+40-   * @param params The parameter list.
+41-   * @param hash The hash.
+42-   * @param blockParams The block param names.
+43-   * @param root True, if this is top level decorator.
+44-   */
+45-  public BlockDecorator(
+46-      final Handlebars handlebars,
+47-      final String name,
+48-      final boolean inverted,
+49-      final List<Param> params,
+50-      final Map<String, Param> hash,
+51-      final List<String> blockParams,
+52-      final boolean root) {
+53-    super(handlebars, name, inverted, "#*", params, hash, blockParams);
+54-    this.root = root;
+55-    this.tagType = TagType.START_SECTION;
+56-  }
+57-
+58-  @Override
+59-  protected void postInit() {
+60-    this.decorator = handlebars.decorator(name);
+61-  }
+62-
+63-  @Override
+64-  public void before(final Context context, final Writer writer) throws IOException {
+65-
+66-    Context ctx = root ? Context.copy(context, null) : context;

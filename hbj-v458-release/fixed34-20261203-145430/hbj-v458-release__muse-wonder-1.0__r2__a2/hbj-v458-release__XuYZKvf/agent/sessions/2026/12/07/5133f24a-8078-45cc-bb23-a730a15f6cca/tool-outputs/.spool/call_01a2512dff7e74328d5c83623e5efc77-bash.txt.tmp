@@ -1,0 +1,428 @@
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.context;
+
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.lang.reflect.AccessibleObject;
+import java.lang.reflect.Member;
+import java.lang.reflect.Modifier;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import com.github.jknack.handlebars.ValueResolver;
+
+/**
+ * A specialization of {@link ValueResolver} that is built on top of reflections API. It use an
+ * internal cache for saving {@link Member members}.
+ *
+ * @author edgar.espina
+ * @param <M> The member type.
+ * @since 0.1.1
+ */
+public abstract class MemberValueResolver<M extends Member> implements ValueResolver {
+
+  /** A concurrent and thread-safe cache for {@link Member}. */
+  private final Map<Class<?>, Map<String, M>> cache = new ConcurrentHashMap<>();
+
+  @Override
+  public final Object resolve(final Object context, final String name) {
+    Class<?> key = context.getClass();
+    Map<String, M> mcache = cache(key);
+    M member = mcache.get(name);
+    if (member == null) {
+      return UNRESOLVED;
+    } else {
+      return invokeMember(member, context);
+    }
+  }
+
+  @Override
+  public Object resolve(final Object context) {
+    return UNRESOLVED;
+  }
+
+  /**
+   * Get or build a class member cache.
+   *
+   * @param clazz Owner/key.
+   * @return A class cache.
+   */
+  private Map<String, M> cache(final Class<?> clazz) {
+    Map<String, M> mcache = this.cache.get(clazz);
+    if (mcache == null) {
+      mcache = new HashMap<>();
+      Set<M> members = members(clazz);
+      for (M m : members) {
+        // Mark as accessible.
+        if (isUseSetAccessible(m) && m instanceof AccessibleObject) {
+          ((AccessibleObject) m).setAccessible(true);
+        }
+        mcache.put(memberName(m), m);
+      }
+      this.cache.put(clazz, mcache);
+    }
+    return mcache;
+  }
+
+  /**
+   * Determines whether or not to call {@link AccessibleObject#setAccessible(boolean)} on members
+   * before they are cached.
+   *
+   * <p>Calling setAccessible on JDK 9 or later on private or protected declaring classes in modules
+   * will result in errors so the default implementation checks to see if the declared class
+   * cannonical name starts with "java." or "sun." to prevent most of these errors.
+   *
+   * <p>Modular applications should create their own resolvers and override this method to prevent
+   * encapsulation violation errors.
+   *
+   * @param member Not null.
+   * @return true will cause setAccessible(true) to be called.
+   */
+  protected boolean isUseSetAccessible(final M member) {
+    Class<?> dc = member.getDeclaringClass();
+    String dn = dc == null ? null : dc.getCanonicalName();
+    if (dn != null && (dn.startsWith("java.") || dn.startsWith("sun."))) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Invoke the member in the given context.
+   *
+   * @param member The class member.
+   * @param context The context object.
+   * @return The resulting value.
+   */
+  protected abstract Object invokeMember(M member, Object context);
+
+  /**
+   * True, if the member matches the one we look for.
+   *
+   * @param member The class {@link Member}.
+   * @param name The attribute's name.
+   * @return True, if the member matches the one we look for.
+   */
+  public abstract boolean matches(M member, String name);
+
+  /**
+   * True if the member is public.
+   *
+   * @param member The member object.
+   * @return True if the member is public.
+   */
+  protected boolean isPublic(final M member) {
+    return Modifier.isPublic(member.getModifiers());
+  }
+
+  /**
+   * True if the member is private.
+   *
+   * @param member The member object.
+   * @return True if the member is private.
+   */
+  protected boolean isPrivate(final M member) {
+    return Modifier.isPrivate(member.getModifiers());
+  }
+
+  /**
+   * True if the member is protected.
+   *
+   * @param member The member object.
+   * @return True if the member is protected.
+   */
+  protected boolean isProtected(final M member) {
+    return Modifier.isProtected(member.getModifiers());
+  }
+
+  /**
+   * True if the member is static.
+   *
+   * @param member The member object.
+   * @return True if the member is static.
+   */
+  protected boolean isStatic(final M member) {
+    return Modifier.isStatic(member.getModifiers());
+  }
+
+  /**
+   * List all the possible members for the given class.
+   *
+   * @param clazz The base class.
+   * @return All the possible members for the given class.
+   */
+  protected abstract Set<M> members(Class<?> clazz);
+
+  @Override
+  public Set<Entry<String, Object>> propertySet(final Object context) {
+    notNull(context, "The context is required.");
+    if (context instanceof Map) {
+      return Collections.emptySet();
+    } else if (context instanceof Collection) {
+      return Collections.emptySet();
+    }
+    Collection<M> members = cache(context.getClass()).values();
+    Map<String, Object> propertySet = new LinkedHashMap<>();
+    for (M member : members) {
+      String name = memberName(member);
+      propertySet.put(name, resolve(context, name));
+    }
+    return propertySet.entrySet();
+  }
+
+  /**
+   * Get the name for the given member.
+   *
+   * @param member A class member.
+   * @return The member's name.
+   */
+  protected abstract String memberName(M member);
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.helper;
+
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.Map.Entry;
+
+import com.github.jknack.handlebars.Context;
+import com.github.jknack.handlebars.Helper;
+import com.github.jknack.handlebars.Options;
+import com.github.jknack.handlebars.Template;
+
+/**
+ * You can iterate over a list using the built-in each helper. Inside the block, you can use <code>
+ * this</code> to reference the element being iterated over.
+ *
+ * @author edgar.espina
+ * @since 0.3.0
+ */
+public class EachHelper implements Helper<Object> {
+
+  /** A singleton instance of this helper. */
+  public static final Helper<Object> INSTANCE = new EachHelper();
+
+  /** The helper's name. */
+  public static final String NAME = "each";
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  @Override
+  public Object apply(final Object context, final Options options) throws IOException {
+    if (context instanceof Iterable) {
+      Options.Buffer buffer = options.buffer();
+      Iterator<Object> loop = ((Iterable) context).iterator();
+      int base = options.hash("base", 0);
+      int index = base;
+      boolean even = index % 2 == 0;
+      Context parent = options.context;
+      Template fn = options.fn;
+      while (loop.hasNext()) {
+        Object it = loop.next();
+        Context itCtx = Context.newContext(parent, it);
+        itCtx
+            .combine("@key", index)
+            .combine("@index", index)
+            .combine("@first", index == base ? "first" : "")
+            .combine("@last", !loop.hasNext() ? "last" : "")
+            .combine("@odd", even ? "" : "odd")
+            .combine("@even", even ? "even" : "")
+            // 1-based index
+            .combine("@index_1", index + 1);
+        buffer.append(options.apply(fn, itCtx, Arrays.asList(it, index)));
+        index += 1;
+        even = !even;
+      }
+      // empty?
+      if (base == index) {
+        buffer.append(options.inverse());
+      }
+      return buffer;
+    } else if (context != null) {
+      int index = 0;
+      Iterator loop = options.propertySet(context).iterator();
+      Context parent = options.context;
+      boolean first = true;
+      Options.Buffer buffer = options.buffer();
+      Template fn = options.fn;
+      while (loop.hasNext()) {
+        Entry entry = (Entry) loop.next();
+        Object key = entry.getKey();
+        Object value = entry.getValue();
+        Context itCtx =
+            Context.newBuilder(parent, value)
+                .combine("@key", key)
+                .combine("@index", index)
+                .combine("@first", first ? "first" : "")
+                .combine("@last", !loop.hasNext() ? "last" : "")
+                .build();
+        buffer.append(options.apply(fn, itCtx, Arrays.asList(value, key)));
+        first = false;
+        index++;
+      }
+      // empty?
+      if (first) {
+        buffer.append(options.inverse());
+      }
+      return buffer;
+    } else {
+      return options.inverse();
+    }
+  }
+}
+    return this;
+  }
+
+  /**
+   * @return Charset.
+   */
+  public Charset getCharset() {
+    return charset;
+  }
+
+  /**
+   * Chain escape strategies.
+   *
+   * @param chain Escape to chain.
+   * @return Composite escape strategy.
+   */
+  private static EscapingStrategy newEscapeChain(final EscapingStrategy[] chain) {
+    return value -> {
+      CharSequence result = value;
+      for (EscapingStrategy escape : chain) {
+        result = escape.escape(result);
+      }
+      return result;
+    };
+  }
+
+  /**
+   * @return Nashorn engine.
+   */
+  private ScriptEngine engine() {
+    synchronized (this) {
+      if (this.engine == null) {
+
+        this.engine = new ScriptEngineManager().getEngineByName("nashorn");
+
+        Throwing.run(() -> engine.eval(Files.read(this.handlebarsJsFile, charset)));
+      }
+      return this.engine;
+    }
+  }
+}
+   * @param <T> The runtime type.
+   * @param name The property's name.
+   * @return The associated value or <code>null</code> if it's not found.
+   */
+  public <T> T get(final String name) {
+    return get(name, null);
+  }
+
+  /**
+   * Return a previously registered partial in the current execution context.
+   *
+   * @param path The partial's path. Required.
+   * @return A previously registered partial in the current execution context. Or <code> null</code>
+   *     if not found.
+   */
+  public Template partial(final String path) {
+    return partials().get(path);
+  }
+
+  /**
+   * Store a partial in the current execution context.
+   *
+   * @param path The partial's path. Required.
+   * @param partial The partial template. Required.
+   */
+  public void partial(final String path, final Template partial) {
+    partials().put(path, partial);
+  }
+
+  /**
+   * Find a value inside the {@link #hash} attributes. This is analogous to: <code>
+   *  Object myClass = options.hash.get("class");
+   * </code>
+   *
+   * <p>This method works as a shorthand and type safe call: <code>
+   *  String myClass = options.hash("class");
+   * </code>
+   *
+   * @param <T> The runtime type.
+   * @param name The hash's name.
+   * @return The hash value or null.
+   */
+  public <T> T hash(final String name) {
+    return hash(name, null);
+  }
+
+  /**
+   * Find a value inside the {@link #hash} attributes. This is analogous to: <code>
+   *  Object myClass = options.hash.get("class");
+   * </code>
+   *
+   * <p>This method works as a shorthand and type safe call: <code>
+   *  String myClass = options.hash("class");
+   * </code>
+   *
+   * @param <T> The runtime type.
+   * @param name The hash's name.
+   * @param defaultValue The default value to returns.
+   * @return The hash value or null.
+   */
+  @SuppressWarnings("unchecked")
+  public <T> T hash(final String name, final Object defaultValue) {
+    Object value = hash.get(name);
+    return (T) (value == null ? defaultValue : value);
+  }
+
+  /**
+   * Returns false if its argument is false, null or empty list/array (a "falsy" value).
+   *
+   * @param value A value.
+   * @return False if its argument is false, null or empty list/array (a "falsy" value).
+   */
+  public boolean isFalsy(final Object value) {
+    return Handlebars.Utils.isEmpty(value);
+  }
+
+  /**
+   * Creates a {@link Context} from the given model. If the object is a context already the same
+   * object will be returned.
+   *
+   * @param model The model object.
+   * @return A context representing the model or the same model if it's a context already.
+   */
+  public Context wrap(final Object model) {
+    if (model == context.model || model == context) {
+      return context;
+    }
+    if (model instanceof Context) {
+      return (Context) model;
+    }
+    return Context.newContext(context, model);
+  }
+
+  /**
+   * Creates a {@link Context} from the given model. If the object is a context already the same
+   * object will be returned.
+   *
+   * @param context The model object.
+   * @return A context representing the model or the same model if it's a context already.
+   */
+  private Context wrap(final Context context) {

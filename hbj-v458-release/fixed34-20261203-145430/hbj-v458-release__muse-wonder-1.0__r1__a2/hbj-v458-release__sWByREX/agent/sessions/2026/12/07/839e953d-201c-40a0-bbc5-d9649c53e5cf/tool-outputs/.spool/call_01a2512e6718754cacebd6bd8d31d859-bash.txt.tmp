@@ -1,0 +1,209 @@
+   * @param blockParams The block param values.
+   * @return The resulting text.
+   * @throws IOException If a resource cannot be loaded.
+   */
+  public CharSequence apply(
+      final Template template, final Object context, final List<Object> blockParams)
+      throws IOException {
+    return apply(template, wrap(context), blockParams);
+  }
+
+  /**
+   * Apply the given template to the default context. The context stack is propagated allowing the
+   * access to the whole stack.
+   *
+   * @param template The template.
+   * @return The resulting text.
+   * @throws IOException If a resource cannot be loaded.
+   */
+  public CharSequence apply(final Template template) throws IOException {
+    return apply(template, context, blockParams(context.model));
+  }
+
+  /**
+   * Return a parameter at given index. This is analogous to: <code>
+   *  Object param = options.params[index]
+   * </code>
+   *
+   * <p>The only difference is the type safe feature: <code>
+   *  MyType param = options.param(index)
+   * </code>
+   *
+   * @param <T> The runtime type.
+   * @param index The parameter position.
+   * @return The parameter's value.
+   */
+  @SuppressWarnings("unchecked")
+  public <T> T param(final int index) {
+    return (T) params[index];
+  }
+
+  /**
+   * Return a parameter at given index. This is analogous to: <code>
+   *  Object param = options.params[index]
+   * </code>
+   *
+   * <p>The only difference is the type safe feature: <code>
+   *  MyType param = options.param(index)
+   * </code>
+   *
+   * @param <T> The runtime type.
+   * @param index The parameter position.
+   * @param defaultValue The default value to return if the parameter is not present or if null.
+   * @return The parameter's value.
+   */
+  @SuppressWarnings("unchecked")
+  public <T> T param(final int index, final T defaultValue) {
+    T value = null;
+    if (index >= 0 && index < params.length) {
+      value = (T) params[index];
+    }
+    return value == null ? defaultValue : value;
+  }
+
+  /**
+   * Look for a value in the context's stack.
+   *
+   * @param <T> The runtime type.
+   * @param name The property's name.
+   * @param defaultValue The default value to return if the attribute is not present or if null.
+   * @return The associated value or <code>null</code> if it's not found.
+   */
+  public <T> T get(final String name, final T defaultValue) {
+    @SuppressWarnings("unchecked")
+    T value = (T) context.get(name);
+    return value == null ? defaultValue : value;
+  }
+
+  /**
+   * Look for a value in the context's stack.
+   *
+   * @param <T> The runtime type.
+   * @param name The property's name.
+   * @return The associated value or <code>null</code> if it's not found.
+   */
+  public <T> T get(final String name) {
+    return get(name, null);
+  }
+
+  /**
+   * Return a previously registered partial in the current execution context.
+   *
+   * @param path The partial's path. Required.
+   * @return A previously registered partial in the current execution context. Or <code> null</code>
+   *     if not found.
+   */
+  public Template partial(final String path) {
+    return partials().get(path);
+  }
+
+  /**
+   * Store a partial in the current execution context.
+   *
+   * @param path The partial's path. Required.
+   * @param partial The partial template. Required.
+   */
+  public void partial(final String path, final Template partial) {
+    partials().put(path, partial);
+  }
+
+  /**
+   * Find a value inside the {@link #hash} attributes. This is analogous to: <code>
+   *  Object myClass = options.hash.get("class");
+   * </code>
+   *
+   * <p>This method works as a shorthand and type safe call: <code>
+   *  String myClass = options.hash("class");
+   * </code>
+   *
+   * @param <T> The runtime type.
+   * @param name The hash's name.
+   * @return The hash value or null.
+22:public class MethodValueResolver extends MemberValueResolver<Method> {
+25:  public static final ValueResolver INSTANCE = new MethodValueResolver();
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.context;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
+import com.github.jknack.handlebars.ValueResolver;
+
+/**
+ * A specialization of {@link MemberValueResolver} with lookup and invocation support for {@link
+ * Method}. It matches a public method.
+ *
+ * @author edgar.espina
+ * @since 0.1.1
+ */
+public class MethodValueResolver extends MemberValueResolver<Method> {
+
+  /** The default instance. */
+  public static final ValueResolver INSTANCE = new MethodValueResolver();
+
+  /** Args for getters. */
+  private static final Object[] EMPTY_ARGS = new Object[0];
+
+  @Override
+  public boolean matches(final Method method, final String name) {
+    int parameterCount = method.getParameterTypes().length;
+    return isPublic(method) && method.getName().equals(name) && parameterCount == 0;
+  }
+
+  @Override
+  protected Object invokeMember(final Method member, final Object context) {
+    try {
+      return member.invoke(context, EMPTY_ARGS);
+    } catch (InvocationTargetException ex) {
+      Throwable cause = ex.getCause();
+      if (cause instanceof RuntimeException) {
+        throw (RuntimeException) cause;
+      }
+      throw new IllegalStateException("Execution of '" + member.getName() + "' failed", cause);
+    } catch (IllegalAccessException ex) {
+      throw new IllegalStateException("Could not access method:  '" + member.getName() + "'", ex);
+    }
+  }
+
+  @Override
+  protected Set<Method> members(final Class<?> clazz) {
+    Set<Method> members = new LinkedHashSet<>();
+    members(clazz, members);
+    return members;
+  }
+
+  /**
+   * Collect all the method from the given class.
+   *
+   * @param clazz The base class.
+   * @param members The members result set.
+   */
+  protected void members(final Class<?> clazz, final Set<Method> members) {
+    if (clazz != Object.class) {
+      // Keep backing up the inheritance hierarchy.
+      Method[] methods = clazz.getDeclaredMethods();
+      for (Method method : methods) {
+        if (matches(method, memberName(method))) {
+          members.add(method);
+        }
+      }
+      if (clazz.getSuperclass() != null) {
+        members(clazz.getSuperclass(), members);
+      }
+      for (Class<?> superIfc : clazz.getInterfaces()) {
+        members(superIfc, members);
+      }
+    }
+  }
+
+  @Override
+  protected String memberName(final Method member) {
+    return member.getName();
+  }
+}

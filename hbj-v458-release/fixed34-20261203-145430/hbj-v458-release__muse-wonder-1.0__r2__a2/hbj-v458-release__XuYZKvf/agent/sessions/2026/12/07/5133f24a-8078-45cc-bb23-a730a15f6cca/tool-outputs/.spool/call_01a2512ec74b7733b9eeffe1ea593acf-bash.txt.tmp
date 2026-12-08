@@ -1,0 +1,482 @@
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+import java.util.Optional;
+
+import org.antlr.v4.runtime.ANTLRErrorListener;
+import org.antlr.v4.runtime.CharStream;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonToken;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.LexerNoViableAltException;
+import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.misc.Interval;
+import org.antlr.v4.runtime.tree.ParseTree;
+import org.antlr.v4.runtime.tree.ParseTreeWalker;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.github.jknack.handlebars.Handlebars;
+import com.github.jknack.handlebars.Parser;
+import com.github.jknack.handlebars.ParserFactory;
+import com.github.jknack.handlebars.Template;
+import com.github.jknack.handlebars.io.TemplateSource;
+
+/**
+ * The default {@link ParserFactory}.
+ *
+ * @author edgar.espina
+ * @since 0.10.0
+ */
+public class HbsParserFactory implements ParserFactory {
+
+  /** The logging system. */
+  private final Logger logger = LoggerFactory.getLogger(getClass());
+
+  /**
+   * Creates a new {@link Parser}.
+   *
+   * @param handlebars The parser owner.
+   * @param startDelimiter The start delimiter.
+   * @param endDelimiter The end delimiter.
+   * @return A new {@link Parser}.
+   */
+  @Override
+  public Parser create(
+      final Handlebars handlebars, final String startDelimiter, final String endDelimiter) {
+    return new Parser() {
+
+      @Override
+      public Template parse(final TemplateSource source) throws IOException {
+        logger.debug("About to parse: {}", source);
+        String sourceName = source.filename();
+        final ANTLRErrorListener errorReporter = new HbsErrorReporter(sourceName);
+
+        // 1. Lexer
+        String content = Optional.ofNullable(source.content(handlebars.getCharset())).orElse("");
+        final HbsLexer lexer =
+            newLexer(CharStreams.fromString(content, sourceName), startDelimiter, endDelimiter);
+        configure(lexer, errorReporter);
+
+        // 2. Parser
+        final HbsParser parser = newParser(lexer);
+        configure(parser, errorReporter);
+
+        logger.debug("Building AST");
+        // 3. Parse
+        ParseTree tree = parser.template();
+
+        // remove unnecessary spaces and new lines?
+        if (handlebars.prettyPrint()) {
+          logger.debug("Applying Mustache spec");
+          new ParseTreeWalker().walk(new MustacheSpec(), tree);
+        }
+
+        if (lexer.whiteSpaceControl) {
+          logger.debug("Applying white spaces control");
+          new ParseTreeWalker()
+              .walk(new WhiteSpaceControl((CommonTokenStream) parser.getTokenStream()), tree);
+        }
+
+        /** Build the AST. */
+        TemplateBuilder builder =
+            new TemplateBuilder(handlebars, source) {
+              @Override
+              protected void reportError(
+                  final CommonToken offendingToken,
+                  final int line,
+                  final int column,
+                  final String message) {
+                errorReporter.syntaxError(parser, offendingToken, line, column, message, null);
+              }
+            };
+        logger.debug("Creating templates");
+        Template template = builder.visit(tree);
+        return template;
+      }
+    };
+  }
+
+  /**
+   * Creates a new {@link HbsLexer}.
+   *
+   * @param stream The input stream.
+   * @param startDelimiter The start delimiter.
+   * @param endDelimiter The end delimiter.
+   * @return A new {@link HbsLexer}.
+   */
+  private HbsLexer newLexer(
+      final CharStream stream, final String startDelimiter, final String endDelimiter) {
+    return new HbsLexer(stream, startDelimiter, endDelimiter) {
+
+      @Override
+      public void notifyListeners(final LexerNoViableAltException e) {
+        String text = _input.getText(Interval.of(_tokenStartCharIndex, _input.index()));
+        String msg = "found: '" + getErrorDisplay(text) + "'";
+        ANTLRErrorListener listener = getErrorListenerDispatch();
+        listener.syntaxError(this, null, _tokenStartLine, _tokenStartCharPositionInLine, msg, e);
+      }
+
+      @Override
+      public void recover(final LexerNoViableAltException e) {
+        throw new IllegalArgumentException(e);
+      }
+    };
+  }
+
+  /**
+   * Creates a new {@link HbsParser}.
+   *
+   * @param lexer The {@link HbsLexer}.
+   * @return A new {@link HbsParser}.
+   */
+  private HbsParser newParser(final HbsLexer lexer) {
+    return new HbsParser(new CommonTokenStream(lexer)) {
+      @Override
+      void setStart(final String start) {
+        lexer.start = start;
+      }
+
+      @Override
+      void setEnd(final String end) {
+        lexer.end = end;
+      }
+    };
+  }
+
+  /**
+   * Configure a {@link HbsParser}.
+   *
+   * @param parser The {@link HbsParser}.
+   * @param errorReporter The error reporter.
+   */
+  @SuppressWarnings("rawtypes")
+  private void configure(final HbsParser parser, final ANTLRErrorListener errorReporter) {
+    configure((Recognizer) parser, errorReporter);
+
+    parser.setErrorHandler(new HbsErrorStrategy());
+    parser.getInterpreter().setPredictionMode(PredictionMode.SLL);
+  }
+
+  /**
+   * Configure a recognizer with an error reporter.
+   *
+   * @param recognizer A recognizer.
+   * @param errorReporter The error reporter.
+   */
+  private void configure(
+      final Recognizer<?, ?> recognizer, final ANTLRErrorListener errorReporter) {
+    recognizer.removeErrorListeners();
+    recognizer.addErrorListener(errorReporter);
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+import java.io.Writer;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+import com.github.jknack.handlebars.Context;
+import com.github.jknack.handlebars.Handlebars;
+import com.github.jknack.handlebars.TagType;
+import com.github.jknack.handlebars.Template;
+
+/**
+ * A list of templates.
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+class TemplateList extends BaseTemplate implements Iterable<Template> {
+
+  /** The list of child templates. */
+  private final List<Template> nodes = new ArrayList<>();
+
+  /** Keep track of direct decorators and run them before merge. */
+  private final List<BaseTemplate> decorators = new ArrayList<>();
+
+  /** True, if this block has decorators. */
+  private boolean decorate;
+
+  /**
+   * Creates a new template list.
+   *
+   * @param handlebars A handlebars instance. Required.
+   */
+  TemplateList(final Handlebars handlebars) {
+    super(handlebars);
+  }
+
+  /**
+   * Add a child template. Empty templates aren't added.
+   *
+   * @param child The child template.
+   * @return True, if the template was added.
+   */
+  public boolean add(final Template child) {
+    nodes.add(child);
+    if (child instanceof VarDecorator
+        || child instanceof BlockDecorator
+        || child instanceof Partial) {
+      decorators.add((BaseTemplate) child);
+      decorate = true;
+    }
+    return true;
+  }
+
+  @Override
+  public void before(final Context context, final Writer writer) throws IOException {
+    for (BaseTemplate node : decorators) {
+      node.before(context, writer);
+    }
+  }
+
+  @Override
+  public void after(final Context context, final Writer writer) throws IOException {
+    for (BaseTemplate node : decorators) {
+      node.after(context, writer);
+    }
+  }
+
+  @Override
+  protected void merge(final Context context, final Writer writer) throws IOException {
+    for (Template node : nodes) {
+      node.apply(context, writer);
+    }
+  }
+
+  @Override
+  public final boolean decorate() {
+    return decorate;
+  }
+
+  @Override
+  public String text() {
+    StringBuilder buffer = new StringBuilder();
+    for (Template node : nodes) {
+      buffer.append(node.text());
+    }
+    return buffer.toString();
+  }
+
+  @Override
+  public Iterator<Template> iterator() {
+    return nodes.iterator();
+  }
+
+  /**
+   * The number of children.
+   *
+   * @return The number of children.
+   */
+  public int size() {
+    return nodes.size();
+  }
+
+  @Override
+  public List<String> collect(final TagType... tagType) {
+    Set<String> tagNames = new LinkedHashSet<>();
+    for (Template node : nodes) {
+      tagNames.addAll(node.collect(tagType));
+    }
+    return new ArrayList<>(tagNames);
+  }
+
+  @Override
+  public List<String> collectReferenceParameters() {
+    Set<String> paramNames = new LinkedHashSet<>();
+    for (Template node : nodes) {
+      paramNames.addAll(node.collectReferenceParameters());
+    }
+    return new ArrayList<>(paramNames);
+  }
+
+  @Override
+  public String toString() {
+    return nodes.toString();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+
+import com.github.jknack.handlebars.Context;
+
+/**
+ * Var sub-expr param.
+ *
+ * @author edgar
+ * @since 4.0.3
+ */
+public class VarParam implements Param {
+
+  /** Value. */
+  public final Variable fn;
+
+  /**
+   * Creates a new {@link VarParam}.
+   *
+   * @param value Value.
+   */
+  public VarParam(final Variable value) {
+    this.fn = value;
+  }
+
+  @Override
+  public Object apply(final Context context) throws IOException {
+    return this.fn.value(context, new FastStringWriter());
+  }
+
+  @Override
+  public String toString() {
+    return fn.text();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.util.List;
+
+import com.github.jknack.handlebars.Context;
+import com.github.jknack.handlebars.PathExpression;
+
+/**
+ * Look param in the given context.
+ *
+ * @author edgar
+ * @since 4.0.3
+ */
+public class RefParam implements Param {
+
+  /** Compiled expression . */
+  private final List<PathExpression> value;
+
+  /**
+   * Creates a new {@link RefParam}.
+   *
+   * @param value A compiled expression.
+   */
+  public RefParam(final List<PathExpression> value) {
+    this.value = value;
+  }
+
+  @Override
+  public Object apply(final Context context) {
+    return context.get(this.value);
+  }
+
+  @Override
+  public String toString() {
+    return value.toString();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+
+import com.github.jknack.handlebars.Context;
+
+/**
+ * String or char literals.
+ *
+ * @author edgar
+ * @since 4.0.3
+ */
+public class StrParam implements Param {
+
+  /** Literal . */
+  private final String literal;
+
+  /** Value. */
+  private String value;
+
+  /**
+   * Creates a new {@link StrParam}.
+   *
+   * @param literal Value.
+   */
+  public StrParam(final String literal) {
+    this.literal = literal;
+    this.value = literal.substring(1, literal.length() - 1);
+  }
+
+  @Override
+  public Object apply(final Context context) throws IOException {
+    return value;
+  }
+
+  @Override
+  public String toString() {
+    return literal;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.internal;
+
+import java.io.IOException;
+
+import com.github.jknack.handlebars.Context;
+
+/**
+ * Int or boolean param.
+ *
+ * @author edgar
+ * @since 4.0.3
+ */
+public class DefParam implements Param {
+
+  /** Value. */
+  private Object value;
+
+  /**
+   * Creates a new {@link DefParam}.
+   *
+   * @param value Int or boolean value.
+   */
+  public DefParam(final Object value) {
+    this.value = value;
+  }
+
+  @Override
+  public Object apply(final Context context) throws IOException {
+    return this.value;
+  }
+
+  @Override
+  public String toString() {
+    return value.toString();
+  }
+}

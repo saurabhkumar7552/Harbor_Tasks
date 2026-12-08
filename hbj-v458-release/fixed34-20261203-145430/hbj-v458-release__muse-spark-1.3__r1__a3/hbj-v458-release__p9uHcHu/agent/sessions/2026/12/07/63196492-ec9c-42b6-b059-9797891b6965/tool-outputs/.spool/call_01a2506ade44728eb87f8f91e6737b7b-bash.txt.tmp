@@ -1,0 +1,150 @@
+diff --git a/handlebars/src/main/java/com/github/jknack/handlebars/internal/BaseTemplate.java b/handlebars/src/main/java/com/github/jknack/handlebars/internal/BaseTemplate.java
+index f67c2b0..1a5be1d 100644
+--- a/handlebars/src/main/java/com/github/jknack/handlebars/internal/BaseTemplate.java
++++ b/handlebars/src/main/java/com/github/jknack/handlebars/internal/BaseTemplate.java
+@@ -57,6 +57,9 @@ abstract class BaseTemplate implements Template {
+   /** The file's name. */
+   protected String filename;
+ 
++  /** The exact source text, when known. */
++  private String sourceText;
++
+   /** A pre-compiled JavaScript function. */
+   private String javaScript;
+ 
+@@ -101,10 +104,13 @@ abstract class BaseTemplate implements Template {
+     } catch (Exception ex) {
+       String evidence = toString();
+       String reason = ex.toString();
+-      String message = filename + ":" + line + ":" + column + ": " + reason + "\n";
++      // A template at the start of a line reports a zero-based column, but HandlebarsError
++      // requires a positive column: normalize it, like HbsErrorReporter does.
++      int errorColumn = Math.max(1, column);
++      String message = filename + ":" + line + ":" + errorColumn + ": " + reason + "\n";
+       message += "    " + join(split(evidence, "\n"), "\n    ");
+       HandlebarsError error =
+-          new HandlebarsError(filename, line, column, reason, evidence, message);
++          new HandlebarsError(filename, line, errorColumn, reason, evidence, message);
+       HandlebarsException hex = new HandlebarsException(error, ex);
+       // Override the stack-trace
+       hex.setStackTrace(ex.getStackTrace());
+@@ -116,6 +122,22 @@ abstract class BaseTemplate implements Template {
+     }
+   }
+ 
++  /**
++   * Set the exact source text of this template.
++   *
++   * @param sourceText The exact source text.
++   */
++  void sourceText(final String sourceText) {
++    this.sourceText = sourceText;
++  }
++
++  /**
++   * @return The exact source text, or null if it isn't known.
++   */
++  protected String sourceText() {
++    return sourceText;
++  }
++
+   /**
+    * Wrap the candidate object as a Context, or creates a new context.
+    *
+@@ -241,14 +263,14 @@ abstract class BaseTemplate implements Template {
+               final Object proxy,
+               final Object... args)
+               throws Throwable {
+-            if (Handlebars.Utils.javaVersion14) {
++            try {
+               MethodType methodType =
+                   MethodType.methodType(method.getReturnType(), method.getParameterTypes());
+               return MethodHandles.lookup()
+                   .findSpecial(lookupClass, method.getName(), methodType, lookupClass)
+                   .bindTo(proxy)
+                   .invokeWithArguments(args);
+-            } else {
++            } catch (IllegalAccessException | NoSuchMethodException ex) {
+               // Jumping through these hoops is needed because calling unreflectSpecial
+               // requires
+               // that the lookup instance have private access to the special caller. None of
+diff --git a/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java b/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
+index b0d67bf..06da5fe 100644
+--- a/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
++++ b/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
+@@ -16,6 +16,8 @@ import java.util.List;
+ import java.util.Map;
+ 
+ import org.antlr.v4.runtime.CommonToken;
++import org.antlr.v4.runtime.CommonTokenStream;
++import org.antlr.v4.runtime.ParserRuleContext;
+ import org.antlr.v4.runtime.Token;
+ import org.antlr.v4.runtime.tree.ParseTree;
+ import org.antlr.v4.runtime.tree.TerminalNode;
+@@ -113,6 +115,9 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+   /** Keep track of block level, required for top level decorators. */
+   private int level;
+ 
++  /** The token stream, used to recover the exact source text. Optional. */
++  private CommonTokenStream tokens;
++
+   /**
+    * Creates a new {@link TemplateBuilder}.
+    *
+@@ -120,8 +125,34 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+    * @param source The template source. required.
+    */
+   TemplateBuilder(final Handlebars handlebars, final TemplateSource source) {
++    this(handlebars, source, null);
++  }
++
++  /**
++   * Creates a new {@link TemplateBuilder}.
++   *
++   * @param handlebars A handlebars object. required.
++   * @param source The template source. required.
++   * @param tokens The token stream. Optional.
++   */
++  TemplateBuilder(
++      final Handlebars handlebars, final TemplateSource source, final CommonTokenStream tokens) {
+     this.handlebars = notNull(handlebars, "The handlebars can't be null.");
+     this.source = notNull(source, "The template source is required.");
++    this.tokens = tokens;
++  }
++
++  /**
++   * Keep the exact source text of the given context in the given template, so {@link
++   * Template#text()} returns the template source exactly.
++   *
++   * @param template The template being built.
++   * @param ctx The parse context of the template.
++   */
++  private void sourceText(final BaseTemplate template, final ParserRuleContext ctx) {
++    if (tokens != null && template != null && ctx != null) {
++      template.sourceText(tokens.getText(ctx.getSourceInterval()));
++    }
+   }
+ 
+   @Override
+@@ -172,6 +203,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+       // rewrite raw template
+       block.body(new Text(handlebars, body.text()));
+     }
++    sourceText(block, ctx);
+     hasTag(true);
+     qualifier.removeLast();
+ 
+@@ -240,10 +272,20 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+     }
+     // else
+     Block elseroot = block;
++    boolean seenElse = false;
+     for (ElseBlockContext elseBlock : ctx.elseBlock()) {
+       ElseStmtContext elseStmt = elseBlock.elseStmt();
+       if (elseStmt != null) {
+         // basic else
++        if (seenElse) {
++          Token inverse = elseStmt.inverseToken;
++          reportError(
++              null,
++              inverse.getLine(),

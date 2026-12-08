@@ -1,0 +1,150 @@
+diff --git a/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java b/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
+index b0d67bf..c247c41 100644
+--- a/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
++++ b/handlebars/src/main/java/com/github/jknack/handlebars/internal/TemplateBuilder.java
+@@ -17,6 +17,7 @@ import java.util.Map;
+ 
+ import org.antlr.v4.runtime.CommonToken;
+ import org.antlr.v4.runtime.Token;
++import org.antlr.v4.runtime.misc.Interval;
+ import org.antlr.v4.runtime.tree.ParseTree;
+ import org.antlr.v4.runtime.tree.TerminalNode;
+ import org.apache.commons.lang3.StringUtils;
+@@ -124,6 +125,17 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+     this.source = notNull(source, "The template source is required.");
+   }
+ 
++  /**
++   * Read the exact source text between two tokens (whitespace included).
++   *
++   * @param start The first token.
++   * @param stop The last token.
++   * @return The exact source text.
++   */
++  private static String raw(final Token start, final Token stop) {
++    return start.getInputStream().getText(new Interval(start.getStartIndex(), stop.getStopIndex()));
++  }
++
+   @Override
+   public Template visit(final ParseTree tree) {
+     return (Template) super.visit(tree);
+@@ -166,6 +178,8 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+     startDelim = startDelim.substring(0, startDelim.length() - 2);
+     block.startDelimiter(startDelim);
+     block.endDelimiter(ctx.stop.getText());
++    block.startTag(raw(ctx.start, ctx.END_RAW(0).getSymbol()));
++    block.endTag(raw(ctx.END_RAW_BLOCK().getSymbol(), ctx.stop));
+ 
+     Template body = visitBody(ctx.thenBody);
+     if (body != null) {
+@@ -200,6 +214,16 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+           String.format("found: '%s', expected: '%s'", nameEnd, name));
+     }
+ 
++    List<ElseBlockContext> elseBlocks = ctx.elseBlock();
++    long basicElseBlocks = elseBlocks.stream().filter(elseBlock -> elseBlock.elseStmt() != null).count();
++    if (basicElseBlocks > 1) {
++      reportError(
++          null,
++          ctx.start.getLine(),
++          ctx.start.getCharPositionInLine(),
++          "found: 'else', only one {{else}} block is allowed");
++    }
++
+     hasTag(true);
+     Block block;
+     if (decorator) {
+@@ -233,6 +257,8 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+     startDelim = startDelim.substring(0, startDelim.length() - 1);
+     block.startDelimiter(startDelim);
+     block.endDelimiter(endDelim);
++    block.startTag(raw(ctx.start, ctx.END(0).getSymbol()));
++    block.endTag(raw(ctx.END_BLOCK().getSymbol(), ctx.stop));
+ 
+     Template body = visitBody(ctx.thenBody);
+     if (body != null) {
+@@ -240,7 +266,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+     }
+     // else
+     Block elseroot = block;
+-    for (ElseBlockContext elseBlock : ctx.elseBlock()) {
++    for (ElseBlockContext elseBlock : elseBlocks) {
+       ElseStmtContext elseStmt = elseBlock.elseStmt();
+       if (elseStmt != null) {
+         // basic else
+@@ -254,6 +280,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+             inverseLabel = inverseLabel.substring(0, inverseLabel.length() - 1);
+           }
+           elseroot.inverse(inverseLabel, unless);
++          elseroot.elseTag(raw(elseStmt.start, elseStmt.END().getSymbol()));
+         }
+       } else {
+         // else chain
+@@ -278,6 +305,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+         elseblock.position(elsenameStart.getLine(), elsenameStart.getCharPositionInLine());
+         elseblock.startDelimiter(startDelim);
+         elseblock.endDelimiter(elseStmtChain.END().getText());
++        elseblock.startTag(raw(elseStmtChain.start, elseStmtChain.END().getSymbol()));
+         Template elsebody = visitBody(elseStmtChain.unlessBody);
+         elseblock.body(elsebody);
+ 
+@@ -320,14 +348,16 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+             name,
+             true,
+             "^",
+-            Collections.emptyList(),
+-            Collections.emptyMap(),
++            params(sexpr.param()),
++            hash(sexpr.hash()),
+             blockParams(ctx.blockParams()));
+     block.filename(source.filename());
+     block.position(nameStart.getLine(), nameStart.getCharPositionInLine());
+     String startDelim = ctx.start.getText();
+     block.startDelimiter(startDelim.substring(0, startDelim.length() - 1));
+     block.endDelimiter(ctx.stop.getText());
++    block.startTag(raw(ctx.start, ctx.END().get(0).getSymbol()));
++    block.endTag(raw(ctx.END_BLOCK().getSymbol(), ctx.stop));
+ 
+     Template body = visitBody(ctx.body());
+     if (body != null) {
+@@ -349,6 +379,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+         hash(sexpr.hash()),
+         ctx.start.getText(),
+         ctx.stop.getText(),
++        raw(ctx.start, ctx.stop),
+         ctx.DECORATOR() != null);
+   }
+ 
+@@ -372,6 +403,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+         hash(sexpr.hash()),
+         ctx.start.getText(),
+         ctx.stop.getText(),
++        raw(ctx.start, ctx.stop),
+         false);
+   }
+ 
+@@ -386,6 +418,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+         hash(sexpr.hash()),
+         ctx.start.getText(),
+         ctx.stop.getText(),
++        raw(ctx.start, ctx.stop),
+         false);
+   }
+ 
+@@ -398,6 +431,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+    * @param hash The var hash.
+    * @param startDelimiter The current start delimiter.
+    * @param endDelimiter The current end delimiter.
++   * @param verbatim The exact source text of the tag.
+    * @param decorator True, for var decorators.
+    * @return A new {@link Variable}.
+    */
+@@ -408,6 +442,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {
+       final Map<String, Param> hash,
+       final String startDelimiter,
+       final String endDelimiter,
++      final String verbatim,
+       final boolean decorator) {
+     String varName = name.getText();
+     boolean isHelper =
+@@ -473,6 +508,7 @@ abstract class TemplateBuilder extends HbsParserBaseVisitor<Object> {

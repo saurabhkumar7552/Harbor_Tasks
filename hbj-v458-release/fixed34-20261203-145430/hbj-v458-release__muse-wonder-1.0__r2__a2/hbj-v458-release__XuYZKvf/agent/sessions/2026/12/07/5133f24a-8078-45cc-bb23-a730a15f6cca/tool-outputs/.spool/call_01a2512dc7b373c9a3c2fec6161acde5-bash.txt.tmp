@@ -1,0 +1,937 @@
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.StringUtils.defaultString;
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Strategy interface for loading resources from class path, file system, etc.
+ *
+ * <h3>Templates prefix and suffix</h3>
+ *
+ * <p>A <code>TemplateLoader</code> provides two important properties:
+ *
+ * <ul>
+ *   <li>prefix: useful for setting a default prefix where templates are stored.
+ *   <li>suffix: useful for setting a default suffix or file extension for your templates. Default
+ *       is: <code>'.hbs'</code>
+ * </ul>
+ *
+ * @author edgar.espina
+ * @since 1.0.0
+ */
+public abstract class AbstractTemplateLoader implements TemplateLoader {
+
+  /** The prefix that gets prepended to view names when building a URI. */
+  private String prefix = DEFAULT_PREFIX;
+
+  /** The suffix that gets appended to view names when building a URI. */
+  private String suffix = DEFAULT_SUFFIX;
+
+  /** Charset. */
+  private Charset charset;
+
+  /**
+   * Resolve the uri to an absolute location.
+   *
+   * @param uri The candidate uri.
+   * @return Resolve the uri to an absolute location.
+   */
+  @Override
+  public String resolve(final String uri) {
+    return prefix + normalize(uri) + suffix;
+  }
+
+  /**
+   * Normalize the location by removing '/' at the beginning.
+   *
+   * @param location The candidate location.
+   * @return A location without '/' at the beginning.
+   */
+  protected String normalize(final String location) {
+    if (location.toString().startsWith("/")) {
+      return location.substring(1);
+    }
+    return location;
+  }
+
+  /**
+   * Set the prefix that gets prepended to view names when building a URI.
+   *
+   * @param prefix The prefix that gets prepended to view names when building a URI.
+   */
+  public void setPrefix(final String prefix) {
+    this.prefix = notNull(prefix, "A view prefix is required.");
+    if (!this.prefix.endsWith("/")) {
+      this.prefix += "/";
+    }
+  }
+
+  /**
+   * Set the suffix that gets appended to view names when building a URI.
+   *
+   * @param suffix The suffix that gets appended to view names when building a URI.
+   */
+  public void setSuffix(final String suffix) {
+    this.suffix = defaultString(suffix, "");
+  }
+
+  @Override
+  public void setCharset(final Charset charset) {
+    this.charset = notNull(charset, "Charset required.");
+  }
+
+  @Override
+  public Charset getCharset() {
+    return charset == null ? StandardCharsets.UTF_8 : charset;
+  }
+
+  /**
+   * @return The prefix that gets prepended to view names when building a URI.
+   */
+  @Override
+  public String getPrefix() {
+    return prefix;
+  }
+
+  /**
+   * @return The suffix that gets appended to view names when building a URI.
+   */
+  @Override
+  public String getSuffix() {
+    return suffix;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import org.apache.commons.lang3.builder.HashCodeBuilder;
+
+/**
+ * Base class for {@link TemplateSource} with default implementation of {@link #equals(Object)} and
+ * {@link #hashCode()}.
+ *
+ * @author edgar.espina
+ * @since 0.11.0
+ */
+public abstract class AbstractTemplateSource implements TemplateSource {
+
+  @Override
+  public int hashCode() {
+    return new HashCodeBuilder().append(filename()).build();
+  }
+
+  @Override
+  public boolean equals(final Object obj) {
+    if (this == obj) {
+      return true;
+    }
+    if (obj instanceof TemplateSource) {
+      TemplateSource that = (TemplateSource) obj;
+      return filename().equals(that.filename());
+    }
+    return false;
+  }
+
+  @Override
+  public String toString() {
+    return filename();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import java.net.URL;
+
+/**
+ * Load templates from the class-path. A base path can be specified at creation time. By default all
+ * the templates are loaded from '/' (a.k.a. root classpath).
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+public class ClassPathTemplateLoader extends URLTemplateLoader {
+
+  /**
+   * Creates a new {@link ClassPathTemplateLoader}.
+   *
+   * @param prefix The view prefix. Required.
+   * @param suffix The view suffix. Required.
+   */
+  public ClassPathTemplateLoader(final String prefix, final String suffix) {
+    setPrefix(prefix);
+    setSuffix(suffix);
+  }
+
+  /**
+   * Creates a new {@link ClassPathTemplateLoader}.
+   *
+   * @param prefix The view prefix. Required.
+   */
+  public ClassPathTemplateLoader(final String prefix) {
+    this(prefix, DEFAULT_SUFFIX);
+  }
+
+  /**
+   * Creates a new {@link ClassPathTemplateLoader}. It looks for templates stored in the root of the
+   * classpath.
+   */
+  public ClassPathTemplateLoader() {
+    this("/");
+  }
+
+  @Override
+  protected URL getResource(final String location) {
+    return getClass().getResource(location);
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.isTrue;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.charset.Charset;
+import java.util.Arrays;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Combine two or more {@link TemplateLoader} as a single {@link TemplateLoader}. {@link
+ * TemplateLoader}s are executed in the order they are provided.
+ *
+ * <p>Execution is as follows:
+ *
+ * <ul>
+ *   <li>If a {@link TemplateLoader} is able to resolve a {@link TemplateSource}, that {@link
+ *       TemplateSource} is considered the response.
+ *   <li>If a {@link TemplateLoader} throws a {@link IOException} exception the next {@link
+ *       TemplateLoader} in the chain will be used.
+ * </ul>
+ *
+ * @author edgar.espina
+ * @since 1.0.0
+ */
+public class CompositeTemplateLoader implements TemplateLoader {
+
+  /** The logging system. */
+  private static final Logger logger = LoggerFactory.getLogger(CompositeTemplateLoader.class);
+
+  /** The template loader list. */
+  private final TemplateLoader[] delegates;
+
+  /**
+   * Creates a new {@link CompositeTemplateLoader}.
+   *
+   * @param loaders The template loader chain. At least two loaders must be provided.
+   */
+  public CompositeTemplateLoader(final TemplateLoader... loaders) {
+    isTrue(loaders.length > 1, "At least two loaders are required.");
+    this.delegates = loaders;
+  }
+
+  @Override
+  public TemplateSource sourceAt(final String location) throws IOException {
+    for (TemplateLoader delegate : delegates) {
+      try {
+        return delegate.sourceAt(location);
+      } catch (IOException ex) {
+        // try next loader in the chain.
+        logger.trace("Unable to resolve: {}, trying next loader in the chain.", location);
+      }
+    }
+    throw new FileNotFoundException(location);
+  }
+
+  @Override
+  public String resolve(final String location) {
+    for (TemplateLoader delegate : delegates) {
+      try {
+        delegate.sourceAt(location);
+        return delegate.resolve(location);
+      } catch (IOException ex) {
+        // try next loader in the chain.
+        logger.trace("Unable to resolve: {}, trying next loader in the chain.", location);
+      }
+    }
+    throw new IllegalStateException("Can't resolve: '" + location + "'");
+  }
+
+  @Override
+  public String getPrefix() {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public String getSuffix() {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void setPrefix(final String prefix) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void setSuffix(final String suffix) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
+  public void setCharset(final Charset charset) {
+    for (TemplateLoader delegate : delegates) {
+      delegate.setCharset(charset);
+    }
+  }
+
+  @Override
+  public Charset getCharset() {
+    throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Returns the delegates template loaders.
+   *
+   * @return The delegates template loaders.
+   */
+  public Iterable<TemplateLoader> getDelegates() {
+    return Arrays.asList(delegates);
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.isTrue;
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.URL;
+
+/**
+ * Load templates from the file system. A base path must be specified at creation time. The base
+ * path serve as template repository.
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+public class FileTemplateLoader extends URLTemplateLoader {
+
+  /**
+   * Creates a new {@link FileTemplateLoader}.
+   *
+   * @param basedir The base directory. Required.
+   * @param suffix The view suffix. Required.
+   */
+  public FileTemplateLoader(final File basedir, final String suffix) {
+    notNull(basedir, "The base dir is required.");
+    isTrue(basedir.exists(), "File not found: %s", basedir);
+    isTrue(basedir.isDirectory(), "A directory is required: %s", basedir);
+    setPrefix(basedir.toString());
+    setSuffix(suffix);
+  }
+
+  /**
+   * Creates a new {@link FileTemplateLoader}.
+   *
+   * @param basedir The base directory. Required.
+   */
+  public FileTemplateLoader(final File basedir) {
+    this(basedir, DEFAULT_SUFFIX);
+  }
+
+  /**
+   * Creates a new {@link FileTemplateLoader}.
+   *
+   * @param basedir The base directory. Required.
+   * @param suffix The view suffix. Required.
+   */
+  public FileTemplateLoader(final String basedir, final String suffix) {
+    setPrefix(basedir);
+    setSuffix(suffix);
+  }
+
+  /**
+   * Creates a new {@link FileTemplateLoader}.
+   *
+   * @param basedir The base directory. Required.
+   */
+  public FileTemplateLoader(final String basedir) {
+    this(basedir, DEFAULT_SUFFIX);
+  }
+
+  @Override
+  protected URL getResource(final String location) throws IOException {
+    File file = new File(location);
+    return file.exists() ? file.toURI().toURL() : null;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+
+/**
+ * A template source which forwards all its method calls to another template source..
+ *
+ * @author edgar.espina
+ * @since 0.11.0
+ */
+public class ForwardingTemplateSource extends AbstractTemplateSource {
+
+  /** The template source. */
+  private final TemplateSource source;
+
+  /**
+   * Creates a new {@link ForwardingTemplateSource}.
+   *
+   * @param source The template source to forwards all the method calls.
+   */
+  public ForwardingTemplateSource(final TemplateSource source) {
+    this.source = notNull(source, "The source is required.");
+  }
+
+  @Override
+  public String content(final Charset charset) throws IOException {
+    return source.content(charset);
+  }
+
+  @Override
+  public String filename() {
+    return source.filename();
+  }
+
+  @Override
+  public long lastModified() {
+    return source.lastModified();
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import org.apache.commons.lang3.builder.HashCodeBuilder;
+
+import com.github.jknack.handlebars.cache.TemplateCache;
+
+/**
+ * Template source with auto-reload supports. Auto-reload is done via {@link #lastModified()}.
+ *
+ * <p>See {@link TemplateCache#setReload(boolean)}
+ *
+ * @author edgar
+ * @since 2.3.0
+ */
+public class ReloadableTemplateSource extends ForwardingTemplateSource {
+
+  /**
+   * Wrap a template source and implement {@link #equals(Object)} and {@link #hashCode()} using
+   * {@link #lastModified()}.
+   *
+   * @param source A template source.
+   */
+  public ReloadableTemplateSource(final TemplateSource source) {
+    super(source);
+  }
+
+  @Override
+  public int hashCode() {
+    return new HashCodeBuilder().append(filename()).append(lastModified()).build();
+  }
+
+  @Override
+  public boolean equals(final Object obj) {
+    if (this == obj) {
+      return true;
+    }
+    if (obj instanceof TemplateSource) {
+      TemplateSource that = (TemplateSource) obj;
+      return filename().equals(that.filename()) && lastModified() == that.lastModified();
+    }
+    return false;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.io.IOException;
+import java.net.URL;
+
+import jakarta.servlet.ServletContext;
+
+/**
+ * Load templates from the {@link ServletContext}.
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+public class ServletContextTemplateLoader extends URLTemplateLoader {
+
+  /** The servlet context. Required. */
+  private final ServletContext servletContext;
+
+  /**
+   * Creates a new {@link ServletContextTemplateLoader}.
+   *
+   * @param servletContext The servlet context. Required.
+   * @param prefix The prefix that gets prepended to view names when building a URI.
+   * @param suffix The suffix that gets appended to view names when building a URI. Required.
+   */
+  public ServletContextTemplateLoader(
+      final ServletContext servletContext, final String prefix, final String suffix) {
+    this.servletContext = notNull(servletContext, "The servlet context is required.");
+    setPrefix(prefix);
+    setSuffix(suffix);
+  }
+
+  /**
+   * Creates a new {@link ServletContextTemplateLoader}.
+   *
+   * @param servletContext The servlet context. Required.
+   * @param prefix The prefix that gets prepended to view names when building a URI.
+   */
+  public ServletContextTemplateLoader(final ServletContext servletContext, final String prefix) {
+    this(servletContext, prefix, DEFAULT_SUFFIX);
+  }
+
+  /**
+   * Creates a new {@link ServletContextTemplateLoader}.
+   *
+   * @param servletContext The servlet context. Required.
+   */
+  public ServletContextTemplateLoader(final ServletContext servletContext) {
+    this(servletContext, "/", DEFAULT_SUFFIX);
+  }
+
+  @Override
+  protected URL getResource(final String location) throws IOException {
+    return servletContext.getResource(location);
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.nio.charset.Charset;
+
+/**
+ * String implementation of {@link TemplateSource}.
+ *
+ * @author edgar.espina
+ * @since 0.11.0
+ */
+public class StringTemplateSource extends AbstractTemplateSource {
+
+  /** The template's content. Required. */
+  private final String content;
+
+  /** The template's file name. Required. */
+  private final String filename;
+
+  /** The last modified date. */
+  private final long lastModified;
+
+  /**
+   * Creates a new {@link StringTemplateSource}.
+   *
+   * @param filename The template's file name. Required.
+   * @param content The template's content. Required.
+   */
+  public StringTemplateSource(final String filename, final String content) {
+    this.content = notNull(content, "The content is required.");
+    this.filename = notNull(filename, "The filename is required.");
+    this.lastModified = content.hashCode();
+  }
+
+  @Override
+  public String content(final Charset charset) {
+    return content;
+  }
+
+  @Override
+  public String filename() {
+    return filename;
+  }
+
+  @Override
+  public long lastModified() {
+    return lastModified;
+  }
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+
+/**
+ * Strategy interface for loading resources from class path, file system, etc.
+ *
+ * <h3>Templates prefix and suffix</h3>
+ *
+ * <p>A <code>TemplateLoader</code> provides two important properties:
+ *
+ * <ul>
+ *   <li>prefix: useful for setting a default prefix where templates are stored.
+ *   <li>suffix: useful for setting a default suffix or file extension for your templates. Default
+ *       is: <code>'.hbs'</code>
+ * </ul>
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+public interface TemplateLoader {
+
+  /** The default view prefix. */
+  String DEFAULT_PREFIX = "/";
+
+  /** The default view suffix. */
+  String DEFAULT_SUFFIX = ".hbs";
+
+  /**
+   * Get a template source from location.
+   *
+   * @param location The location of the template source. Required.
+   * @return A new template source.
+   * @throws IOException If the template's source can't be resolved.
+   */
+  TemplateSource sourceAt(String location) throws IOException;
+
+  /**
+   * Resolve a relative location to an absolute location.
+   *
+   * @param location The candidate location.
+   * @return Resolve the uri to an absolute location.
+   */
+  String resolve(String location);
+
+  /**
+   * @return The prefix that gets prepended to view names when building a URI.
+   */
+  String getPrefix();
+
+  /**
+   * @return The suffix that gets appended to view names when building a URI.
+   */
+  String getSuffix();
+
+  /**
+   * Set the prefix that gets prepended to view names when building a URI.
+   *
+   * @param prefix The prefix that gets prepended to view names when building a URI.
+   */
+  void setPrefix(String prefix);
+
+  /**
+   * Set the suffix that gets appended to view names when building a URI.
+   *
+   * @param suffix The suffix that gets appended to view names when building a URI.
+   */
+  void setSuffix(String suffix);
+
+  /**
+   * Set the default charset.
+   *
+   * @param charset Charset.
+   */
+  void setCharset(Charset charset);
+
+  /**
+   * @return Charset.
+   */
+  Charset getCharset();
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import java.io.IOException;
+import java.nio.charset.Charset;
+
+/**
+ * The template source. Implementation of {@link TemplateSource} must implement <code>equals(Object)
+ * </code> and <code>hashCode()</code> methods. This two methods are the core of the cache system.
+ *
+ * @author edgar.espina
+ * @since 0.11.0
+ */
+public interface TemplateSource {
+
+  /**
+   * The template content.
+   *
+   * @param charset Charset to use.
+   * @return The template content.
+   * @throws IOException If the template can't read.
+   */
+  String content(Charset charset) throws IOException;
+
+  /**
+   * The file's name.
+   *
+   * @return The file's name.
+   */
+  String filename();
+
+  /**
+   * The last modified date.
+   *
+   * @return The last modified date.
+   */
+  long lastModified();
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.notEmpty;
+
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.net.URL;
+
+/**
+ * Strategy interface for loading resources (i.e class path or file system resources)
+ *
+ * <h3>Templates prefix and suffix</h3>
+ *
+ * <p>A <code>TemplateLoader</code> provides two important properties:
+ *
+ * <ul>
+ *   <li>prefix: useful for setting a default prefix where templates are stored.
+ *   <li>suffix: useful for setting a default suffix or file extension for your templates. Default
+ *       is: <code>'.hbs'</code>
+ * </ul>
+ *
+ * <p>Usage:
+ *
+ * <pre>
+ * TemplateLoader loader = new ClassPathTemplateLoader();
+ * loader.setPrefix("/templates");
+ * loader.setSuffix(".html");
+ * Handlebars handlebars = new Handlebars(loader);
+ *
+ * Template template = handlebars.compile("mytemplate");
+ *
+ * System.out.println(template.apply("Handlebars.java"));
+ * </pre>
+ *
+ * <p>The template loader resolve <code>mytemplate</code> to <code>/templates/mytemplate.html</code>
+ * and load it.
+ *
+ * @author edgar.espina
+ * @since 0.1.0
+ */
+public abstract class URLTemplateLoader extends AbstractTemplateLoader {
+
+  @Override
+  public TemplateSource sourceAt(final String uri) throws IOException {
+    notEmpty(uri, "The uri is required.");
+    String location = resolve(normalize(uri));
+    URL resource = getResource(location);
+    if (resource == null) {
+      throw new FileNotFoundException(location);
+    }
+    return new URLTemplateSource(location, resource);
+  }
+
+  /**
+   * Get a template resource for the given location.
+   *
+   * @param location The location of the template source. Required.
+   * @return A new template resource.
+   * @throws IOException If the url can't be resolved.
+   */
+  protected abstract URL getResource(String location) throws IOException;
+}
+/*
+ * Handlebars.java: https://github.com/jknack/handlebars.java
+ * Apache License Version 2.0 http://www.apache.org/licenses/LICENSE-2.0
+ * Copyright (c) 2012 Edgar Espina
+ */
+package com.github.jknack.handlebars.io;
+
+import static org.apache.commons.lang3.Validate.notEmpty;
+import static org.apache.commons.lang3.Validate.notNull;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.net.JarURLConnection;
+import java.net.URL;
+import java.net.URLConnection;
+import java.nio.charset.Charset;
+
+import com.github.jknack.handlebars.Handlebars;
+
+/**
+ * An {@link URL} {@link TemplateSource}.
+ *
+ * @author edgar.espina
+ * @since 0.11.0
+ */
+public class URLTemplateSource extends AbstractTemplateSource {
+
+  /** The resource. Required. */
+  private URL resource;
+
+  /** The last modified date. */
+  private Long lastModified;
+
+  /** The file's name. */
+  private String filename;
+
+  /**
+   * Creates a new {@link URLTemplateSource}.
+   *
+   * @param filename The file's name.
+   * @param resource The resource. Required.
+   */
+  public URLTemplateSource(final String filename, final URL resource) {
+    this.filename = notEmpty(filename, "The filename is required.");
+    this.resource = notNull(resource, "A resource is required.");
+  }
+
+  @Override
+  public String content(final Charset charset) throws IOException {
+    Reader reader = null;
+    final int bufferSize = 1024;
+    try {
+      reader = reader(charset);
+      char[] cbuf = new char[bufferSize];
+      StringBuilder sb = new StringBuilder(bufferSize);
+      int len;
+      while ((len = reader.read(cbuf, 0, bufferSize)) != -1) {
+        sb.append(cbuf, 0, len);
+      }
+      return sb.toString();
+    } finally {
+      if (reader != null) {
+        reader.close();
+      }
+    }
+  }
+
+  @Override
+  public String filename() {
+    return filename;
+  }
+
+  @Override
+  public long lastModified() {
+    synchronized (this) {
+      if (lastModified == null) {
+        lastModified = lastModified(resource);
+      }
+      return lastModified;
+    }
+  }
+
+  /**
+   * Open the stream under the URL.
+   *
+   * @param charset Charset.
+   * @return A reader.
+   * @throws IOException If the stream can't be opened.
+   */
+  protected Reader reader(final Charset charset) throws IOException {
+    return new InputStreamReader(resource.openStream(), charset);
+  }
+
+  /**
+   * Read the last modified date from a resource.
+   *
+   * @param resource The resource.
+   * @return The last modified date from a resource.
+   * @throws IOException
+   */
+  private long lastModified(final URL resource) {
+    URLConnection uc = null;
+    try {
+      uc = resource.openConnection();
+      if (uc instanceof JarURLConnection) {
+        URL jarURL = ((JarURLConnection) uc).getJarFileURL();
+        if (jarURL.getProtocol().equals("file")) {
+          uc = null;
+          String file = jarURL.getFile();
+          return new File(file).lastModified();
+        }
+      }
+      return uc.getLastModified();
+    } catch (IOException ex) {
+      Handlebars.warn("Can't get last modified date of: %s", resource);
+      return -1;
+    } finally {
+      try {
+        if (uc != null) {
+          // http://stackoverflow.com/questions/2057351/how-do-i-get-the-last-modification-time-of
+          // -a-java-resource
+          InputStream is = uc.getInputStream();
+          if (is != null) {
+            is.close();
+          }
+        }
+      } catch (IOException e) {
+        Handlebars.warn("Can't close: %s", resource);
+      }
+    }
+  }
+}

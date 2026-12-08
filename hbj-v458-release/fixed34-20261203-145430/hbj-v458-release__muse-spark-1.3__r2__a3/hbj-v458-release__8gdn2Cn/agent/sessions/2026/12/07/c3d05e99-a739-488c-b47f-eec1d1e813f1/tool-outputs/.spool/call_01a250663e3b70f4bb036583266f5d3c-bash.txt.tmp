@@ -1,0 +1,194 @@
+diff --git a/handlebars/src/main/java/com/github/jknack/handlebars/Context.java b/handlebars/src/main/java/com/github/jknack/handlebars/Context.java
+index 0973642..74c1add 100644
+--- a/handlebars/src/main/java/com/github/jknack/handlebars/Context.java
++++ b/handlebars/src/main/java/com/github/jknack/handlebars/Context.java
+@@ -725,11 +725,48 @@ public class Context {
+    * @param hash Partial hash.
+    * @return A new context.
+    */
++  @SuppressWarnings("unchecked")
+   public static Context newPartialContext(
+       final Context ctx, final String scope, final Map<String, Object> hash) {
++    String context = scope == null ? "this" : scope;
++    if (isThisOrParent(context)) {
++      // A partial called with `this` (or `..`, `../..`, ...) uses the resolved context
++      // directly: the parent chain of the call site is preserved, so `../name` inside the
++      // partial sees the caller's parent. Explicit params are merged on top of the inherited
++      // ones and iteration variables stay visible.
++      Context base = ctx;
++      String rest = context;
++      while ((rest.equals("..") || rest.startsWith("../")) && base.parent != null) {
++        base = base.parent;
++        rest = rest.equals("..") ? "this" : rest.substring("../".length());
++      }
++      Map<String, Object> merged = new HashMap<>();
++      if (base.extendedContext != null && base.extendedContext.model instanceof Map) {
++        merged.putAll((Map<String, Object>) base.extendedContext.model);
++      }
++      if (base.model instanceof Map) {
++        merged.putAll((Map<String, Object>) base.model);
++      }
++      if (hash != null) {
++        merged.putAll(hash);
++      }
++      Object model = "this".equals(rest) ? base.get("this") : base.get(rest);
++      Context parent = base.parent == null ? base : base.parent;
++      return new PartialCtx(parent, model, merged);
++    }
+     return new PartialCtx(ctx, ctx.get(scope), hash);
+   }
+ 
++  /**
++   * True for the <code>this</code> and parent (<code>..</code>, <code>../..</code>, ...) scopes.
++   *
++   * @param scope A partial scope.
++   * @return True for the <code>this</code> and parent scopes.
++   */
++  private static boolean isThisOrParent(final String scope) {
++    return "this".equals(scope) || "..".equals(scope) || scope.startsWith("../");
++  }
++
+   /**
+    * Creates a new root context.
+    *
+diff --git a/handlebars/src/main/java/com/github/jknack/handlebars/internal/Variable.java b/handlebars/src/main/java/com/github/jknack/handlebars/internal/Variable.java
+index 5ff1773..0d843c0 100644
+--- a/handlebars/src/main/java/com/github/jknack/handlebars/internal/Variable.java
++++ b/handlebars/src/main/java/com/github/jknack/handlebars/internal/Variable.java
+@@ -73,6 +73,9 @@ class Variable extends HelperResolver {
+   /** Empty var. */
+   private Template emptyVar;
+ 
++  /** The exact source text of this tag, if known. */
++  private String verbatim;
++
+   /**
+    * Creates a new {@link Variable}.
+    *
+@@ -137,45 +140,63 @@ class Variable extends HelperResolver {
+   public Object value(final Context scope, final Writer writer) throws IOException {
+     boolean blockParam = scope.isBlockParams() && noArg;
+     if (helper != null && !blockParam) {
+-      Options options =
+-          new Options(
+-              handlebars,
+-              name,
+-              type,
+-              scope,
+-              emptyVar,
+-              Template.EMPTY,
+-              params(scope),
+-              hash(scope),
+-              BPARAMS,
+-              writer);
+-      options.data(Context.PARAM_SIZE, this.params.size());
+-      return helper.apply(determineContext(scope), options);
+-    } else {
+-      Object value = scope.get(path);
+-      if (value == null) {
+-        if (missing != null) {
+-          Options options =
+-              new Options(
+-                  handlebars,
+-                  name,
+-                  type,
+-                  scope,
+-                  emptyVar,
+-                  Template.EMPTY,
+-                  params(scope),
+-                  hash(scope),
+-                  BPARAMS,
+-                  writer);
+-          options.data(Context.PARAM_SIZE, this.params.size());
+-          value = missing.apply(determineContext(scope), options);
+-        }
+-      }
+-      if (value instanceof Lambda) {
+-        value = Lambdas.merge(handlebars, (Lambda<Object, Object>) value, scope, this);
++      return applyHelper(scope, writer);
++    }
++    Object value = scope.get(path);
++    if (value == null && helper != null) {
++      // A helper used without arguments inside a block with block params (like {{#each}} with
++      // `as |item|`) is shadowed by the block scope. Fall back to the helper when the scope
++      // has no value for it.
++      return applyHelper(scope, writer);
++    }
++    if (value == null) {
++      if (missing != null && helper == null) {
++        Options options = newOptions(scope, writer);
++        value = missing.apply(determineContext(scope), options);
+       }
+-      return value;
+     }
++    if (value instanceof Lambda) {
++      value = Lambdas.merge(handlebars, (Lambda<Object, Object>) value, scope, this);
++    }
++    return value;
++  }
++
++  /**
++   * Apply the helper to the current scope.
++   *
++   * @param scope Template scope.
++   * @param writer Writer.
++   * @return Resulting value.
++   * @throws IOException If something goes wrong.
++   */
++  private Object applyHelper(final Context scope, final Writer writer) throws IOException {
++    Options options = newOptions(scope, writer);
++    return helper.apply(determineContext(scope), options);
++  }
++
++  /**
++   * Creates the {@link Options} for a helper invocation.
++   *
++   * @param scope Template scope.
++   * @param writer Writer.
++   * @return New options.
++   * @throws IOException If something goes wrong.
++   */
++  private Options newOptions(final Context scope, final Writer writer) throws IOException {
++    Options options =
++        new Options(
++            handlebars,
++            name,
++            type,
++            scope,
++            emptyVar,
++            Template.EMPTY,
++            params(scope),
++            hash(scope),
++            BPARAMS,
++            writer);
++    options.data(Context.PARAM_SIZE, this.params.size());
++    return options;
+   }
+ 
+   /**
+@@ -229,6 +250,9 @@ class Variable extends HelperResolver {
+ 
+   @Override
+   public String text() {
++    if (verbatim != null) {
++      return verbatim;
++    }
+     StringBuilder buffer = new StringBuilder();
+     buffer.append(startDelimiter).append(suffix()).append(name);
+     String params = paramsToString(this.params);
+@@ -288,4 +312,15 @@ class Variable extends HelperResolver {
+   public String endDelimiter() {
+     return endDelimiter;
+   }
++
++  /**
++   * Set the exact source text of this tag.
++   *
++   * @param verbatim The exact source text.
++   * @return This variable.
++   */
++  public Variable verbatim(final String verbatim) {
++    this.verbatim = verbatim;
++    return this;
++  }
+ }

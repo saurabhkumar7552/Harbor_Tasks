@@ -1,0 +1,76 @@
+    if (!isHelper
+        && qualifier.size() > 0
+        && "with".equals(qualifier.getLast())
+        && !varName.startsWith(".")) {
+      // HACK to qualified 'with' in order to improve handlebars.js compatibility
+      if (paramStack.size() > 0) {
+        String scope = paramStack.getLast();
+        if (varName.equals(scope) || varName.startsWith(scope + ".")) {
+          varName = "this." + varName;
+        }
+      }
+    }
+    String[] parts = StringUtils.splitByWholeSeparator(varName, "./");
+    // TODO: try to catch this with ANTLR...
+    // foo.0 isn't allowed, it must be foo.0.
+    if (parts.length > 0
+        && NumberUtils.isCreatable(parts[parts.length - 1])
+        && !varName.endsWith(".")) {
+      String evidence = varName;
+      String reason = "found: " + varName + ", expecting: " + varName + ".";
+      String message =
+          source.filename() + ":" + name.getLine() + ":" + name.getChannel() + ": " + reason + "\n";
+      throw new HandlebarsException(
+          new HandlebarsError(
+              source.filename(),
+              name.getLine(),
+              name.getCharPositionInLine(),
+              reason,
+              evidence,
+              message));
+    }
+    if (decorator) {
+      Decorator dec = handlebars.decorator(varName);
+      if (dec == null) {
+        reportError(
+            null,
+            name.getLine(),
+            name.getCharPositionInLine(),
+            "could not find decorator: '" + varName + "'");
+      }
+    } else {
+      Helper<Object> helper = handlebars.helper(varName);
+      if (helper == null && isHelper) {
+        Helper<Object> helperMissing = handlebars.helper(HelperRegistry.HELPER_MISSING);
+        if (helperMissing == null) {
+          reportError(
+              null,
+              name.getLine(),
+              name.getCharPositionInLine(),
+              "could not find helper: '" + varName + "'");
+        }
+      }
+    }
+    Variable var =
+        decorator
+            ? new VarDecorator(handlebars, varName, TagType.STAR_VAR, params, hash, level == 0)
+            : new Variable(handlebars, varName, varType, params, hash);
+    var.startDelimiter(startDelimiter)
+        .endDelimiter(endDelimiter)
+        .filename(source.filename())
+        .position(name.getLine(), name.getCharPositionInLine());
+    return var;
+  }
+
+  /**
+   * Build a hash.
+   *
+   * @param ctx The hash context.
+   * @return A new hash.
+   */
+  private Map<String, Param> hash(final List<HashContext> ctx) {
+    if (ctx == null || ctx.size() == 0) {
+      return Collections.emptyMap();
+    }
+    Map<String, Param> result = new LinkedHashMap<>();
+    for (HashContext hc : ctx) {

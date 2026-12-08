@@ -1,0 +1,120 @@
+-    return Handlebars.Utils.isEmpty(value);
++    return Handlebars.Utils.isEmpty(value, Boolean.TRUE.equals(hash.get("includeZero")));
+-    if (Handlebars.Utils.javaVersion14) {
+-      return unmodifiableList(
+-          asList(
+-              MapValueResolver.INSTANCE,
+-              JavaBeanValueResolver.INSTANCE,
+-              MethodValueResolver.INSTANCE));
+-    }
+-    return unmodifiableList(asList(MapValueResolver.INSTANCE, JavaBeanValueResolver.INSTANCE));
++    return unmodifiableList(
++        asList(
++            MapValueResolver.INSTANCE,
++            JavaBeanValueResolver.INSTANCE,
++            MethodValueResolver.INSTANCE));
++import java.math.BigDecimal;
++import java.math.BigInteger;
+-  protected int cmp(final Object a, final Object b) {
++  public int cmp(final Object a, final Object b) {
++    if (a instanceof Number && b instanceof Number) {
++      // compare numbers exactly, without rounding them to double.
++      return compareNumbers((Number) a, (Number) b);
++    }
+-  protected boolean eq(final Object a, final Object b) {
++  public boolean eq(final Object a, final Object b) {
+-        // int vs double: 2 vs 2.0
+-        return ((Number) a).doubleValue() == ((Number) b).doubleValue();
++        // int vs double: 2 vs 2.0, compare them exactly, without rounding them to double.
++        return compareNumbers((Number) a, (Number) b) == 0;
++  /**
++   * Compare two numbers exactly, without rounding them to {@code double}.
++   *
++   * @param a First number.
++   * @param b Second number.
++   * @return Zero when equals, as in {@link Comparable#compareTo(Object)}.
++   */
++  private int compareNumbers(final Number a, final Number b) {
++    BigDecimal x = toBigDecimal(a);
++    BigDecimal y = toBigDecimal(b);
++    if (x != null && y != null) {
++      return x.compareTo(y);
++    }
++    return Double.compare(a.doubleValue(), b.doubleValue());
++  }
++
++  /**
++   * Convert a number to a {@link BigDecimal} without losing precision.
++   *
++   * @param number A number.
++   * @return A big decimal or null when the number has no exact decimal representation (NaN or
++   *     infinite).
++   */
++  private BigDecimal toBigDecimal(final Number number) {
++    if (number instanceof BigDecimal) {
++      return (BigDecimal) number;
++    }
++    if (number instanceof BigInteger) {
++      return new BigDecimal((BigInteger) number);
++    }
++    if (number instanceof Long
++        || number instanceof Integer
++        || number instanceof Short
++        || number instanceof Byte) {
++      return BigDecimal.valueOf(number.longValue());
++    }
++    if (number instanceof Double || number instanceof Float) {
++      double value = number.doubleValue();
++      if (Double.isNaN(value) || Double.isInfinite(value)) {
++        return null;
++      }
++      return BigDecimal.valueOf(value);
++    }
++    try {
++      return new BigDecimal(number.toString());
++    } catch (NumberFormatException ex) {
++      return null;
++    }
++  }
++
++    Object key = options.param(0);
++    if (key == null) {
++      return context;
++    }
+-    Object lookup = ctx.get(options.param(0).toString());
++    Object lookup = ctx.get(key.toString());
++import java.lang.reflect.Array;
+-        return prefix + StringUtils.join((Object[]) context, (String) separator) + suffix;
++        int length = Array.getLength(context);
++        Object[] values = new Object[length];
++        for (int i = 0; i < length; i++) {
++          values[i] = Array.get(context, i);
++        }
++        return prefix + StringUtils.join(values, (String) separator) + suffix;
+-      if (options.params.length == 0) {
++      String format = options.param(0, options.hash("format"));
++      if (format == null) {
+-      isTrue(
+-          options.params[0] instanceof String, "found '%s', expected 'string'", options.params[0]);
+-      String format = options.param(0);
+-      String localeStr = options.param(1, Locale.getDefault().toString());
+-      Locale locale = LocaleUtils.toLocale(localeStr);
++      isTrue(format instanceof String, "found '%s', expected 'string'", format);
++      Object localeOption = options.params.length > 1 ? options.params[1] : options.hash("locale");
++      Locale locale = toLocale(localeOption);
++
++    /**
++     * Convert a locale option to a {@link Locale}. Language tags (like <code>pt-BR</code>) are
++     * resolved with {@link Locale#forLanguageTag(String)}.
++     *
++     * @param localeOption A locale, a locale name or null.
++     * @return A locale, never null.
++     */
++    private Locale toLocale(final Object localeOption) {
++      if (localeOption == null) {
++        return Locale.getDefault();
++      }
++      if (localeOption instanceof Locale) {
++        return (Locale) localeOption;
++      }
++      String localeStr = localeOption.toString();
