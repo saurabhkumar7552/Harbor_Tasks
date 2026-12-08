@@ -1,0 +1,85 @@
+1913:    | Pexp_ifthenelse _ | Pexp_let _ | Pexp_match _ | Pexp_sequence _
+2033:      | Pexp_function _ | Pexp_match _ | Pexp_try _ | Pexp_beginend _
+2812:  | Pexp_match (e0, cs, infix_ext_attrs) ->
+3121:  | Pexp_match _ | Pexp_try _ | Pexp_function _ | Pexp_ifthenelse _ ->
+          ( Params.Exp.wrap c.conf ~parens ~disambiguate:(not outer_parens)
+              (hvbox 2
+                 ( hvbox 0
+                     ( fmt_infix_ext_attrs c
+                         ~pro:(hvbox 0 (pro_inner $ str "try"))
+                         infix_ext_attrs
+                     $ break 1 2
+                     $ fmt_expression c (sub_exp ~ctx e0) )
+                 $ break 1 (-2)
+                 $ hvbox 0
+                     ( hvbox 0
+                         ( str "with" $ space_break $ leading_cmt
+                         $ hvbox 0
+                             ( fmt_pattern c ~pro:(if_newline "| ")
+                                 (sub_pat ~ctx pc_lhs)
+                             $ opt pc_guard (fun g ->
+                                 space_break $ str "when "
+                                 $ fmt_expression c (sub_exp ~ctx g) )
+                             $ space_break $ str "->"
+                             $ fmt_if parens_here (str " (") ) )
+                     $ break 1 2
+                     $ cbox 0
+                         (fmt_expression c ?parens:parens_for_exp xpc_rhs) )
+                 $ fmt_if parens_here
+                     ( match
+                         c.conf.fmt_opts.indicate_multiline_delimiters.v
+                       with
+                     | `No -> str ")"
+                     | `Space -> str " )"
+                     | `Closing_on_separate_line -> break 1000 (-2) $ str ")"
+                     ) ) )
+          $ fmt_atrs )
+  | Pexp_match (e0, cs, infix_ext_attrs) ->
+      fmt_match c ?eol ~loc:pexp_loc ~pro ~parens ~infix_ext_attrs ctx xexp
+        cs e0 (str "match")
+  | Pexp_try (e0, cs, infix_ext_attrs) ->
+      fmt_match c ?eol ~loc:pexp_loc ~pro ~parens ~infix_ext_attrs ctx xexp
+        cs e0 (str "try")
+  | Pexp_pack (me, pt, infix_ext_attrs) ->
+      let outer_pro = pro in
+      let outer_parens = parens && has_attr in
+      let blk = fmt_module_expr c (sub_mod ~ctx me) in
+      let align = Params.Align.module_pack c.conf ~me in
+      let opn_paren =
+        match c.conf.fmt_opts.indicate_multiline_delimiters.v with
+        | `No | `Closing_on_separate_line -> str "("
+        | `Space ->
+            let level =
+              if Option.is_none pt then 1
+              else if Option.is_some blk.opn then 3
+              else 2
+            in
+            fits_breaks ~level "(" "( "
+      and cls_paren = closing_paren c ~offset:(-2) in
+      let pro =
+        fmt_if (not align) opn_paren
+        $ fmt_infix_ext_attrs c ~pro:(str "module") infix_ext_attrs
+        $ char ' '
+      (* todo: with a long list of infix attrs, no break could be ugly. *)
+      and epi = cls_paren in
+      let fmt_mod m =
+        match pt with
+        | Some {ppt_path= id; ppt_cstrs= cnstrs; ppt_attrs= attrs; ppt_loc}
+          ->
+            Cmts.fmt c ppt_loc
+            @@ hvbox 2
+                 ( hovbox 0
+                     (m $ space_break $ str ": " $ fmt_longident_loc c id)
+                 $ fmt_package_type c ctx cnstrs
+                 $ fmt_attributes c attrs )
+        | None -> m
+      in
+      outer_pro
+      $ hvbox 0
+          (Params.parens_if outer_parens c.conf
+             ( fmt_if align opn_paren
+             $ compose_module ~pro ~epi blk ~f:fmt_mod
+             $ fmt_atrs ) )
+  | Pexp_record (flds, default) ->
+      let fmt_field (lid, tc, exp) =
+        let typ1, typ2 =

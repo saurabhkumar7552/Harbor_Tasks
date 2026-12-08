@@ -1,0 +1,36 @@
+              Parse_error.should_begin_on_its_own_line
+                ~what:(Token.describe token) location
+              |> add_warning input;
+
+            junk input;
+
+            match tag with
+            | (`Author s | `Since s | `Version s | `Canonical s) as tag ->
+                let s = String.trim s in
+                if s = "" then
+                  Parse_error.should_not_be_empty ~what:(Token.describe token)
+                    location
+                  |> add_warning input;
+                let tag =
+                  match tag with
+                  | `Author _ -> `Author s
+                  | `Since _ -> `Since s
+                  | `Version _ -> `Version s
+                  | `Canonical _ ->
+                      (* TODO The location is only approximate, as we need lexer
+                         cooperation to get the real location. *)
+                      let r_location =
+                        Loc.nudge_start (String.length "@canonical ") location
+                      in
+                      `Canonical (Loc.at r_location s)
+                in
+
+                let tag = Loc.at location (`Tag tag) in
+                consume_block_elements `After_text (tag :: acc)
+            | (`Deprecated | `Return | `Children_order | `Short_title) as tag ->
+                let content, _stream_head, where_in_line =
+                  block_element_list (In_implicitly_ended `Tag)
+                    ~parent_markup:token input
+                in
+                let tag =
+                  match tag with

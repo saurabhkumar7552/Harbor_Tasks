@@ -1,0 +1,140 @@
+lib/Fmt_ast.ml:25:  ; fmt_code: Fmt_odoc.fmt_code }
+lib/Fmt_ast.ml:30:  let fmt_before c = fmt_before c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:32:  let fmt_within c = fmt_within c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:34:  let fmt_after c = fmt_after c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:49:    let fmt_before c = Toplevel.fmt_before c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:51:    let fmt_after c = Toplevel.fmt_after c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:435:  and fmt_code = c.fmt_code in
+lib/Fmt_ast.ml:436:  let doc = Fmt_odoc.fmt_parsed c.conf ~fmt_code ~offset ~input parsed in
+lib/Fmt_ast.ml:5235:let fmt_file (type a) ~ctx ~fmt_code ~debug (fragment : a Extended_ast.t)
+lib/Fmt_ast.ml:5237:  let c = {source; cmts; conf; debug; fmt_code} in
+lib/Fmt_ast.ml:5255:      Fmt_odoc.fmt_ast c.conf ~fmt_code:c.fmt_code d
+lib/Fmt_ast.ml:5258:    ~set_margin:set_margin_p ~fmt_code =
+lib/Fmt_ast.ml:5263:    $ fmt_file ~ctx ~debug ast_kind source cmts conf ast ~fmt_code
+lib/Fmt_ast.ml:5267:let fmt_code ~debug =
+lib/Fmt_ast.ml:5268:  let rec fmt_code (conf : Conf.t) ~offset ~set_margin s =
+lib/Fmt_ast.ml:5283:          ~fmt_code
+lib/Fmt_ast.ml:5286:          ~set_margin ~fmt_code
+lib/Fmt_ast.ml:5296:  fmt_code
+lib/Fmt_ast.ml:5302:  let fmt_code = fmt_code ~debug in
+lib/Fmt_ast.ml:5303:  fmt_file ~ctx:Top ~fmt_code ~debug fragment source cmts conf l
+(**************************************************************************)
+(*                                                                        *)
+(*                              OCamlFormat                               *)
+(*                                                                        *)
+(*            Copyright (c) Facebook, Inc. and its affiliates.            *)
+(*                                                                        *)
+(*      This source code is licensed under the MIT license found in       *)
+(*      the LICENSE file in the root directory of this source tree.       *)
+(*                                                                        *)
+(**************************************************************************)
+
+module Ast = Ocamlformat_odoc_parser.Ast
+module Odoc_parser = Ocamlformat_odoc_parser.Odoc_parser
+
+let parse ~loc text =
+  let location = loc.Location.loc_start in
+  let location =
+    { location with
+      pos_cnum= location.pos_cnum + 3 (* Length of comment opening *) }
+  in
+  let v = Odoc_parser.parse_comment ~location ~text in
+  match Odoc_parser.warnings v with
+  | [] -> Ok (Odoc_parser.ast v)
+  | warnings -> Error warnings
+
+let parse_file location text =
+  Odoc_parser.ast (Odoc_parser.parse_comment ~location ~text)
+
+let warn fmt warning =
+  Format.fprintf fmt "Warning: Invalid documentation comment:@,%s\n%!"
+    (Odoc_parser.Warning.to_string warning)
+
+let is_tag_only =
+  List.for_all ~f:(function
+    | {Odoc_parser.Loc.value= `Tag _; _} -> true
+    | _ -> false )
+
+type norm_conf = {normalize_code: string -> string}
+
+let normalize_text s =
+  (* normalize consecutive whitespace chars to a single space *)
+  String.concat ~sep:" "
+    (List.filter ~f:(Fn.non String.is_empty)
+       (String.split_on_chars s ~on:['\t'; '\n'; '\011'; '\012'; '\r'; ' ']) )
+
+let list f fmt l =
+  let pp_sep fmt () = Format.fprintf fmt "" in
+  Format.pp_print_list ~pp_sep f fmt l
+
+let str fmt s = Format.fprintf fmt "%s" (normalize_text s)
+
+let ign_loc f fmt with_loc = f fmt with_loc.Odoc_parser.Loc.value
+
+let fpf = Format.fprintf
+
+let odoc_reference = ign_loc str
+
+let option f fmt = function Some v -> f fmt v | None -> ()
+
+let odoc_style fmt = function
+  | `Bold -> fpf fmt "Bold"
+  | `Italic -> fpf fmt "Italic"
+  | `Emphasis -> fpf fmt "Emphasis"
+  | `Superscript -> fpf fmt "Superscript"
+  | `Subscript -> fpf fmt "Subscript"
+
+let rec odoc_inline_element fmt = function
+  | `Space _ -> ()
+  | `Word txt ->
+      (* Ignore backspace changes *)
+      let txt =
+        String.filter txt ~f:(function '\\' -> false | _ -> true)
+      in
+      fpf fmt "Word(%a)" str txt
+  | `Code_span txt -> fpf fmt "Code_span(%a)" str txt
+  | `Math_span txt -> fpf fmt "Math_span(%a)" str txt
+  | `Raw_markup (Some lang, txt) -> fpf fmt "Raw_markup(%s,%a)" lang str txt
+  | `Raw_markup (None, txt) -> fpf fmt "Raw_markup(%a)" str txt
+  | `Styled (style, elems) ->
+      fpf fmt "Styled(%a,%a)" odoc_style style odoc_inline_elements elems
+  | `Reference (_kind, ref, content) ->
+      fpf fmt "Reference(%a,%a)" odoc_reference ref odoc_inline_elements
+        content
+  | `Link (txt, content) ->
+      fpf fmt "Link(%a,%a)" str txt odoc_inline_elements content
+
+and odoc_inline_elements fmt elems =
+  list (ign_loc odoc_inline_element) fmt elems
+
+let light_heavy_to_string = function `Light -> "Light" | `Heavy -> "Heavy"
+
+let alignment_to_string = function
+  | `Left -> "Left"
+  | `Right -> "Right"
+  | `Center -> "Center"
+
+let header_data_to_string = function `Header -> "Header" | `Data -> "Data"
+
+let media_to_string = function
+  | `Audio -> "Audio"
+  | `Video -> "Video"
+  | `Image -> "Image"
+
+let fmt_media_href fmt = function
+  | `Reference s -> fpf fmt "Reference(%s)" s
+  | `Link s -> fpf fmt "Link(%s)" s
+
+let rec odoc_nestable_block_element c fmt : Ast.nestable_block_element -> _ =
+  function
+  | `Paragraph elms -> fpf fmt "Paragraph(%a)" odoc_inline_elements elms
+  | `Code_block (b : Ast.code_block) ->
+      let fmt_metadata fmt (m : Ast.code_block_meta) =
+        fpf fmt "(%a, %a)" (ign_loc str) m.language
+          (option (ign_loc str))
+          m.tags
+      in
+      let fmt_content =
+        ign_loc (fun fmt s -> str fmt (c.normalize_code s))
+      in
+      let fmt_output =

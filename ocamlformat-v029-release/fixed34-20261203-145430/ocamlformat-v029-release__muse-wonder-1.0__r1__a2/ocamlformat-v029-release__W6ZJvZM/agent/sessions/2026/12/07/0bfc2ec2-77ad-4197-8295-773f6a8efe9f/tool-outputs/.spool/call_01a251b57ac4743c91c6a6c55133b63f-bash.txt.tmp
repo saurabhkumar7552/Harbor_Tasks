@@ -1,0 +1,96 @@
+        hvbox 0
+          (pro $ hvbox (-1) (space_break $ formatted) $ space_break $ epi)
+    | Error _ -> Verbatim.fmt ~pro ~epi code
+end
+
+module Doc = struct
+  let fmt ~pro ~epi ~fmt_code conf ~loc txt ~offset =
+    (* Whether the doc starts and ends with an empty line. *)
+    let pre_nl, trail_nl =
+      let lines = String.split ~on:'\n' txt in
+      match lines with
+      | [] | [_] -> (false, false)
+      | h :: _ ->
+          let l = List.last_exn lines in
+          (is_only_whitespaces h, is_only_whitespaces l)
+    in
+    let force_trailing_space =
+      String.length txt > 1 && String.ends_with_whitespace txt
+    in
+    let txt = if pre_nl then String.lstrip txt else txt in
+    let txt = if trail_nl then String.rstrip txt else txt in
+    let parsed = Docstring.parse ~loc txt in
+    (* Disable warnings when parsing of code blocks fails. *)
+    let quiet = Conf_t.Elt.make true `Default in
+    let conf = {conf with Conf.opr_opts= {conf.Conf.opr_opts with quiet}} in
+    let open Fmt in
+    let trailing_space =
+      if (not trail_nl) && force_trailing_space then str " " else noop
+    in
+    let doc =
+      Fmt_odoc.fmt_parsed conf ~trailing_space ~fmt_code ~input:txt ~offset
+        parsed
+    in
+    hvbox 2
+      ( pro
+      $ fmt_if pre_nl (break 1000 1)
+      $ doc
+      $ fmt_if trail_nl (break 1000 (-2))
+      $ epi )
+end
+
+let fmt_cmt (conf : Conf.t) cmt ~fmt_code =
+  let open Fmt in
+  let decoded = Cmt.decode cmt in
+  (* TODO: Offset should be computed from location. *)
+  let offset = 2 + String.length decoded.prefix in
+  let pro = str "(*" $ str decoded.prefix
+  and epi = str decoded.suffix $ str "*)" in
+  let fmt_doc txt =
+    Doc.fmt ~pro ~epi ~fmt_code conf ~loc:(Cmt.loc cmt) txt ~offset
+  in
+  match decoded.kind with
+  | Verbatim txt -> Verbatim.fmt ~pro ~epi txt
+  | Doc txt -> fmt_doc txt
+  | Normal txt ->
+      if
+        conf.fmt_opts.ocp_indent_compat.v && conf.fmt_opts.parse_docstrings.v
+      then fmt_doc txt
+      else if conf.fmt_opts.wrap_comments.v then Wrapped.fmt ~pro ~epi txt
+      else Unwrapped.fmt ~pro ~epi txt
+  | Code code -> Cinaps.fmt ~pro ~epi ~fmt_code conf ~offset code
+  | Asterisk_prefixed lines -> Asterisk_prefixed.fmt ~pro ~epi lines
+
+let fmt_cmts_aux t (conf : Conf.t) cmts ~fmt_code pos =
+  let open Fmt in
+  let groups = List.group cmts ~break:(break_comment_group t.source) in
+  vbox 0 ~name:"cmts"
+    (list_pn groups (fun ~prev:_ group ~next ->
+         ( match group with
+           | [] -> impossible "previous match"
+           | [cmt] ->
+               let break =
+                 fmt_if
+                   ( conf.fmt_opts.ocp_indent_compat.v
+                   && Poly.(pos = Cmt.After)
+                   && String.contains (Cmt.txt cmt) '\n' )
+                   (break_unless_newline 1000 0)
+               in
+               break $ fmt_cmt conf cmt ~fmt_code
+           | group ->
+               list group force_break (fun cmt ->
+                   wrap (str "(*") (str "*)") (str (Cmt.txt cmt)) ) )
+         $
+         match next with
+         | Some (next :: _) ->
+             let last = List.last_exn group in
+             fmt_if
+               (Location.line_difference (Cmt.loc last) (Cmt.loc next) > 1)
+               (str "\n")
+             $ space_break
+         | _ -> noop ) )
+
+(** Format comments for loc. *)
+let fmt_cmts t conf ~fmt_code ?pro ?epi ?(eol = Fmt.break 1000 0)
+    ?(adj = eol) found loc pos =
+  let open Fmt in

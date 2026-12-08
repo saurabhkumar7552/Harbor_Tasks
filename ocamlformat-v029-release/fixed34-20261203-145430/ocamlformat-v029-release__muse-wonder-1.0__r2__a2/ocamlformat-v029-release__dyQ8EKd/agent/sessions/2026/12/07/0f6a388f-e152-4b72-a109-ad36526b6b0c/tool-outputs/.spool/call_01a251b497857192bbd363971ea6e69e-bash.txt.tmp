@@ -1,0 +1,67 @@
+195:  | "{video!" -> `Simple_media (`Reference target, `Video)
+196:  | "{video:" -> `Simple_media (`Link target, `Video)
+205:       | "{{video!" -> `Reference target, `Video
+206:       | "{{video:" -> `Link target, `Video
+233:let emit_verbatim input start_offset buffer =
+239:  emit input (`Verbatim t) ~start_offset
+291:  | "{video!" | "{{video!" | "{video:" | "{{video:"
+478:  | "{v"
+749:      emit_verbatim input start_offset buffer }
+763:            ~in_what:(Token.describe (`Verbatim "")))
+771:      emit_verbatim input start_offset buffer }
+
+  | "{!modules:" ([^ '}']* as modules) '}'
+    { emit input (`Modules modules) }
+
+  | (media_start as start)
+    {
+      let start_offset = Lexing.lexeme_start lexbuf in
+      let target =
+        reference_content input start start_offset (Buffer.create 16) lexbuf
+      in
+      let token = reference_token media start target input lexbuf in
+      emit ~start_offset input token }
+
+  | "{["
+    { code_block false (Lexing.lexeme_start lexbuf) (Lexing.lexeme_end lexbuf) None (Buffer.create 256) "" input lexbuf }
+
+  | (("{" (delim_char* as delim) "@" horizontal_space*) as prefix) (language_tag_char+ as lang_tag_)
+    {
+      let start_offset = Lexing.lexeme_start lexbuf in
+      let lang_tag =
+        with_location_adjustments ~adjust_start_by:prefix (fun _ -> Loc.at) input lang_tag_
+      in
+      let emit_truncated_code_block () =
+        let empty_content = with_location_adjustments (fun _ -> Loc.at) input "" in
+        emit ~start_offset input (`Code_block (Some (lang_tag, None), delim, empty_content, false))
+      in
+      (* Disallow result block sections for code blocks without a delimiter.
+         This avoids the surprising parsing of '][' ending the code block. *)
+      let allow_result_block = delim <> "" in
+      let code_block_with_metadata metadata =
+        let content_offset = Lexing.lexeme_end lexbuf in
+        let metadata = Some (lang_tag, metadata) in
+        let prefix = Buffer.create 256 in
+        code_block allow_result_block start_offset content_offset metadata
+          prefix delim input lexbuf
+      in
+      match code_block_metadata_tail input lexbuf with
+      | `Ok metadata -> code_block_with_metadata metadata
+      | `Eof ->
+          warning input ~start_offset Parse_error.truncated_code_block_meta;
+          emit_truncated_code_block ()
+      | `Invalid_char c ->
+          warning input ~start_offset
+            (Parse_error.language_tag_invalid_char lang_tag_ c);
+          code_block_with_metadata None
+    }
+
+  | "{@" horizontal_space* '['
+    {
+      warning input Parse_error.no_language_tag_in_meta;
+      code_block false (Lexing.lexeme_start lexbuf) (Lexing.lexeme_end lexbuf) None (Buffer.create 256) "" input lexbuf
+    }
+
+  | "{v"
+    { verbatim
+        (Buffer.create 1024) None (Lexing.lexeme_start lexbuf) input lexbuf }

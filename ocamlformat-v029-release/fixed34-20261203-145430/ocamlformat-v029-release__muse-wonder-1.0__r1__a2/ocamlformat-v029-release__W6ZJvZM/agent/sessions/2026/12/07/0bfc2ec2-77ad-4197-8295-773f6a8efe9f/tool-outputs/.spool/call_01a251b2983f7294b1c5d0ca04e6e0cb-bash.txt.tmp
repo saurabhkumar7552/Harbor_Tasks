@@ -1,0 +1,85 @@
+lib/Cmts.ml:304:let relocate (t : t) ~src ~before ~after =
+lib/Cmts.ml:324:let relocate_cmts_before (t : t) ~src ~sep ~dst =
+lib/Cmts.ml:331:let relocate_pattern_matching_cmts (t : t) src tok ~whole_loc ~matched_loc =
+lib/Cmts.ml:339:let relocate_ext_cmts (t : t) src (_pre, pld) ~whole_loc =
+lib/Cmts.ml:363:let relocate_wrongfully_attached_cmts t src exp =
+lib/Cmts.mli:34:val relocate :
+lib/Cmts.mli:40:val relocate_wrongfully_attached_cmts :
+let relocate (t : t) ~src ~before ~after =
+  if t.debug then
+    Format.eprintf "relocate %a to %a and %a@\n%!" Location.fmt src
+      Location.fmt before Location.fmt after ;
+  let merge_and_sort x y =
+    List.rev_append x y
+    |> List.sort ~compare:(Comparable.lift Location.compare_start ~f:Cmt.loc)
+  in
+  update_cmts t `Before
+    ~f:(Multimap.update_multi ~src ~dst:before ~f:merge_and_sort) ;
+  update_cmts t `After
+    ~f:(Multimap.update_multi ~src ~dst:after ~f:merge_and_sort) ;
+  update_cmts t `Within
+    ~f:(Multimap.update_multi ~src ~dst:after ~f:merge_and_sort) ;
+  if t.debug then
+    update_remaining t ~f:(fun s ->
+        let s = Set.remove s src in
+        let s = Set.add s after in
+        Set.add s before )
+
+let relocate_cmts_before (t : t) ~src ~sep ~dst =
+  let f map =
+    Multimap.partition_multi map ~src ~dst ~f:(fun cmt ->
+        Location.compare_end (Cmt.loc cmt) sep < 0 )
+  in
+  update_cmts t `Before ~f ; update_cmts t `Within ~f
+let relocate_pattern_matching_cmts (t : t) src tok ~whole_loc ~matched_loc =
+  if not (whole_loc.Location.loc_ghost || matched_loc.Location.loc_ghost)
+  then
+    let kwd_loc =
+      Option.value_exn (Source.loc_of_first_token_at src whole_loc tok)
+    in
+    relocate_cmts_before t ~src:matched_loc ~sep:kwd_loc ~dst:whole_loc
+
+let relocate_ext_cmts (t : t) src (_pre, pld) ~whole_loc =
+  let open Extended_ast in
+  match pld with
+  | PStr
+      [ { pstr_desc=
+            Pstr_eval
+              ( { pexp_desc= Pexp_constant {pconst_desc= Pconst_string _; _}
+                ; pexp_loc= _
+                ; pexp_loc_stack= _
+                ; pexp_attributes= _ }
+              , [] )
+        ; pstr_loc } ]
+    when Source.is_quoted_string src pstr_loc ->
+      ()
+  | PStr [{pstr_desc= Pstr_eval _; pstr_loc; _}] ->
+      let kwd_loc =
+        match Source.loc_of_first_token_at src whole_loc LBRACKETPERCENT with
+        | Some _ as o -> o
+let relocate_wrongfully_attached_cmts t src exp =
+  let open Extended_ast in
+  match exp.pexp_desc with
+  | Pexp_match (e0, _, _) ->
+      relocate_pattern_matching_cmts t src Parser.MATCH
+        ~whole_loc:exp.pexp_loc ~matched_loc:e0.pexp_loc
+  | Pexp_try (e0, _, _) ->
+      relocate_pattern_matching_cmts t src Parser.TRY ~whole_loc:exp.pexp_loc
+        ~matched_loc:e0.pexp_loc
+  | Pexp_extension ext -> relocate_ext_cmts t src ext ~whole_loc:exp.pexp_loc
+  | _ -> ()
+
+(** Initialize global state and place comments. *)
+let init fragment ~debug source asts comments_n_docstrings =
+  let t =
+    { debug
+    ; cmts_before= Map.empty (module Location)
+    ; cmts_after= Map.empty (module Location)
+    ; cmts_within= Map.empty (module Location)
+    ; source
+    ; remaining= Set.empty (module Location)
+    ; layout_cache= Layout_cache.create () }
+  in
+  let comments =
+    Normalize_extended_ast.dedup_cmts fragment asts comments_n_docstrings
+  in

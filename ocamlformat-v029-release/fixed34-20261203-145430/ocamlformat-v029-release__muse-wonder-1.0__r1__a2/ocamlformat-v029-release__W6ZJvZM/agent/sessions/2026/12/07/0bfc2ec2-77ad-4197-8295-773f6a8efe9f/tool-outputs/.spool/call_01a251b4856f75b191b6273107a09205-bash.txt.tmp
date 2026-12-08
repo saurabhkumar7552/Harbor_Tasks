@@ -1,0 +1,82 @@
+      | None -> loc
+    in
+    update_cmts t position ~f:(Map.add_exn ~key ~data:cmtl)
+
+(** Traverse the location tree from locs, find the deepest location that
+    contains each comment, intersperse comments between that location's
+    children. *)
+let rec place t loc_tree ?prev_loc ?deep_loc locs cmts =
+  match locs with
+  | curr_loc :: next_locs ->
+      let before, within, after = CmtSet.split cmts curr_loc in
+      let before_curr =
+        match prev_loc with
+        | None -> before
+        (* Location.none is a special case, it shouldn't be the location of a
+           previous element, so if a comment is at the beginning of the file,
+           it should be placed before the next element. *)
+        | Some prev_loc when Location.(compare prev_loc none) = 0 -> before
+        | Some prev_loc ->
+            let after_prev, before_curr =
+              CmtSet.partition t.source ~prev:prev_loc ~next:curr_loc before
+            in
+            add_cmts t `After prev_loc after_prev ?deep_loc ;
+            before_curr
+      in
+      add_cmts t `Before curr_loc before_curr ;
+      let deep_loc =
+        match Loc_tree.children loc_tree curr_loc with
+        | [] ->
+            add_cmts t `Within curr_loc within ;
+            Option.some_if (List.is_empty next_locs) curr_loc
+        | children -> place t loc_tree children within
+      in
+      place t loc_tree ~prev_loc:curr_loc next_locs after ?deep_loc
+  | [] ->
+      ( match prev_loc with
+      | Some prev_loc -> add_cmts t `After prev_loc cmts ?deep_loc
+      | None ->
+          if t.debug then
+            List.iter (CmtSet.to_list cmts) ~f:(fun cmt ->
+                Format_.eprintf "lost: %s@\n%!" (Cmt.txt cmt) ) ) ;
+      deep_loc
+
+(** Relocate comments, for Ast transformations such as sugaring. *)
+let relocate (t : t) ~src ~before ~after =
+  if t.debug then
+    Format.eprintf "relocate %a to %a and %a@\n%!" Location.fmt src
+      Location.fmt before Location.fmt after ;
+  let merge_and_sort x y =
+    List.rev_append x y
+    |> List.sort ~compare:(Comparable.lift Location.compare_start ~f:Cmt.loc)
+  in
+  update_cmts t `Before
+    ~f:(Multimap.update_multi ~src ~dst:before ~f:merge_and_sort) ;
+  update_cmts t `After
+    ~f:(Multimap.update_multi ~src ~dst:after ~f:merge_and_sort) ;
+  update_cmts t `Within
+    ~f:(Multimap.update_multi ~src ~dst:after ~f:merge_and_sort) ;
+  if t.debug then
+    update_remaining t ~f:(fun s ->
+        let s = Set.remove s src in
+        let s = Set.add s after in
+        Set.add s before )
+
+let relocate_cmts_before (t : t) ~src ~sep ~dst =
+  let f map =
+    Multimap.partition_multi map ~src ~dst ~f:(fun cmt ->
+        Location.compare_end (Cmt.loc cmt) sep < 0 )
+  in
+  update_cmts t `Before ~f ; update_cmts t `Within ~f
+
+let relocate_pattern_matching_cmts (t : t) src tok ~whole_loc ~matched_loc =
+  if not (whole_loc.Location.loc_ghost || matched_loc.Location.loc_ghost)
+  then
+    let kwd_loc =
+      Option.value_exn (Source.loc_of_first_token_at src whole_loc tok)
+    in
+    relocate_cmts_before t ~src:matched_loc ~sep:kwd_loc ~dst:whole_loc
+
+let relocate_ext_cmts (t : t) src (_pre, pld) ~whole_loc =
+  let open Extended_ast in
+23:let update_multi map ~src ~dst ~f =

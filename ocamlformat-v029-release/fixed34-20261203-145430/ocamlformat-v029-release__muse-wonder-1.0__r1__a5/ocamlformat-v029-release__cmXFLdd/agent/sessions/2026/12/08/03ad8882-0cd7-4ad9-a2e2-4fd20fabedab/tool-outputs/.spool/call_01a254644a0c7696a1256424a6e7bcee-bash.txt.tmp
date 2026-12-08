@@ -1,0 +1,50 @@
+lib/Fmt_ast.ml:5011:  let toplevel, in_, epi, cmts_before, cmts_after =
+lib/Fmt_ast.ml:5093:          ( hvbox_if toplevel 0
+lib/Fmt_ast.ml:5094:              ( hvbox_if toplevel indent decl_and_body
+lib/Fmt_ast.ml:5125:let fmt_toplevel_directive c ~semisemi dir =
+lib/Fmt_ast.ml:5151:let fmt_toplevel ?(force_semisemi = false) c ctx itms =
+lib/Fmt_ast.ml:5189:    | `Directive d -> fmt_toplevel_directive c ~semisemi d
+lib/Fmt_ast.ml:5196:  $ fmt_toplevel ~force_semisemi:true c ctx [prepl_phrase]
+lib/Fmt_ast.ml:5213:    | Use_file -> fmt_toplevel ?force_semisemi:None
+lib/Fmt_ast.ml:5292:    let warn = fmt_opts.parse_toplevel_phrases.v in
+lib/Fmt_ast.ml:5295:      Parse_with_comments.parse_toplevel ~disable_deprecated:true conf
+lib/Fmt_ast.ml:5309:        Error (`Msg (Format.asprintf "invalid toplevel or OCaml syntax"))
+lib/Parse_with_comments.ml:121:let parse_toplevel ?disable_w50 ?disable_deprecated (conf : Conf.t)
+lib/Parse_with_comments.ml:123:  if is_repl_block source && conf.fmt_opts.parse_toplevel_phrases.v then
+let fmt_code ~debug =
+  let rec fmt_code (conf : Conf.t) ~offset ~set_margin s =
+    let {Conf.fmt_opts; _} = conf in
+    let conf =
+      (* Adjust margin according to [offset]. *)
+      let margin = {fmt_opts.margin with v= fmt_opts.margin.v - offset} in
+      {conf with fmt_opts= {fmt_opts with margin}}
+    in
+    let warn = fmt_opts.parse_toplevel_phrases.v in
+    let input_name = !Location.input_name in
+    match
+      Parse_with_comments.parse_toplevel ~disable_deprecated:true conf
+        ~input_name ~source:s
+    with
+    | Either.First {ast; comments; source; prefix= _} ->
+        fmt_parse_result conf ~debug Use_file ast source comments ~set_margin
+          ~fmt_code
+    | Second {ast; comments; source; prefix= _} ->
+        fmt_parse_result conf ~debug Repl_file ast source comments
+          ~set_margin ~fmt_code
+    | exception Syntaxerr.Error (Expecting (_, x)) when warn ->
+        Error (`Msg (Format.asprintf "expecting: %s" x))
+    | exception Syntaxerr.Error (Not_expecting (_, x)) when warn ->
+        Error (`Msg (Format.asprintf "not expecting: %s" x))
+    | exception Syntaxerr.Error (Other _) when warn ->
+        Error (`Msg (Format.asprintf "invalid toplevel or OCaml syntax"))
+    | exception e when warn -> Error (`Msg (Format.asprintf "%a" Exn.pp e))
+    | exception _ -> Error (`Msg "")
+  in
+  fmt_code
+
+let fmt_ast fragment ~debug source cmts conf l =
+  (* [Ast.init] should be called only once per file. In particular, we don't
+     want to call it when formatting comments *)
+  Ast.init conf ;
+  let fmt_code = fmt_code ~debug in
+  fmt_file ~ctx:Top ~fmt_code ~debug fragment source cmts conf l

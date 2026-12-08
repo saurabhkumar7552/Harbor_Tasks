@@ -1,0 +1,116 @@
+485:(* If all the parameters are [Pparam_newtype x], then return [Some xs] where
+493:    | Pparam_newtype _ -> true
+494:    | Pparam_val _ -> false
+498:    | Pparam_newtype x -> Some (x, pparam_loc)
+499:    | Pparam_val _ -> None
+2002:    label = mkrhs(label) COLON ty = poly_type
+2008:    COLON poly_type EQUAL seq_expr
+2088:  | METHOD attributes private_virtual_flags mkrhs(label) COLON poly_type
+2604:  | let_ident COLON poly(core_type) EQUAL seq_expr
+2730:          (fun x -> { pparam_loc = loc; pparam_desc = Pparam_newtype x })
+2735:        [ { pparam_loc = make_loc $sloc; pparam_desc = Pparam_val (a, b, c) } ]
+2823:param_val:
+2827:param_newtype:
+2833:      param_val { Pparam_val $1 }
+2834:    | param_newtype { Pparam_newtype $1 }
+2839:    param_val { $1 }
+3133:  ty = possibly_poly(core_type)
+3150:  ty = possibly_poly(core_type)
+3408:    mutable_flag mkrhs(label) COLON poly_type_no_attr attributes
+3413:    mutable_flag mkrhs(label) COLON poly_type_no_attr attributes SEMI attributes
+3519:%inline poly(X):
+3521:    { Ptyp_poly($1, $3) }
+3523:possibly_poly(X):
+3526:| mktyp(poly(X))
+3529:%inline poly_type:
+3530:  possibly_poly(core_type)
+3533:%inline poly_type_no_attr:
+3534:  possibly_poly(core_type_no_attr)
+3864:  mkrhs(label) COLON poly_type_no_attr attributes
+3871:  mkrhs(label) COLON poly_type_no_attr attributes SEMI attributes
+   constraint, which is allowed for functions, so we allow it here).
+
+   So you might think [labeled_tuple] could therefore just be:
+
+     labeled_tuple :
+       separated_nontrivial_llist(COMMA, labeled_tuple_element)
+
+   But this doesn't work:
+
+   - If we don't mark [labeled_tuple_element] %inline, this causes many
+     reduce/reduce conflicts (basically just ambiguities) because
+     [labeled_tuple_element] trivially reduces to [expr].
+
+   - If we do mark [labeled_tuple_element] %inline, it is not allowed to have
+     %prec annotations.  Menhir doesn't permit these on %inline non-terminals
+     that are used in non-tail position.
+
+   To get around this, we do mark it inlined, and then because we can only use
+   it in tail position it is _manually_ inlined into the occurrences in
+   [separated_nontrivial_llist] where it doesn't appear in tail position.  This
+   results in [labeled_tuple] and [reversed_labeled_tuple_body] below.  So the
+   latter is just a list of comma-separated labeled tuple elements, with length
+   at least two, where the first element in the base case is inlined (resulting
+   in one base case for each case of [labeled_tuple_element].  *)
+%inline labeled_tuple_element :
+  | expr
+     { Lte_simple { lte_label=None; lte_elt=$1 } }
+  | LABEL simple_expr %prec below_HASH
+     { Lte_simple { lte_label = Some (mkrhs $1 $loc($1)); lte_elt= $2 } }
+  | TILDE label = LIDENT
+     { Lte_pun (mkrhs label $sloc) }
+  | TILDE LPAREN label = LIDENT c = type_constraint RPAREN %prec below_HASH
+      { Lte_constrained_pun {
+            loc=make_loc $sloc;
+            label= mkrhs label $loc(label);
+            type_constraint = c
+        }
+      }
+;
+reversed_labeled_tuple_body:
+  (* > 2 elements *)
+  xs = reversed_labeled_tuple_body
+  COMMA
+  x = labeled_tuple_element
+    { x :: xs }
+  (* base cases (2 elements) *)
+| x1 = expr
+  COMMA
+  x2 = labeled_tuple_element
+    { [ x2; Lte_simple { lte_label=None; lte_elt=x1 } ] }
+| l1 = LABEL x1 = simple_expr
+  COMMA
+  x2 = labeled_tuple_element
+    { [ x2; Lte_simple { lte_label = Some (mkrhs l1 $loc(l1)); lte_elt= x1 } ] }
+| TILDE l1 = LIDENT
+  COMMA
+  x2 = labeled_tuple_element
+  { let loc = $startpos($1), $endpos(l1) in
+    [ x2; Lte_pun (mkrhs l1 loc)] }
+| TILDE LPAREN l1 = LIDENT c = type_constraint RPAREN
+  COMMA
+  x2 = labeled_tuple_element
+  {
+    let loc = make_loc ($startpos($1), $endpos($5)) in
+    let label = mkrhs l1 $loc($1) in
+    let x1 = Lte_constrained_pun { loc; label; type_constraint = c }
+    in
+    [ x2; x1 ]
+  }
+;
+%inline labeled_tuple:
+  xs = rev(reversed_labeled_tuple_body)
+    { xs }
+param_val:
+  | labeled_simple_pattern
+      { $1 }
+;
+param_newtype:
+  | LPAREN TYPE lident_list RPAREN
+      { $3 }
+;
+expr_fun_param:
+  mkfunparam(
+      param_val { Pparam_val $1 }
+    | param_newtype { Pparam_newtype $1 }
+  ) { $1 }

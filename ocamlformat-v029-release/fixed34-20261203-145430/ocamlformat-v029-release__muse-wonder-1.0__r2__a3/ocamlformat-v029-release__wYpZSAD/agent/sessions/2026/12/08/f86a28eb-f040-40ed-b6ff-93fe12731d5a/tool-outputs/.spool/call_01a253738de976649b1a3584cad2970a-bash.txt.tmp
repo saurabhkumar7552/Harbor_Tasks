@@ -1,0 +1,82 @@
+2011:and fmt_expression c ?(box = true) ?(pro = noop) ?eol ?parens
+  let fmt_seq_list ~prev x ~next:_ =
+    let f prev =
+      let prev = snd (List.last_exn prev) in
+      let ext, curr = List.hd_exn x in
+      fmt_sep c ~force_break:true prev ext curr
+    in
+    opt prev f $ list_pn x fmt_seq
+  in
+  hvbox 0
+    (Params.Exp.wrap c.conf ~parens
+       ( Params.parens_if has_attr c.conf
+           (hvbox_if (parens || has_attr) 0 @@ list_pn grps fmt_seq_list)
+       $ fmt_atrs ) )
+
+and fmt_infix_op_args c ~parens xexp op_args =
+  let op_prec = prec_ast (Exp xexp.ast) in
+  let op_prec_higher_than_apply =
+    match op_prec with Some p -> Prec.compare p Apply > 0 | None -> false
+  in
+  let groups =
+    let width xe = expression_width c xe in
+    let not_simple arg = not (is_simple c.conf width arg) in
+    let break (cmts_before1, _, (_, arg1)) (_, _, (_, arg2)) =
+      Option.is_some cmts_before1 || not_simple arg1 || not_simple arg2
+    in
+    let break_infix =
+      match c.conf.fmt_opts.break_infix.v with
+      | `Wrap -> `Wrap
+      | `Fit_or_vertical -> `Fit_or_vertical
+      | `Wrap_or_vertical -> (
+        match op_prec with
+        | Some p when Prec.compare p InfixOp1 < 0 -> `Fit_or_vertical
+        | Some _ ->
+            if
+              List.exists op_args ~f:(fun (_, _, (_, {ast= arg; _})) ->
+                  match Ast.prec_ast (Exp arg) with
+                  | Some p when Prec.compare p Apply <= 0 -> true
+                  | Some _ -> false
+                  | None -> false )
+            then `Fit_or_vertical
+            else `Wrap
+        | None -> impossible "Pexp_apply expressions always have a prec" )
+    in
+    match break_infix with
+    | `Wrap -> List.group op_args ~break
+    | `Fit_or_vertical -> List.map ~f:(fun x -> [x]) op_args
+  in
+  let is_not_indented {ast= exp; _} =
+    match exp.pexp_desc with
+    | Pexp_letop _ | Pexp_letexception _ | Pexp_letmodule _ ->
+        (* In 0.25.1 and before, these used to not break and were aligned at
+           the end of the operator. Preserve the break to avoid introducing
+           large diffs while allowing consistent formatting. *)
+        Source.begins_line c.source exp.pexp_loc
+    | Pexp_ifthenelse _ | Pexp_let _ | Pexp_match _ | Pexp_sequence _
+     |Pexp_try _ | Pexp_letopen _ ->
+        true
+    | _ -> false
+  in
+  let fmt_arg ~pro ~very_last xarg =
+    let parens =
+      ((not very_last) && exposed_right_exp Ast.Non_apply xarg.ast)
+      || parenze_exp xarg
+    in
+    if Params.Exp.Infix_op_arg.dock xarg then
+      (* Indentation of docked fun or function start before the operator. *)
+      hovbox ~name:"Infix_op_arg docked" 2
+        (fmt_expression c ~parens ~box:false ~pro xarg)
+    else
+      match xarg.ast.pexp_desc with
+      | Pexp_function _ | Pexp_beginend _ ->
+          hvbox 0 (fmt_expression c ~pro ~parens xarg)
+      | _ ->
+          hvbox 0
+            ( pro
+            $ hovbox_if (not very_last) 2 (fmt_expression c ~parens xarg) )
+  in
+  let fmt_op_arg_group ~first:first_grp ~last:last_grp args =
+    let indent = if first_grp && parens then -2 else 0 in
+    hovbox indent
+      (list_fl args

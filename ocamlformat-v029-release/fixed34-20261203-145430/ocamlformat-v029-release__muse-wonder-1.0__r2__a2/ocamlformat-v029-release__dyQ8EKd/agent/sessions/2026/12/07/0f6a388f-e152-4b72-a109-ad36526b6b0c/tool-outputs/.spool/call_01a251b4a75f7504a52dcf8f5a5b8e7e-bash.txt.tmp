@@ -1,0 +1,86 @@
+    { Buffer.add_string buffer s;
+      media tok_descr buffer nesting_level start_offset input lexbuf }
+  | eof
+    { warning
+        input
+        (Parse_error.not_allowed
+          ~what:(Token.describe `End)
+          ~in_what:tok_descr);
+      Buffer.contents buffer}
+  | (newline)
+    { Buffer.add_char buffer ' ';
+      media tok_descr buffer nesting_level start_offset input lexbuf }
+  | _ as c
+    { Buffer.add_char buffer c;
+      media tok_descr buffer nesting_level start_offset input lexbuf }
+
+and verbatim buffer last_false_terminator start_offset input = parse
+  | (space_char as c) "v}"
+    { Buffer.add_char buffer c;
+      emit_verbatim input start_offset buffer }
+
+  | "v}"
+    { Buffer.add_string buffer "v}";
+      verbatim
+        buffer (Some (Lexing.lexeme_start lexbuf)) start_offset input lexbuf }
+
+  | eof
+    { begin match last_false_terminator with
+      | None ->
+        warning
+          input
+          (Parse_error.not_allowed
+            ~what:(Token.describe `End)
+            ~in_what:(Token.describe (`Verbatim "")))
+      | Some location ->
+        warning
+          input
+          ~start_offset:location
+          ~end_offset:(location + 2)
+          Parse_error.no_trailing_whitespace_in_verbatim
+      end;
+      emit_verbatim input start_offset buffer }
+
+  | _ as c
+    { Buffer.add_char buffer c;
+      verbatim buffer last_false_terminator start_offset input lexbuf }
+
+
+
+and bad_markup_recovery start_offset input = parse
+  | [^ '}']+ as text '}' as rest
+    { `Invalid_char c }
+  | eof
+    { `Eof }
+
+and code_block allow_result_block start_offset content_offset metadata prefix delim input = parse
+  | ("]" (delim_char* as delim') "[") as terminator
+    { if delim = delim' && allow_result_block
+      then emit_code_block ~start_offset content_offset input metadata delim terminator prefix true
+      else (
+        Buffer.add_string prefix terminator;
+        code_block allow_result_block start_offset content_offset metadata
+          prefix delim input lexbuf
+      )
+    }
+  | ("]" (delim_char* as delim') "}") as terminator
+    { 
+      if delim = delim'
+      then emit_code_block ~start_offset content_offset input metadata delim terminator prefix false
+      else (
+        Buffer.add_string prefix terminator;
+        code_block allow_result_block start_offset content_offset metadata
+          prefix delim input lexbuf
+      )
+    }
+  | eof
+    {
+      warning input ~start_offset Parse_error.truncated_code_block;
+      emit_code_block ~start_offset content_offset input metadata delim "" prefix false
+    }
+  | (_ as c)
+    {
+      Buffer.add_char prefix c;
+      code_block allow_result_block start_offset content_offset metadata
+        prefix delim input lexbuf
+    }

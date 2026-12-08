@@ -1,0 +1,147 @@
+vendor/parser-extended/parser.mly:429:    lb_is_pun: bool;
+vendor/parser-extended/parser.mly:438:let mklb ?(text=[]) ~docs ~loc (p, args, typ, body, is_pun) attrs =
+vendor/parser-extended/parser.mly:444:    lb_is_pun = is_pun;
+vendor/parser-extended/parser.mly:451:  if lb.lb_is_pun && not lbs.lbs_has_ext then syntax_error ();
+vendor/parser-extended/parser.mly:467:           ?value_constraint:lb.lb_constraint ~is_pun:lb.lb_is_pun
+vendor/parser-extended/parser.mly:2321:      { let (pbop_pat, pbop_args, pbop_typ, pbop_exp, pbop_is_pun, rev_ands) = bindings in
+vendor/parser-extended/parser.mly:2326:          {pbop_op; pbop_pat; pbop_args; pbop_typ; pbop_exp; pbop_is_pun; pbop_loc}
+vendor/parser-extended/parser.mly:2590:let_binding_body_no_punning:
+vendor/parser-extended/parser.mly:2620:  | let_binding_body_no_punning
+vendor/parser-extended/parser.mly:2625:  (* The production that allows puns is marked so that [make list-parse-errors]
+vendor/parser-extended/parser.mly:2667:      (* Let-punning *)
+vendor/parser-extended/parser.mly:2676:      { let let_pat, let_args, let_typ, let_exp, let_is_pun = body in
+vendor/parser-extended/parser.mly:2677:        let_pat, let_args, let_typ, let_exp, let_is_pun, [] }
+vendor/parser-extended/parser.mly:2679:      { let let_pat, let_args, let_typ, let_exp, let_is_pun, rev_ands = bindings in
+vendor/parser-extended/parser.mly:2680:        let pbop_pat, pbop_args, pbop_typ, pbop_exp, pbop_is_pun = body in
+vendor/parser-extended/parser.mly:2682:        let and_ = {pbop_op; pbop_args; pbop_pat; pbop_typ; pbop_exp; pbop_is_pun; pbop_loc} in
+vendor/parser-extended/parser.mly:2683:        let_pat, let_args, let_typ, let_exp, let_is_pun, and_ :: rev_ands }
+vendor/parser-extended/parser.mly:2749:   (The last case of [labeled_tuple_element] is a punned label with a type
+vendor/parser-extended/parser.mly:2780:     { Lte_pun (mkrhs label $sloc) }
+vendor/parser-extended/parser.mly:2782:      { Lte_constrained_pun {
+vendor/parser-extended/parser.mly:2808:    [ x2; Lte_pun (mkrhs l1 loc)] }
+vendor/parser-extended/parser.mly:2815:    let x1 = Lte_constrained_pun { loc; label; type_constraint = c }
+vendor/parser-extended/parser.mly:2865:              (* No expression; this is a pun. Desugar it. *)
+vendor/parser-extended/parser.mly:3061:       { Lte_pun (mkrhs label $sloc) }
+vendor/parser-extended/parser.mly:3065:        Lte_constrained_pun {loc=make_loc $sloc; label; type_constraint=cty}
+vendor/parser-extended/parser.mly:3074:      { Lte_pun (mkrhs label $sloc) }
+vendor/parser-extended/parser.mly:3078:        Lte_constrained_pun {loc=make_loc $sloc; label; type_constraint=cty}
+vendor/parser-extended/ast_helper.ml:281:  let binding_op op pat args typ exp pun loc =
+vendor/parser-extended/ast_helper.ml:288:      pbop_is_pun = pun;
+vendor/parser-extended/ast_helper.ml:551:        ?(text = []) ?value_constraint ~is_pun pat args body =
+vendor/parser-extended/ast_helper.ml:557:     pvb_is_pun = is_pun;
+    { xs }
+;
+%inline let_ident:
+    val_ident { mkpatvar ~loc:$sloc $1 }
+;
+let_binding_body_no_punning:
+    let_ident strict_binding(fun_body)
+      { let args, tc, exp = $2 in
+        ($1, args, tc, exp) }
+  | let_ident type_constraint EQUAL seq_expr
+      { let v = $1 in (* PR#7344 *)
+        let t =
+          match $2 with
+            Pconstraint t ->
+             Pvc_constraint { locally_abstract_univars = []; typ=t }
+          | Pcoerce (ground, coercion) -> Pvc_coercion { ground; coercion}
+        in
+        (v, [], Some t, Pfunction_body $4)
+      }
+  | let_ident COLON poly(core_type) EQUAL seq_expr
+    {
+      let t = ghtyp ~loc:($loc($3)) $3 in
+      ($1, [], Some (Pvc_constraint { locally_abstract_univars = []; typ=t }), Pfunction_body $5)
+    }
+  | let_ident COLON TYPE lident_list DOT core_type EQUAL seq_expr
+    { let constraint' =
+        Pvc_constraint { locally_abstract_univars=$4; typ = $6}
+      in
+      ($1, [], Some constraint', Pfunction_body $8) }
+  | pattern_no_exn EQUAL seq_expr
+      { ($1, [], None, Pfunction_body $3) }
+  | simple_pattern_not_ident COLON core_type EQUAL seq_expr
+      { ($1, [], Some(Pvc_constraint { locally_abstract_univars=[]; typ=$3 }), Pfunction_body $5) }
+;
+let_binding_body:
+  | let_binding_body_no_punning
+      { let p,args,tc,e = $1 in (p,args,tc,e,false) }
+/* BEGIN AVOID */
+  | val_ident %prec below_HASH
+      { (mkpatvar ~loc:$loc $1, [], None, Pfunction_body (mkexpvar ~loc:$loc $1), true) }
+  (* The production that allows puns is marked so that [make list-parse-errors]
+     does not attempt to exploit it. That would be problematic because it
+     would then generate bindings such as [let x], which are rejected by the
+     auxiliary function [addlb] via a call to [syntax_error]. *)
+/* END AVOID */
+;
+(* The formal parameter EXT can be instantiated with ext or no_ext
+   so as to indicate whether an extension is allowed or disallowed. *)
+let_bindings(EXT):
+    let_binding(EXT)                            { $1 }
+  | let_bindings(EXT) and_let_binding           { addlb $1 $2 }
+;
+%inline let_binding(EXT):
+  LET
+  ext = EXT
+  attrs1 = attributes
+  rec_flag = rec_flag
+  body = let_binding_body
+  attrs2 = post_item_attributes
+    {
+      let docs = symbol_docs $sloc in
+      let attrs = Attr.ext_attrs ?ext ~before:attrs1 ~after:attrs2 () in
+      mklbs rec_flag (mklb ~loc:$sloc body ~docs attrs)
+    }
+;
+and_let_binding:
+  AND
+  attrs1 = attributes
+  body = let_binding_body
+  attrs2 = post_item_attributes
+    {
+      let text = symbol_text $symbolstartpos in
+      let docs = symbol_docs $sloc in
+      let attrs = Attr.ext_attrs ~before:attrs1 ~after:attrs2 () in
+      mklb ~text ~docs ~loc:$sloc body attrs
+    }
+;
+letop_binding_body:
+    pat = let_ident strict_binding(seq_expr)
+      { let args, tc, exp = $2 in
+        (pat, args, tc, exp, false) }
+  | val_ident
+      (* Let-punning *)
+      { (mkpatvar ~loc:$loc $1, [], None, (mkexpvar ~loc:$loc $1), true) }
+  | pat = simple_pattern COLON typ = core_type EQUAL exp = seq_expr
+      { (pat, [], Some (Pvc_constraint { locally_abstract_univars = []; typ }), exp, false) }
+  | pat = pattern_no_exn EQUAL exp = seq_expr
+      { (pat, [], None, exp, false) }
+;
+letop_bindings:
+    body = letop_binding_body
+      { let let_pat, let_args, let_typ, let_exp, let_is_pun = body in
+        let_pat, let_args, let_typ, let_exp, let_is_pun, [] }
+  | bindings = letop_bindings pbop_op = mkrhs(ANDOP) body = letop_binding_body
+      { let let_pat, let_args, let_typ, let_exp, let_is_pun, rev_ands = bindings in
+        let pbop_pat, pbop_args, pbop_typ, pbop_exp, pbop_is_pun = body in
+        let pbop_loc = make_loc $sloc in
+        let and_ = {pbop_op; pbop_args; pbop_pat; pbop_typ; pbop_exp; pbop_is_pun; pbop_loc} in
+        let_pat, let_args, let_typ, let_exp, let_is_pun, and_ :: rev_ands }
+;
+strict_binding(body):
+    EQUAL body
+      { [], None, $2 }
+  | nonempty_llist(expr_fun_param) type_constraint? EQUAL body
+      { let tc =
+          match $2 with
+          | Some (Pconstraint typ) ->
+              Some (Pvc_constraint {locally_abstract_univars= []; typ})
+          | Some (Pcoerce (ground, coercion)) ->
+              Some (Pvc_coercion {ground; coercion} )
+          | None -> None
+        in
+        $1, tc, $4 }
+;
+fun_body:
+  | FUNCTION expr_ext_attributes match_cases

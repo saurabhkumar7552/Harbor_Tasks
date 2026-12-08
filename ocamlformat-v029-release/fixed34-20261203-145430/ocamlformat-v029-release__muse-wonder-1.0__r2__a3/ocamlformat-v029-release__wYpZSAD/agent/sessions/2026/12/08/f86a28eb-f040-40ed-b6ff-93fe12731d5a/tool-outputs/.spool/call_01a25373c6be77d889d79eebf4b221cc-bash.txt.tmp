@@ -1,0 +1,61 @@
+    { indexop_unclosed_error $loc(_p) Bracket $loc(_e) }
+;
+
+%inline qualified_dotop: ioption(DOT mkrhs(mod_longident) {$2}) DOTOP { $1, $2 };
+
+fun_expr:
+    simple_expr %prec below_HASH
+      { $1 }
+  | fun_expr_attrs
+      { let desc = $1 in
+        mkexp ~loc:$sloc desc }
+  | mkexp(expr_)
+      { $1 }
+  | let_bindings(ext) IN seq_expr
+      { expr_of_let_bindings ~loc:$sloc ~loc_in:(make_loc $loc($2)) $1 $3 }
+  | pbop_op = mkrhs(LETOP) bindings = letop_bindings _in_kw=IN body = seq_expr
+      { let (pbop_pat, pbop_args, pbop_typ, pbop_exp, pbop_is_pun, rev_ands) = bindings in
+        let ands = List.rev rev_ands in
+        let pbop_loc = make_loc $sloc in
+        let loc_in = make_loc $loc(_in_kw) in
+        let let_ =
+          {pbop_op; pbop_pat; pbop_args; pbop_typ; pbop_exp; pbop_is_pun; pbop_loc}
+        in
+        mkexp ~loc:$sloc (Pexp_letop{ let_; ands; body; loc_in}) }
+  | fun_expr COLONCOLON expr
+      { mkexp_cons ~loc:$sloc $loc($2)
+          $1 $3 }
+  | mkrhs(label) LESSMINUS expr
+      { mkexp ~loc:$sloc (Pexp_setinstvar($1, $3)) }
+  | simple_expr DOT mkrhs(label_longident) LESSMINUS expr
+      { mkexp ~loc:$sloc (Pexp_setfield($1, $3, $5)) }
+  | indexop_expr(DOT, seq_expr, LESSMINUS v=expr {Some v})
+    { mk_builtin_indexop_expr ~loc:$sloc $1 }
+  | indexop_expr(qualified_dotop, expr_semi_list, LESSMINUS v=expr {Some v})
+    { mk_dotop_indexop_expr ~loc:$sloc $1 }
+  | fun_expr attribute
+      { Exp.attr $1 $2 }
+/* BEGIN AVOID */
+  (* Allowed in exprs. Commented-out to reduce diffs with upstream.
+  | UNDERSCORE
+     { not_expecting $loc($1) "wildcard \"_\"" }
+  *)
+/* END AVOID */
+;
+%inline expr:
+  | or_function(fun_expr) { $1 }
+;
+%inline fun_expr_attrs:
+  | LET MODULE expr_ext_attributes mkrhs(module_name) functor_args module_binding_body IN seq_expr
+      { Pexp_letmodule($4, $5, $6, $8, $3) }
+  | LET EXCEPTION expr_ext_attributes let_exception_declaration IN seq_expr
+      { Pexp_letexception($4, $6, $3) }
+  | LET OPEN override_flag expr_ext_attributes module_expr IN seq_expr
+      { let open_loc = make_loc ($startpos($2), $endpos($5)) in
+        let od = Opn.mk $5 ~override:$3 ~loc:open_loc in
+        Pexp_letopen(od, $7, $4) }
+  /* Cf #5939: we used to accept (fun p when e0 -> e) */
+  | FUN expr_ext_attributes expr_fun_params preceded(COLON, atomic_type)?
+      MINUSGREATER fun_body
+      { let body_constraint = Option.map (fun x -> Pconstraint x) $4 in
+        mkfunction $3 body_constraint $6 $2

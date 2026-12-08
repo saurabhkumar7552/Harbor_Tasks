@@ -1,0 +1,55 @@
+840:  let sub_typ ~ctx typ = check parenze_typ {ctx; ast= typ}
+881:  val parenze_typ : core_type In_ctx.xt -> bool
+1868:  (** [parenze_typ {ctx; ast}] holds when type [ast] should be parenthesized
+1870:  let parenze_typ ({ctx; ast= typ} as xtyp) =
+    match prec_ctx xast with
+    | Some (prec_ctx, which_child) -> (
+      match prec_ast ast with
+      | Some prec_ast ->
+          let ambiguous =
+            match Prec.compare prec_ctx prec_ast with
+            | 0 ->
+                (* which child and associativity match: no parens *)
+                (* which child and assoc conflict: add parens *)
+                Assoc.equal which_child Non
+                || not (Assoc.equal (Assoc.of_prec prec_ast) which_child)
+            (* add parens only when the context has a higher prec than ast *)
+            | cmp -> cmp >= 0
+          in
+          if ambiguous then `Ambiguous else `Non_ambiguous
+      | None -> `No_prec_ast )
+    | None -> `No_prec_ctx
+
+  (** [parenze_typ {ctx; ast}] holds when type [ast] should be parenthesized
+      in context [ctx]. *)
+  let parenze_typ ({ctx; ast= typ} as xtyp) =
+    assert_check_typ xtyp ;
+    match xtyp with
+    | {ast= {ptyp_desc= Ptyp_package _; _}; _} -> true
+    | {ast= {ptyp_desc= Ptyp_alias _; _}; ctx= Typ _} -> true
+    | { ast= {ptyp_desc= Ptyp_arrow _ | Ptyp_tuple _; _}
+      ; ctx= Typ {ptyp_desc= Ptyp_class _; _} } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _; _}
+      ; ctx=
+          ( Str {pstr_desc= Pstr_typext _; _}
+          | Sig {psig_desc= Psig_typext _; _} ) } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _; _}
+      ; ctx= Td {ptype_kind= Ptype_variant l; _} }
+      when List.exists l ~f:(fun c ->
+               match c.pcd_args with
+               | Pcstr_tuple l -> List.exists l ~f:(phys_equal typ)
+               | _ -> false ) ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _ | Ptyp_arrow _ | Ptyp_tuple _; _}
+      ; ctx=
+          ( Str {pstr_desc= Pstr_exception _; _}
+          | Sig {psig_desc= Psig_exception _; _} ) } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_tuple ({lte_label= Some _; _} :: _); _}
+      ; ctx= Typ {ptyp_desc= Ptyp_arrow _; _} } ->
+        true
+    | _ -> (
+      match ambig_prec (sub_ast ~ctx (Typ typ)) with
+      | `Ambiguous -> true

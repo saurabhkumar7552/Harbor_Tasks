@@ -1,0 +1,104 @@
+lib/Fmt_ast.ml:828:and fmt_arrow_type c ~ctx ?indent ~parens ~parent_has_parens args fmt_ret_typ
+lib/Fmt_ast.ml:915:      fmt_arrow_type c ~ctx ?indent ~parens:parenze_constraint_ctx
+lib/Fmt_ast.ml:3195:        $ fmt_arrow_type c ~ctx ~parens:false ~parent_has_parens:parens args
+       ?constraint_ctx ~box xtyp )
+
+and fmt_type_pcstr c ~ctx ?constraint_ctx cstr =
+  let fmt_typ ~pro t =
+    fmt_type_cstr c ~pro ?constraint_ctx (sub_typ ~ctx t)
+  in
+  match cstr with
+  | Pconstraint t -> fmt_typ ~pro:":" t
+  | Pcoerce (t1, t2) -> opt t1 (fmt_typ ~pro:":") $ fmt_typ ~pro:":>" t2
+
+and fmt_arrow_param c ctx {pap_label= lI; pap_loc= locI; pap_type= tI} =
+  let arg_label lbl =
+    match lbl with
+    | Nolabel -> None
+    | Labelled l -> Some (str l.txt $ str ":" $ cut_break)
+    | Optional l -> Some (str "?" $ str l.txt $ str ":" $ cut_break)
+  in
+  let xtI = sub_typ ~ctx tI in
+  let arg =
+    match arg_label lI with
+    | None -> fmt_core_type c xtI
+    | Some f -> hovbox 2 (f $ fmt_core_type c xtI)
+  in
+  hvbox 0 (Cmts.fmt_before c locI $ arg)
+
+(** Format [Ptyp_arrow]. [indent] can be used to override the indentation
+    added for the break-separators option. [parent_has_parens] is used to
+    align arrows to parentheses. *)
+and fmt_arrow_type c ~ctx ?indent ~parens ~parent_has_parens args fmt_ret_typ
+    =
+  let indent =
+    match indent with
+    | Some k -> k
+    | None ->
+        fmt_if
+          Poly.(c.conf.fmt_opts.break_separators.v = `Before)
+          (fmt_or c.conf.fmt_opts.ocp_indent_compat.v (fits_breaks "" "")
+             (fits_breaks "" "   ") )
+  and ret_typ =
+    match fmt_ret_typ with
+    | Some k -> arrow_sep c ~parens:parent_has_parens $ k
+    | None -> noop
+  in
+  indent
+  $ wrap_if parens (str "(") (str ")")
+      ( list args
+          (arrow_sep c ~parens:parent_has_parens)
+          (fmt_arrow_param c ctx)
+      $ ret_typ )
+
+(* The context of [xtyp] refers to the RHS of the expression (namely
+   Pexp_constraint) and does not give a relevant information as to whether
+   [xtyp] should be parenthesized. [constraint_ctx] gives the higher context
+   of the expression, i.e. if the expression is part of a `fun`
+   expression. *)
+and fmt_core_type c ?(box = true) ?pro ?(pro_space = true) ?constraint_ctx
+    ({ast= typ; ctx= ctx0} as xtyp) =
+  protect c (Typ typ)
+  @@
+  let {ptyp_desc; ptyp_attributes; ptyp_loc; _} = typ in
+  update_config_maybe_disabled c ptyp_loc ptyp_attributes
+  @@ fun c ->
+  ( match pro with
+    | Some pro -> fmt_constraint_sep ~pro_space c pro
+    | None -> noop )
+  $
+  let doc, atrs = doc_atrs ptyp_attributes in
+  Cmts.fmt c ptyp_loc
+  @@ (fun k -> k $ fmt_docstring c ~pro:space_break doc)
+  @@ ( if List.is_empty atrs then Fn.id
+       else fun k ->
+         hvbox 0 (Params.parens c.conf (k $ fmt_attributes c ~pre:Cut atrs))
+     )
+  @@
+  let parens = parenze_typ xtyp in
+  hvbox_if box 0
+  @@ Params.parens_if
+       (match typ.ptyp_desc with Ptyp_tuple _ -> false | _ -> parens)
+       c.conf
+  @@
+  let in_type_declaration =
+    match ctx0 with
+    | Td {ptype_manifest= Some t; _} -> phys_equal t typ
+    | _ -> false
+  in
+  let ctx = Typ typ in
+  let parenze_constraint_ctx =
+    match constraint_ctx with
+    | Some `Fun when not parens -> true
+    | _ -> false
+  in
+  match ptyp_desc with
+  | Ptyp_alias (typ, str) ->
+      hvbox 0
+        (wrap_if parenze_constraint_ctx (Fmt.str "(") (Fmt.str ")")
+           ( fmt_core_type c (sub_typ ~ctx typ)
+           $ space_break $ Fmt.str "as" $ space_break
+           $ Cmts.fmt c str.loc @@ fmt_type_var str.txt ) )
+  | Ptyp_any -> str "_"
+  | Ptyp_arrow (args, ret_typ) ->
+      Cmts.relocate c.cmts ~src:ptyp_loc

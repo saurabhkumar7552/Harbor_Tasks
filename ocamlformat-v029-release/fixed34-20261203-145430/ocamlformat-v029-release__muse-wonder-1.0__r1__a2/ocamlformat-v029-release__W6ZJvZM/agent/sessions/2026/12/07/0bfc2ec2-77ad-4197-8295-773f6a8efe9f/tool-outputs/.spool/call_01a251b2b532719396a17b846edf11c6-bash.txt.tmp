@@ -1,0 +1,106 @@
+  let a = Cmt.loc a and b = Cmt.loc b in
+  let vertical_align =
+    Location.line_difference a b = 1 && Location.compare_start_col a b = 0
+  in
+  let horizontal_align =
+    Location.line_difference a b = 0
+    && List.is_empty
+         (Source.tokens_between source a.loc_end b.loc_start
+            ~filter:(function _ -> true ))
+  in
+  not (vertical_align || horizontal_align)
+
+let is_only_whitespaces s = String.for_all s ~f:Char.is_whitespace
+
+module Wrapped = struct
+  let fmt ~pro ~epi text =
+    let open Fmt in
+    assert (not (String.is_empty text)) ;
+    let prefix = if String.starts_with_whitespace text then " " else ""
+    and suffix = if String.ends_with_whitespace text then " " else "" in
+    let fmt_line line =
+      let words =
+        List.filter ~f:(Fn.non String.is_empty)
+          (String.split_on_chars line
+             ~on:['\t'; '\n'; '\011'; '\012'; '\r'; ' '] )
+      in
+      list words space_break str
+    in
+    let lines =
+      List.remove_consecutive_duplicates
+        ~equal:(fun x y -> String.is_empty x && String.is_empty y)
+        (String.split (String.rstrip text) ~on:'\n')
+    in
+    let groups =
+      List.group lines ~break:(fun _ y -> is_only_whitespaces y)
+    in
+    pro $ str prefix
+    $ hovbox 0
+        (list_fl groups (fun ~first ~last:last_group group ->
+             let group = List.filter group ~f:(Fn.non is_only_whitespaces) in
+             fmt_if (not first) (str "\n" $ force_newline)
+             $ hovbox 0
+                 (list_fl group (fun ~first ~last x ->
+                      fmt_if (not first) space_break
+                      $ fmt_line x
+                      $ fmt_if (last_group && last) (str suffix $ epi) ) ) )
+        )
+end
+
+module Asterisk_prefixed = struct
+  open Fmt
+
+  let fmt_line ~first:_ ~last s =
+    if last && is_only_whitespaces s then cut_break
+    else cut_break $ str "*" $ str s
+
+  let fmt ~pro ~epi = function
+    | hd :: tl -> vbox 1 (pro $ str hd $ list_fl tl fmt_line $ epi)
+    | [] -> noop
+end
+
+module Unwrapped = struct
+  open Fmt
+
+  let fmt_line ~first:_ ~last:_ l =
+    (* The last line will be followed by the [epi]. *)
+    str "\n" $ str l
+
+  (** [txt] contains trailing spaces and leading/trailing empty lines. *)
+  let fmt ~pro ~epi txt =
+    match String.split ~on:'\n' txt with
+    | hd :: tl ->
+        vbox 0 ~name:"unwrapped" (pro $ str hd $ list_fl tl fmt_line) $ epi
+    | [] -> noop
+end
+
+module Verbatim = struct
+  let fmt ~pro ~epi s =
+    let open Fmt in
+    pro $ str s $ epi
+end
+
+module Cinaps = struct
+  open Fmt
+
+  (** Comments enclosed in [(*$], [$*)] are formatted as code. *)
+  let fmt ~pro ~epi ~fmt_code conf ~offset code =
+    match fmt_code conf ~offset ~set_margin:false code with
+    | Ok formatted ->
+        hvbox 0
+          (pro $ hvbox (-1) (space_break $ formatted) $ space_break $ epi)
+    | Error _ -> Verbatim.fmt ~pro ~epi code
+end
+
+module Doc = struct
+  let fmt ~pro ~epi ~fmt_code conf ~loc txt ~offset =
+    (* Whether the doc starts and ends with an empty line. *)
+    let pre_nl, trail_nl =
+      let lines = String.split ~on:'\n' txt in
+      match lines with
+      | [] | [_] -> (false, false)
+      | h :: _ ->
+          let l = List.last_exn lines in
+          (is_only_whitespaces h, is_only_whitespaces l)
+    in
+    let force_trailing_space =

@@ -1,0 +1,76 @@
+      | { value = `Bar; _ } ) as next_token ->
+        warn_if_after_text next_token;
+
+        let block = paragraph input in
+        let block = Loc.map (accepted_in_all_contexts context) block in
+        let acc = block :: acc in
+        consume_block_elements `After_text acc
+    | { value = `Verbatim s as token; location } as next_token ->
+        warn_if_after_text next_token;
+        if s = "" then
+          Parse_error.should_not_be_empty ~what:(Token.describe token) location
+          |> add_warning input;
+
+        junk input;
+        let block = accepted_in_all_contexts context token in
+        let block = Loc.at location block in
+        let acc = block :: acc in
+        consume_block_elements `After_text acc
+    | { value = `Math_block s as token; location } as next_token ->
+        warn_if_after_text next_token;
+        if s = "" then
+          Parse_error.should_not_be_empty ~what:(Token.describe token) location
+          |> add_warning input;
+
+        junk input;
+        let block = accepted_in_all_contexts context token in
+        let block = Loc.at location block in
+        let acc = block :: acc in
+        consume_block_elements `After_text acc
+    | {
+        value =
+          `Code_block (meta, delim, { value = s; location = v_loc }, has_outputs)
+          as token;
+        location;
+      } as next_token ->
+        warn_if_after_text next_token;
+        junk input;
+        let delimiter = if delim = "" then None else Some delim in
+        let output, location =
+          if not has_outputs then (None, location)
+          else
+            let content, next_token, _where_in_line =
+              block_element_list In_code_results ~parent_markup:token input
+            in
+            junk input;
+            let locations =
+              location :: List.map (fun content -> content.Loc.location) content
+            in
+            let location = Loc.span locations in
+            let location = { location with end_ = next_token.location.end_ } in
+            (Some content, location)
+        in
+
+        if s = "" then
+          Parse_error.should_not_be_empty ~what:(Token.describe token) location
+          |> add_warning input;
+
+        let meta =
+          match meta with
+          | None -> None
+          | Some (language, tags) -> Some { Ast.language; tags }
+        in
+        let block =
+          accepted_in_all_contexts context
+            (`Code_block
+              {
+                Ast.meta;
+                delimiter;
+                content = { value = s; location = v_loc };
+                output;
+              })
+        in
+        let block = Loc.at location block in
+        let acc = block :: acc in
+        consume_block_elements `After_text acc
+    | { value = `Modules s as token; location } as next_token ->

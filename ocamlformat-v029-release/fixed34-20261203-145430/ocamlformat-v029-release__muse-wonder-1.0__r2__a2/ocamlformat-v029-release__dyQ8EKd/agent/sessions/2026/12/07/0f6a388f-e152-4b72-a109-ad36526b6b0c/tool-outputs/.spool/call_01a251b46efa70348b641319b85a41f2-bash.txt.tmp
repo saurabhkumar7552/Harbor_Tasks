@@ -1,0 +1,121 @@
+
+  | '{' (['0'-'9']+ as level) ':' (([^ '}'] # space_char)* as label)
+    { emit
+        input (`Begin_section_heading (heading_level input level, Some label)) }
+
+  | '{' (['0'-'9']+ as level)
+    { emit input (`Begin_section_heading (heading_level input level, None)) }
+
+  | "@author" ((horizontal_space+ [^ '\r' '\n']*)? as author)
+    { emit input (`Tag (`Author author)) }
+
+  | "@deprecated"
+    { emit input (`Tag `Deprecated) }
+
+  | "@param" horizontal_space+ ((_ # space_char)+ as name)
+    { emit input (`Tag (`Param name)) }
+
+  | ("@raise" | "@raises") horizontal_space+ ((_ # space_char)+ as name)
+    { emit input (`Tag (`Raise name)) }
+
+  | ("@return" | "@returns")
+    { emit input (`Tag `Return) }
+
+  | ("@children_order")
+    { emit input (`Tag `Children_order) }
+
+  | ("@short_title")
+    { emit input (`Tag `Short_title) }
+
+  | "@see" horizontal_space* '<' ([^ '>']* as url) '>'
+    { emit input (`Tag (`See (`Url, url))) }
+
+  | "@see" horizontal_space* '\'' ([^ '\'']* as filename) '\''
+    { emit input (`Tag (`See (`File, filename))) }
+
+  | "@see" horizontal_space* '"' ([^ '"']* as name) '"'
+    { emit input (`Tag (`See (`Document, name))) }
+
+  | "@since" ((horizontal_space+ [^ '\r' '\n']*)? as version)
+    { emit input (`Tag (`Since version)) }
+
+  | "@before" horizontal_space+ ((_ # space_char)+ as version)
+    { emit input (`Tag (`Before version)) }
+
+  | "@version" ((horizontal_space+ [^ '\r' '\n']*)? as version)
+    { emit input (`Tag (`Version version)) }
+
+  | "@canonical" ((horizontal_space+ [^ '\r' '\n']*)? as identifier)
+    { emit input (`Tag (`Canonical identifier)) }
+
+  | "@inline"
+    { emit input (`Tag `Inline) }
+
+  | "@open"
+    { emit input (`Tag `Open) }
+
+  | "@closed"
+    { emit input (`Tag `Closed) }
+
+  | "@hidden"
+    { emit input (`Tag `Hidden) }
+
+  | "]}"
+    { emit input `Right_code_delimiter}
+
+  | '{'
+    { try bad_markup_recovery (Lexing.lexeme_start lexbuf) input lexbuf
+      with Failure _ ->
+        warning
+          input
+          (Parse_error.bad_markup
+            "{" ~suggestion:"escape the brace with '\\{'.");
+        emit input (`Word "{") }
+
+  | ']'
+    { warning input Parse_error.unpaired_right_bracket;
+      emit input (`Word "]") }
+
+  | "@param"
+    { warning input Parse_error.truncated_param;
+      emit input (`Tag (`Param "")) }
+(* This module contains the token type, emitted by the lexer, and consumed by
+   the comment syntax parser. It also contains two functions that format tokens
+   for error messages. *)
+
+type section_heading = [ `Begin_section_heading of int * string option ]
+type style = [ `Bold | `Italic | `Emphasis | `Superscript | `Subscript ]
+type paragraph_style = [ `Left | `Center | `Right ]
+
+type tag =
+  [ `Tag of
+    [ `Author of string
+    | `Deprecated
+    | `Param of string
+    | `Raise of string
+    | `Return
+    | `See of [ `Url | `File | `Document ] * string
+    | `Since of string
+    | `Before of string
+    | `Version of string
+    | `Canonical of string
+    | `Children_order
+    | `Short_title
+    | `Inline
+    | `Open
+    | `Closed
+    | `Hidden ] ]
+
+type media = [ `Audio | `Video | `Image ]
+type media_href = [ `Reference of string | `Link of string ]
+
+type media_markup =
+  [ `Simple_media of media_href * media
+  | `Media_with_replacement_text of media_href * media * string ]
+
+let s_of_media kind media =
+  match (kind, media) with
+  | `Simple, `Audio -> "{audio!"
+  | `Simple, `Video -> "{video!"
+  | `Simple, `Image -> "{image!"
+  | `Replaced, `Audio -> "{{audio!"

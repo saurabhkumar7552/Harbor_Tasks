@@ -1,0 +1,46 @@
+      fpf fmt "Param(%a,%a)" str p (odoc_nestable_block_elements c) elems
+  | `Raise (p, elems) ->
+      fpf fmt "Raise(%a,%a)" str p (odoc_nestable_block_elements c) elems
+  | `Return elems -> odoc_implicitly_ended_tag c fmt "Return" elems
+  | `See (kind, txt, elems) ->
+      let kind =
+        match kind with `Url -> "U" | `File -> "F" | `Document -> "D"
+      in
+      fpf fmt "See(%s,%a,%a)" kind str txt
+        (odoc_nestable_block_elements c)
+        elems
+  | `Since txt -> fpf fmt "Since(%a)" str txt
+  | `Before (p, elems) ->
+      fpf fmt "Before(%a,%a)" str p (odoc_nestable_block_elements c) elems
+  | `Version txt -> fpf fmt "Version(%a)" str txt
+  | `Canonical ref -> fpf fmt "Canonical(%a)" odoc_reference ref
+  | `Inline -> fpf fmt "Inline"
+  | `Open -> fpf fmt "Open"
+  | `Closed -> fpf fmt "Closed"
+  | `Hidden -> fpf fmt "Hidden"
+  | `Children_order elems ->
+      odoc_implicitly_ended_tag c fmt "Children_order" elems
+  | `Short_title elems -> odoc_implicitly_ended_tag c fmt "Short_title" elems
+
+let odoc_block_element c fmt = function
+  | `Heading (lvl, lbl, content) ->
+      let lvl = Int.to_string lvl in
+      let lbl = match lbl with Some lbl -> lbl | None -> "" in
+      fpf fmt "Heading(%s,%a,%a)" lvl str lbl odoc_inline_elements content
+  | `Tag tag -> fpf fmt "Tag(%a)" (odoc_tag c) tag
+  | #Odoc_parser.Ast.nestable_block_element as elm ->
+      odoc_nestable_block_element c fmt elm
+
+let odoc_docs c fmt elems = list (ign_loc (odoc_block_element c)) fmt elems
+
+let normalize ~parse_docstrings ~normalize_code text =
+  if not parse_docstrings then normalize_text text
+  else
+    let location = Lexing.dummy_pos in
+    let parsed = Odoc_parser.parse_comment ~location ~text in
+    let c = {normalize_code} in
+    Format.asprintf "Docstring(%a)%!" (odoc_docs c) (Odoc_parser.ast parsed)
+
+let dump fmt x =
+  let c = {normalize_code= Fn.id} in
+  Format.fprintf fmt "Docstring(%a)%!" (odoc_docs c) x

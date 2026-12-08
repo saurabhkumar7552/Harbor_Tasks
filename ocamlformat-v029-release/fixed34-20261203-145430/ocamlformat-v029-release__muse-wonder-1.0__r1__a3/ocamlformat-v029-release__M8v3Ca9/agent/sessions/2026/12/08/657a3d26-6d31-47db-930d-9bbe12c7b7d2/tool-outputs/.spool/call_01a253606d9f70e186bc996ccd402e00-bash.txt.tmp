@@ -1,0 +1,149 @@
+lib/Fmt_ast.ml:4708:        fmt_value_binding c ~ctx0:ctx ~rec_flag ?epi b
+lib/Fmt_ast.ml:4727:and fmt_let c ~ctx0 ~rec_flag ~bindings ~parens ~fmt_atrs ~fmt_expr ~loc_in
+lib/Fmt_ast.ml:4740:    fmt_value_binding c ~ctx0 ~rec_flag ?in_ binding
+lib/Fmt_ast.ml:4788:and fmt_value_binding c ~ctx0 ~rec_flag ?in_ ?epi
+lib/Fmt_ast.ml:4789:    {lb_op; lb_pat; lb_args; lb_typ; lb_body; lb_attrs; lb_loc; lb_pun} =
+lib/Fmt_ast.ml:4805:  let lb_pun =
+lib/Fmt_ast.ml:4808:    && lb_pun
+lib/Fmt_ast.ml:4878:    if lb_pun then decl
+        in
+        (fmt_if parens_branch (str " ("), close_paren, xast)
+  in
+  let expr_eol = Option.some_if cmts_before force_break in
+  match c.fmt_opts.break_cases.v with
+  | `Fit ->
+      { leading_space= fmt_if (not first) space_break
+      ; bar= fmt_or first (if_newline "| ") (str "| ")
+      ; box_all= hvbox indent
+      ; box_pattern_arrow= hovbox 2
+      ; break_before_arrow= break 1 0
+      ; break_after_arrow= noop
+      ; open_paren_branch
+      ; break_after_opening_paren= space_break
+      ; expr_parens
+      ; expr_eol
+      ; branch_expr
+      ; close_paren_branch }
+  | `Nested ->
+      { leading_space= fmt_if (not first) space_break
+      ; bar= fmt_or first (if_newline "| ") (str "| ")
+      ; box_all= Fn.id
+      ; box_pattern_arrow= hovbox 0
+      ; break_before_arrow= break 1 2
+      ; break_after_arrow= fmt_if (not parens_branch) (break 0 3)
+      ; open_paren_branch
+      ; break_after_opening_paren=
+          fmt_or (indent > 2) (break 1 4) (break 1 2)
+      ; expr_parens
+      ; expr_eol
+      ; branch_expr
+      ; close_paren_branch }
+  | `Fit_or_vertical ->
+      { leading_space= break_unless_newline 1000 0
+      ; bar= str "| "
+      ; box_all= hovbox indent
+      ; box_pattern_arrow= hovbox 0
+      ; break_before_arrow= break 1 2
+      ; break_after_arrow= fmt_if (not parens_branch) (break 0 3)
+      ; open_paren_branch
+      ; break_after_opening_paren= space_break
+      ; expr_parens
+      ; expr_eol
+      ; branch_expr
+      ; close_paren_branch }
+  | `Toplevel | `All ->
+      { leading_space= break_unless_newline 1000 0
+      ; bar= str "| "
+      ; box_all= hvbox indent
+      ; box_pattern_arrow= hovbox 0
+      ; break_before_arrow= break 1 2
+      ; break_after_arrow= fmt_if (not parens_branch) (break 0 3)
+      ; open_paren_branch
+      ; break_after_opening_paren= space_break
+      ; expr_parens
+      ; expr_eol
+      ; branch_expr
+      ; close_paren_branch }
+  | `Vertical ->
+      { leading_space= break_unless_newline 1000 0
+      ; bar= str "| "
+      ; box_all= hvbox indent
+      ; box_pattern_arrow= hovbox 0
+      ; break_before_arrow= break 1 2
+      ; break_after_arrow= fmt_if (not parens_branch) (break 0 3)
+      ; open_paren_branch
+      ; break_after_opening_paren= break 1000 0
+      ; expr_parens
+      ; expr_eol
+      ; branch_expr
+      ; close_paren_branch }
+
+let wrap_collec c ~space_around opn cls =
+  if space_around then wrap (str opn $ char ' ') (break 1 0 $ str cls)
+  else wrap_fits_breaks c opn cls
+
+let wrap_record (c : Conf.t) =
+  wrap_collec c ~space_around:c.fmt_opts.space_around_records.v "{" "}"
+
+let wrap_tuple (c : Conf.t) ~parens ~no_parens_if_break ?(close = noop) items
+    =
+  let tuple_sep =
+    match c.fmt_opts.break_separators.v with
+    | `Before -> fits_breaks ", " ~hint:(1000, -2) ", "
+    | `After -> str "," $ space_break
+  in
+  let k = list items tuple_sep Fn.id $ close in
+  if parens then wrap_fits_breaks c "(" ")" (hvbox 0 k)
+  else if no_parens_if_break then k
+  else fits_breaks "" "( " $ hvbox 0 k $ fits_breaks "" ~hint:(1, 0) ")"
+
+type record_type =
+  { docked_before: Fmt.t
+  ; break_before: Fmt.t
+  ; box_record: Fmt.t -> Fmt.t
+  ; box_spaced: bool
+  ; sep_before: Fmt.t
+  ; sep_after: Fmt.t
+  ; break_after: Fmt.t
+  ; docked_after: Fmt.t }
+
+let get_record_type (c : Conf.t) =
+  let sparse_type_decl = Poly.(c.fmt_opts.type_decl.v = `Sparse) in
+  let space = if c.fmt_opts.space_around_records.v then 1 else 0 in
+  let dock = c.fmt_opts.dock_collection_brackets.v in
+  let break_before, sep_before, sep_after =
+    match c.fmt_opts.break_separators.v with
+    | `Before ->
+        ( fmt_or dock (break space 2) space_break
+        , fmt_or sparse_type_decl
+            (force_break $ str "; ")
+            (cut_break $ str "; ")
+        , noop )
+    | `After ->
+        ( fmt_or dock (break space 0) space_break
+        , noop
+        , fmt_or dock
+            (fmt_or sparse_type_decl force_break space_break)
+            (fmt_or sparse_type_decl (break 1000 2) (break 1 2)) )
+  in
+  { docked_before= fmt_if dock (str " {")
+  ; break_before
+  ; box_record= (fun k -> if dock then k else hvbox 0 (wrap_record c k))
+  ; box_spaced= c.fmt_opts.space_around_records.v
+  ; sep_before
+  ; sep_after
+  ; break_after= fmt_if dock (break space (-2))
+  ; docked_after= fmt_if dock (str "}") }
+
+type elements_collection =
+  { box: Fmt.t -> Fmt.t
+  ; sep_before: Fmt.t
+  ; sep_after_non_final: Fmt.t
+  ; sep_after_final: Fmt.t }
+
+type elements_collection_record_expr = {break_after_with: Fmt.t}
+
+let get_record_expr (c : Conf.t) =
+  let space = if c.fmt_opts.space_around_records.v then 1 else 0 in
+  let dock = c.fmt_opts.dock_collection_brackets.v in
+  let box k =

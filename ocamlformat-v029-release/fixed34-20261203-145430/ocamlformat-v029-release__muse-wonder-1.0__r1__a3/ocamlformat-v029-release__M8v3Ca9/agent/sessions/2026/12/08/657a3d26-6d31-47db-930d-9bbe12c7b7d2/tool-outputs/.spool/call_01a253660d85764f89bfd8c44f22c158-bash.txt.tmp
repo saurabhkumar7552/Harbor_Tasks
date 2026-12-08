@@ -1,0 +1,306 @@
+355:     |Pstr_modtype {pmtd_ext_attrs= ea; _}
+359:     |Pstr_typext {ptyext_attributes= ea; _} ->
+407:       |(Pstr_type _ | Pstr_typext _), (Pstr_type _ | Pstr_typext _)
+447:     |Psig_typext {ptyext_attributes= ea; _}
+451:     |Psig_modtype {pmtd_ext_attrs= ea; _}
+452:     |Psig_modtypesubst {pmtd_ext_attrs= ea; _}
+462:        ({pmd_type= {pmty_attributes= atrs; _}; pmd_ext_attrs= ea; _} :: _)
+493:       |( (Psig_type _ | Psig_typesubst _ | Psig_typext _)
+494:        , (Psig_type _ | Psig_typesubst _ | Psig_typext _) )
+800:  type 'a xt = private {ctx: T.t; ast: 'a}
+804:  val sub_typ : ctx:T.t -> core_type -> core_type xt
+806:  val sub_td : ctx:T.t -> type_declaration -> type_declaration xt
+808:  val sub_cty : ctx:T.t -> class_type -> class_type xt
+818:  val sub_ctf : ctx:t -> class_type_field -> class_type_field xt
+820:  val sub_mty : ctx:T.t -> module_type -> module_type xt
+830:  val sub_str : ctx:T.t -> structure_item -> structure_item xt
+836:  type 'a xt = {ctx: T.t; ast: 'a}
+838:  let sub_ast ~ctx ast = {ctx; ast}
+840:  let sub_typ ~ctx typ = check parenze_typ {ctx; ast= typ}
+842:  let sub_td ~ctx td = {ctx; ast= td}
+844:  let sub_cty ~ctx cty = {ctx; ast= cty}
+846:  let sub_pat ~ctx pat = check parenze_pat {ctx; ast= pat}
+848:  let sub_exp ~ctx exp = check parenze_exp {ctx; ast= exp}
+850:  let sub_cl ~ctx cl = {ctx; ast= cl}
+852:  let sub_cf ~ctx cf = {ctx; ast= cf}
+854:  let sub_ctf ~ctx ctf = {ctx; ast= ctf}
+856:  let sub_mty ~ctx mty = {ctx; ast= mty}
+858:  let sub_mod ~ctx mod_ = {ctx; ast= mod_}
+860:  let sub_md ~ctx md = {ctx; ast= md}
+862:  let sub_mb ~ctx mb = {ctx; ast= mb}
+864:  let sub_sig ~ctx sig_ = {ctx; ast= sig_}
+866:  let sub_str ~ctx str = {ctx; ast= str}
+868:  let sub_fun_body ~ctx ast = {ctx; ast}
+881:  val parenze_typ : core_type In_ctx.xt -> bool
+883:  val parenze_mty : module_type In_ctx.xt -> bool
+887:  val parenze_cty : class_type In_ctx.xt -> bool
+933:    let check_typext {ptyext_params; ptyext_constructors; _} =
+1091:      | Psig_typext typext -> assert (check_typext typext)
+1092:      | Psig_exception ext -> assert (check_typexn ext)
+1098:      | Pstr_typext typext -> assert (check_typext typext)
+1099:      | Pstr_exception ext -> assert (check_typexn ext)
+1500:      | Pstr_primitive _ | Pstr_type _ | Pstr_typext _ | Pstr_exception _
+1618:          ( Str {pstr_desc= Pstr_typext {ptyext_constructors= l; _}; _}
+1619:          | Sig {psig_desc= Psig_typext {ptyext_constructors= l; _}; _} )
+1880:          ( Str {pstr_desc= Pstr_typext _; _}
+1881:          | Sig {psig_desc= Psig_typext _; _} ) } ->
+(**************************************************************************)
+(*                                                                        *)
+(*                              OCamlFormat                               *)
+(*                                                                        *)
+(*            Copyright (c) Facebook, Inc. and its affiliates.            *)
+(*                                                                        *)
+(*      This source code is licensed under the MIT license found in       *)
+(*      the LICENSE file in the root directory of this source tree.       *)
+(*                                                                        *)
+(**************************************************************************)
+
+(** Abstract syntax tree term *)
+
+open Migrate_ast
+open Extended_ast
+
+type cmt_checker =
+  { cmts_before: Location.t -> bool
+  ; cmts_within: Location.t -> bool
+  ; cmts_after: Location.t -> bool }
+
+let cmts_between s {cmts_before; cmts_after; _} loc1 loc2 =
+  (cmts_after loc1 && Source.ends_line s loc1) || cmts_before loc2
+
+let ( init
+    , register_reset
+    , leading_nested_match_parens
+    , parens_ite
+    , ocaml_version
+    , ocp_indent_compat ) =
+  let l = ref [] in
+  let leading_nested_match_parens = ref false in
+  let parens_ite = ref false in
+  let ocaml_version = ref Ocaml_version.sys_version in
+  let ocp_indent_compat = ref false in
+  let register f = l := f :: !l in
+  let init (conf : Conf.t) =
+    leading_nested_match_parens :=
+      conf.fmt_opts.leading_nested_match_parens.v ;
+    parens_ite := conf.fmt_opts.parens_ite.v ;
+    ocaml_version := conf.opr_opts.ocaml_version.v ;
+    ocp_indent_compat := conf.fmt_opts.ocp_indent_compat.v ;
+    List.iter !l ~f:(fun f -> f ())
+  in
+  ( init
+  , register
+  , leading_nested_match_parens
+  , parens_ite
+  , ocaml_version
+  , ocp_indent_compat )
+
+(** [fit_margin c x] returns [true] if and only if [x] does not exceed 1/3 of
+    the margin. *)
+let fit_margin (c : Conf.t) x = x * 3 < c.fmt_opts.margin.v
+
+(** [longident_fit_margin c x] returns [true] if and only if [x] does not
+    exceed 2/3 of the margin. *)
+let longident_fit_margin (c : Conf.t) x = x * 3 < c.fmt_opts.margin.v * 2
+
+let longident_is_simple c x =
+  let rec length x =
+    match x with
+    | Longident.Lident x -> String.length x
+    | Ldot (x, y) -> length x.txt + 1 + String.length y.txt
+    | Lapply (x, y) -> length x.txt + length y.txt + 3
+  in
+  longident_fit_margin c (length x)
+
+(** 'Classes' of expressions which are parenthesized differently. *)
+type cls = Let_match | Match | Non_apply | Sequence | Then | ThenElse
+
+(** Predicates recognizing special symbol identifiers. *)
+
+module Token = struct
+  let is_infix = function
+    | Parser.AMPERAMPER | AMPERSAND | ANDOP _ | BAR | BARBAR | COLON
+     |COLONCOLON | COLONEQUAL | DOTDOT | DOTOP _ | EQUAL | GREATER
+     |HASHOP _ | INFIXOP0 _ | INFIXOP1 _ | INFIXOP2 _ | INFIXOP3 _
+     |INFIXOP4 _ | LESS | LESSMINUS | LETOP _ | MINUS | MINUSDOT
+     |MINUSGREATER | PERCENT | PLUS | PLUSDOT | PLUSEQ | SLASH | STAR ->
+        true
+    | _ -> false
+end
+
+module Attr = struct
+  module Key = struct
+    type t = Regular | Item | Floating
+
+    let to_string = function
+      | Regular -> "@"
+      | Item -> "@@"
+      | Floating -> "@@@"
+  end
+
+  let is_doc = function
+    | {attr_name= {Location.txt= "ocaml.doc" | "ocaml.text"; _}; _} -> true
+    | _ -> false
+end
+
+module Ext = struct
+  module Key = struct
+    type t = Regular | Item
+
+    let to_string = function Regular -> "%" | Item -> "%%"
+  end
+end
+
+module Ext_attrs = struct
+  let has_attrs = function
+    | {attrs_extension= _; attrs_before= []; attrs_after= []} -> false
+    | _ -> true
+
+  let has_doc ea =
+    List.exists ~f:Attr.is_doc ea.attrs_before
+    || List.exists ~f:Attr.is_doc ea.attrs_after
+end
+
+module Infix_ext_attrs = struct
+  let is_empty = function
+    | {infix_ext= None; infix_attrs= []} -> true
+    | _ -> false
+
+  let extract_attrs (e : expression_desc) =
+    match e with
+    | Pexp_function (_, _, _, iea)
+     |Pexp_match (_, _, iea)
+     |Pexp_try (_, _, iea)
+     |Pexp_construct_unit_beginend iea
+     |Pexp_while (_, _, iea)
+     |Pexp_for (_, _, _, _, _, iea)
+     |Pexp_new (_, iea)
+     |Pexp_letmodule (_, _, _, _, iea)
+     |Pexp_letexception (_, _, iea)
+     |Pexp_assert (_, iea)
+     |Pexp_lazy (_, iea)
+     |Pexp_object (_, iea)
+     |Pexp_pack (_, _, iea)
+     |Pexp_letopen (_, _, iea)
+     |Pexp_beginend (_, iea) ->
+        iea.infix_attrs
+    | _ -> []
+end
+
+module Exp = struct
+  let location x = x.pexp_loc
+
+  let test_id ~f = function
+    | {pexp_desc= Pexp_ident {txt= i; _}; _} -> f i
+    | _ -> false
+
+  let is_prefix = test_id ~f:Std_longident.is_prefix
+
+  let is_infix = test_id ~f:Std_longident.is_infix
+
+  let is_monadic_binding = test_id ~f:Std_longident.is_monadic_binding
+
+  let is_symbol = test_id ~f:Std_longident.is_symbol
+
+  let is_sequence exp =
+    match exp.pexp_desc with Pexp_sequence _ -> true | _ -> false
+
+  let has_trailing_attributes {pexp_desc; pexp_attributes; _} =
+    match pexp_desc with
+    | Pexp_function _ | Pexp_ifthenelse _ | Pexp_match _ | Pexp_try _ ->
+        false
+    | _ -> List.exists pexp_attributes ~f:(Fn.non Attr.is_doc)
+
+  let rec is_trivial exp =
+    match exp.pexp_desc with
+    | Pexp_constant {pconst_desc= Pconst_string (_, _, None); _} -> true
+    | Pexp_constant _ | Pexp_field _ | Pexp_ident _ | Pexp_send _ -> true
+    | Pexp_construct (_, exp) -> Option.for_all exp ~f:is_trivial
+    | Pexp_prefix (_, e) -> is_trivial e
+    | Pexp_apply
+        ({pexp_desc= Pexp_ident {txt= Lident "not"; _}; _}, [(_, e1)]) ->
+        is_trivial e1
+    | Pexp_variant (_, None) -> true
+    | Pexp_array [] | Pexp_list [] -> true
+    | Pexp_array [x] | Pexp_list [x] -> is_trivial x
+    | _ -> false
+
+  let rec exposed_left e =
+    match e.pexp_desc with
+    | Pexp_prefix _ -> true
+    | Pexp_apply (op, _) -> exposed_left op
+    | Pexp_field (e, _) -> exposed_left e
+    | _ -> false
+
+  (** [mem_cls cls exp] holds if [exp] is in the named class of expressions
+      [cls]. *)
+  let mem_cls cls ast =
+    match (ast, cls) with
+    | {pexp_desc= Pexp_ifthenelse (_, None); _}, (Non_apply | ThenElse)
+     |{pexp_desc= Pexp_ifthenelse _; _}, Non_apply
+     |( {pexp_desc= Pexp_sequence _; _}
+      , (Non_apply | Sequence | Then | ThenElse) )
+     |( { pexp_desc=
+            ( Pexp_function (_, Some _, _, _)
+            | Pexp_function (_, _, Pfunction_cases _, _)
+            | Pexp_match _ | Pexp_try _ )
+        ; _ }
+      , (Match | Let_match | Non_apply) )
+     |( { pexp_desc=
+            ( Pexp_function (_, _, Pfunction_body _, _)
+            | Pexp_let _ | Pexp_letop _ | Pexp_letexception _
+            | Pexp_letmodule _ | Pexp_open _ | Pexp_letopen _ )
+        ; _ }
+      , (Let_match | Non_apply) ) ->
+        true
+    | _ -> false
+end
+
+module Pat = struct
+  let location x = x.ppat_loc
+
+  let is_any = function {ppat_desc= Ppat_any; _} -> true | _ -> false
+
+  let is_simple {ppat_desc; _} =
+    match ppat_desc with
+    | Ppat_any | Ppat_constant _ | Ppat_var _
+     |Ppat_variant (_, None)
+     |Ppat_construct (_, None) ->
+        true
+    | (Ppat_variant (_, Some p) | Ppat_construct (_, Some ([], p)))
+      when is_any p ->
+        true
+    | Ppat_cons pl when List.for_all pl ~f:is_any -> true
+    | _ -> false
+
+  let has_trailing_attributes {ppat_desc; ppat_attributes; _} =
+    match ppat_desc with
+    | Ppat_construct (_, None)
+     |Ppat_constant _ | Ppat_any | Ppat_var _
+     |Ppat_variant (_, None)
+     |Ppat_record _ | Ppat_array _ | Ppat_list _ | Ppat_type _
+     |Ppat_unpack _ | Ppat_extension _ | Ppat_open _ | Ppat_interval _ ->
+        false
+    | _ -> List.exists ppat_attributes ~f:(Fn.non Attr.is_doc)
+end
+
+let doc_atrs ?(acc = []) atrs =
+  let docs, rev_atrs =
+    List.fold atrs ~init:(acc, []) ~f:(fun (docs, rev_atrs) atr ->
+        let open Asttypes in
+        match atr with
+        | { attr_name=
+              { txt= ("ocaml.doc" | "ocaml.text") as txt
+              ; loc= {loc_ghost= true; _} }
+          ; attr_payload=
+              PStr
+                [ { pstr_desc=
+                      Pstr_eval
+                        ( { pexp_desc=
+                              Pexp_constant
+                                {pconst_desc= Pconst_string (doc, _, None); _}
+                          ; pexp_loc= loc
+                          ; pexp_attributes= []
+                          ; _ }
+                        , [] )
+                  ; _ } ]

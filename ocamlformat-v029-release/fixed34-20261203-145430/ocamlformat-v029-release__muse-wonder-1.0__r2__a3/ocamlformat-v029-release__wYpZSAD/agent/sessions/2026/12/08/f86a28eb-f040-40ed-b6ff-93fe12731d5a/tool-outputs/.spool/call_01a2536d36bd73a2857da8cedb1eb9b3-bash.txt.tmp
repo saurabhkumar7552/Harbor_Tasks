@@ -1,0 +1,64 @@
+2823:param_val:
+   results in [labeled_tuple] and [reversed_labeled_tuple_body] below.  So the
+   latter is just a list of comma-separated labeled tuple elements, with length
+   at least two, where the first element in the base case is inlined (resulting
+   in one base case for each case of [labeled_tuple_element].  *)
+%inline labeled_tuple_element :
+  | expr
+     { Lte_simple { lte_label=None; lte_elt=$1 } }
+  | LABEL simple_expr %prec below_HASH
+     { Lte_simple { lte_label = Some (mkrhs $1 $loc($1)); lte_elt= $2 } }
+  | TILDE label = LIDENT
+     { Lte_pun (mkrhs label $sloc) }
+  | TILDE LPAREN label = LIDENT c = type_constraint RPAREN %prec below_HASH
+      { Lte_constrained_pun {
+            loc=make_loc $sloc;
+            label= mkrhs label $loc(label);
+            type_constraint = c
+        }
+      }
+;
+reversed_labeled_tuple_body:
+  (* > 2 elements *)
+  xs = reversed_labeled_tuple_body
+  COMMA
+  x = labeled_tuple_element
+    { x :: xs }
+  (* base cases (2 elements) *)
+| x1 = expr
+  COMMA
+  x2 = labeled_tuple_element
+    { [ x2; Lte_simple { lte_label=None; lte_elt=x1 } ] }
+| l1 = LABEL x1 = simple_expr
+  COMMA
+  x2 = labeled_tuple_element
+    { [ x2; Lte_simple { lte_label = Some (mkrhs l1 $loc(l1)); lte_elt= x1 } ] }
+| TILDE l1 = LIDENT
+  COMMA
+  x2 = labeled_tuple_element
+  { let loc = $startpos($1), $endpos(l1) in
+    [ x2; Lte_pun (mkrhs l1 loc)] }
+| TILDE LPAREN l1 = LIDENT c = type_constraint RPAREN
+  COMMA
+  x2 = labeled_tuple_element
+  {
+    let loc = make_loc ($startpos($1), $endpos($5)) in
+    let label = mkrhs l1 $loc($1) in
+    let x1 = Lte_constrained_pun { loc; label; type_constraint = c }
+    in
+    [ x2; x1 ]
+  }
+;
+%inline labeled_tuple:
+  xs = rev(reversed_labeled_tuple_body)
+    { xs }
+param_val:
+  | labeled_simple_pattern
+      { $1 }
+;
+param_newtype:
+  | LPAREN TYPE lident_list RPAREN
+      { $3 }
+;
+expr_fun_param:
+  mkfunparam(

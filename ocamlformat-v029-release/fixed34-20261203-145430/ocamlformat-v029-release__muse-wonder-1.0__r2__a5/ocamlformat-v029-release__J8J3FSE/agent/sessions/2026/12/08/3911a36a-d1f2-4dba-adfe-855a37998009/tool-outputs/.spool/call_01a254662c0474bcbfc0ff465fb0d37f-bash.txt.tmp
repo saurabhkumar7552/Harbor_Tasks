@@ -1,0 +1,81 @@
+lib/Fmt_ast.ml:25:  ; fmt_code: Fmt_odoc.fmt_code }
+lib/Fmt_ast.ml:30:  let fmt_before c = fmt_before c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:32:  let fmt_within c = fmt_within c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:34:  let fmt_after c = fmt_after c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:49:    let fmt_before c = Toplevel.fmt_before c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:51:    let fmt_after c = Toplevel.fmt_after c.cmts c.conf ~fmt_code:c.fmt_code
+lib/Fmt_ast.ml:435:  and fmt_code = c.fmt_code in
+lib/Fmt_ast.ml:436:  let doc = Fmt_odoc.fmt_parsed c.conf ~fmt_code ~offset ~input parsed in
+lib/Fmt_ast.ml:5488:let fmt_file (type a) ~ctx ~fmt_code ~debug (fragment : a Extended_ast.t)
+lib/Fmt_ast.ml:5490:  let c = {source; cmts; conf; debug; fmt_code} in
+lib/Fmt_ast.ml:5508:      Fmt_odoc.fmt_ast c.conf ~fmt_code:c.fmt_code d
+lib/Fmt_ast.ml:5511:    ~set_margin:set_margin_p ~fmt_code =
+lib/Fmt_ast.ml:5516:    $ fmt_file ~ctx ~debug ast_kind source cmts conf ast ~fmt_code
+lib/Fmt_ast.ml:5520:let fmt_code ~debug =
+lib/Fmt_ast.ml:5521:  let rec fmt_code (conf : Conf.t) ~offset ~set_margin s =
+lib/Fmt_ast.ml:5536:          ~fmt_code
+lib/Fmt_ast.ml:5539:          ~set_margin ~fmt_code
+lib/Fmt_ast.ml:5549:  fmt_code
+lib/Fmt_ast.ml:5555:  let fmt_code = fmt_code ~debug in
+lib/Fmt_ast.ml:5556:  fmt_file ~ctx:Top ~fmt_code ~debug fragment source cmts conf l
+  | Cfk_virtual _ -> noop
+  | Cfk_concrete (Override, _, _) -> str "!"
+  | Cfk_concrete (Fresh, _, _) -> noop
+
+(** Format the [:] before a type constraint. *)
+let fmt_constraint_sep ?(pro_space = true) c sep =
+  match c.conf.fmt_opts.break_colon.v with
+  | `Before -> fmt_if pro_space space_break $ str sep $ str " "
+  | `After -> fmt_if pro_space (str " ") $ str sep $ space_break
+
+let fmt_parsed_docstring c ~loc ?pro ~epi input parsed =
+  assert (not (String.is_empty input)) ;
+  let offset =
+    let pos = loc.Location.loc_start in
+    pos.pos_cnum - pos.pos_bol + 3
+  and fmt_code = c.fmt_code in
+  let doc = Fmt_odoc.fmt_parsed c.conf ~fmt_code ~offset ~input parsed in
+  Cmts.fmt c loc
+  @@ vbox_if (Option.is_none pro) 0
+       (fmt_opt pro $ hovbox 0 (str "(**" $ doc $ str "*)") $ epi)
+
+let docstring_epi ~standalone ~next ~epi ~floating =
+  let epi = if Option.is_some next then force_newline else fmt_opt epi in
+  match next with
+  | (None | Some (_, false)) when floating && not standalone ->
+      str "\n" $ epi
+  | _ -> epi
+
+let fmt_docstring c ?(standalone = false) ?pro ?epi doc =
+  list_pn (Option.value ~default:[] doc)
+    (fun ~prev:_ ({txt; loc}, floating) ~next ->
+      let epi = docstring_epi ~standalone ~next ~epi ~floating in
+      fmt_parsed_docstring c ~loc ?pro ~epi txt (Docstring.parse ~loc txt) )
+
+let fmt_docstring_around_item' ?(is_val = false) ?(force_before = false)
+    ?(fit = false) c doc1 doc2 =
+  match (doc1, doc2) with
+  | Some _, Some _ ->
+      ( fmt_docstring c ~epi:force_newline doc1
+      , fmt_docstring c ~pro:force_newline doc2 )
+  | None, None -> (noop, noop)
+  | None, Some doc | Some doc, None -> (
+      let is_tag_only =
+        List.for_all ~f:(function
+          | Ok es, _ -> Docstring.is_tag_only es
+          | _ -> false )
+      in
+      let fmt_doc ?epi ?pro doc =
+        list_pn doc (fun ~prev:_ (parsed, ({txt; loc}, floating)) ~next ->
+            let next = Option.map next ~f:snd in
+            let epi = docstring_epi ~standalone:false ~next ~epi ~floating in
+            fmt_parsed_docstring c ~loc ~epi ?pro txt parsed )
+      in
+      let floating_doc, doc =
+        doc
+        |> List.map ~f:(fun (({txt; loc}, _) as doc) ->
+            (Docstring.parse ~loc txt, doc) )
+        |> List.partition_tf ~f:(fun (_, (_, floating)) -> floating)
+      in
+      let placement =
+        if force_before then `Before

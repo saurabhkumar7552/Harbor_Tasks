@@ -1,0 +1,97 @@
+  let open Fmt in
+  match found with
+  | None | Some [] -> noop
+  | Some cmts ->
+      let epi =
+        let last_loc = Cmt.loc (List.last_exn cmts) in
+        let eol_cmt = Source.ends_line t.source last_loc in
+        let adj_cmt = eol_cmt && Location.line_difference last_loc loc = 1 in
+        fmt_or eol_cmt (fmt_or adj_cmt adj eol) (fmt_opt epi)
+      in
+      fmt_opt pro $ fmt_cmts_aux t conf cmts ~fmt_code pos $ epi
+
+let fmt_before t conf ~fmt_code ?pro ?(epi = Fmt.break 1 0) ?eol ?adj loc =
+  fmt_cmts t conf (find_cmts t `Before loc) ~fmt_code ?pro ~epi ?eol ?adj loc
+    Before
+
+let fmt_after t conf ~fmt_code ?(pro = Fmt.break 1 0) ?epi ?filter loc =
+  let open Fmt in
+  let within =
+    let cmts = find_cmts ?filter t `Within loc in
+    fmt_cmts t conf cmts ~fmt_code ~pro ?epi loc Within
+  in
+  let after =
+    let cmts = find_cmts ?filter t `After loc in
+    fmt_cmts t conf cmts ~fmt_code ~pro ?epi ~eol:noop loc After
+  in
+  within $ after
+
+let fmt_within t conf ~fmt_code ?(pro = Fmt.break 1 0) ?(epi = Fmt.break 1 0)
+    loc =
+  fmt_cmts t conf (find_cmts t `Within loc) ~fmt_code ~pro ~epi ~eol:Fmt.noop
+    loc Within
+
+module Toplevel = struct
+  let fmt_cmts t conf ~fmt_code found (pos : Cmt.pos) =
+    let open Fmt in
+    match found with
+    | None | Some [] -> noop
+    | Some (first :: _ as cmts) ->
+        let first_loc = Cmt.loc first in
+        let pro =
+          match pos with
+          | Before -> noop
+          | Within | After ->
+              if Source.begins_line t.source first_loc then
+                fmt_or
+                  (Source.empty_line_before t.source first_loc)
+                  (str "\n" $ force_break)
+                  force_newline
+              else break 1 0
+        in
+        let epi =
+          let last_loc = Cmt.loc (List.last_exn cmts) in
+          match pos with
+          | Before | Within ->
+              if Source.ends_line t.source last_loc then
+                fmt_or
+                  (Source.empty_line_after t.source last_loc)
+                  (str "\n" $ force_break)
+                  force_newline
+              else break 1 0
+          | After -> noop
+        in
+        pro $ fmt_cmts_aux t conf cmts ~fmt_code pos $ epi
+
+  let fmt_before t conf ~fmt_code loc =
+    fmt_cmts t conf (find_cmts t `Before loc) ~fmt_code Before
+
+  let fmt_after t conf ~fmt_code loc =
+    let open Fmt in
+    let within =
+      fmt_cmts t conf (find_cmts t `Within loc) ~fmt_code Within
+    in
+    let after = fmt_cmts t conf (find_cmts t `After loc) ~fmt_code After in
+    within $ after
+end
+
+let clear_remaining_inside t loc =
+  if t.debug then
+    update_remaining t ~f:(Set.filter ~f:(Fn.non (Location.contains loc)))
+
+let drop_inside t loc =
+  let clear pos =
+    update_cmts t pos
+      ~f:
+        (Multimap.filter ~f:(fun cmt ->
+             not (Location.contains loc (Cmt.loc cmt)) ) )
+  in
+  clear `Before ;
+  clear `Within ;
+  clear `After ;
+  clear_remaining_inside t loc
+
+let drop_before t loc =
+  update_cmts t `Before ~f:(fun m -> Map.remove m loc) ;
+  t
+

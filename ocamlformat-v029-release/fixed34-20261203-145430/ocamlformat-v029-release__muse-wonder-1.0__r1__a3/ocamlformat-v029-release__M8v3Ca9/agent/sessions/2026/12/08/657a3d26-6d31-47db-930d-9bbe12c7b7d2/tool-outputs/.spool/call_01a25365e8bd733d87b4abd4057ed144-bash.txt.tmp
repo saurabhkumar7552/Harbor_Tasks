@@ -1,0 +1,95 @@
+724:       STRING                 "\"hello\"" (* just an example *)
+726:       QUOTED_STRING_EXPR     "{%hello|world|}"  (* just an example *)
+728:       QUOTED_STRING_ITEM     "{%%hello|world|}" (* just an example *)
+744:%token <Docstrings.docstring> DOCSTRING "(** documentation *)"
+816:          NEW PREFIXOP STRING TRUE UIDENT UNDERSCORE
+817:          LBRACKETPERCENT QUOTED_STRING_EXPR
+3897:  | STRING       { let (s, strloc, d) = $1 in
+4051:  | STRING        { let (s, _, _) = $1 in Pdir_string s }
+4068:  s = STRING
+4277:  | QUOTED_STRING_EXPR
+4282:  | QUOTED_STRING_ITEM
+1444:    | primitive_declaration
+1694:    | primitive_declaration
+3144:primitive_declaration:
+        Ppat_tuple(List.rev pat, closed) }
+;
+%inline pattern_semi_list:
+  ps = separated_or_terminated_nonempty_list(SEMI, pattern)
+    { ps }
+;
+(* A label-pattern list is a nonempty list of label-pattern pairs, optionally
+   followed with an UNDERSCORE, separated-or-terminated with semicolons. *)
+%inline record_pat_content:
+  listx(SEMI, record_pat_field, UNDERSCORE)
+    { let fields, closed = $1 in
+      let closed =
+        match closed with
+        | None -> OClosed
+        | Some { txt = (); loc } -> OOpen loc
+      in
+      fields, closed }
+;
+%inline record_pat_field:
+  label = mkrhs(label_longident)
+  octy = preceded(COLON, core_type)?
+  opat = preceded(EQUAL, pattern)?
+    { label, octy, opat }
+;
+
+/* Value descriptions */
+
+value_description:
+  VAL
+  ext = ext
+  attrs1 = attributes
+  id = mkrhs(val_ident)
+  COLON
+  ty = possibly_poly(core_type)
+  attrs2 = post_item_attributes
+    { let attrs = Attr.ext_attrs ?ext ~before:attrs1 ~after:attrs2 () in
+      let loc = make_loc $sloc in
+      let docs = symbol_docs $sloc in
+      Val.mk id ty ~attrs ~loc ~docs
+    }
+;
+
+/* Primitive declarations */
+
+primitive_declaration:
+  EXTERNAL
+  ext = ext
+  attrs1 = attributes
+  id = mkrhs(val_ident)
+  COLON
+  ty = possibly_poly(core_type)
+  EQUAL
+  prim = mkrhs(raw_string)+
+  attrs2 = post_item_attributes
+    { let attrs = Attr.ext_attrs ?ext ~before:attrs1 ~after:attrs2 () in
+      let loc = make_loc $sloc in
+      let docs = symbol_docs $sloc in
+      Val.mk id ty ~prim ~attrs ~loc ~docs
+    }
+;
+
+(* Type declarations and type substitutions. *)
+
+(* Type declarations [type t = u] and type substitutions [type t := u] are very
+   similar, so we view them as instances of [generic_type_declarations]. In the
+   case of a type declaration, the use of [nonrec_flag] means that [NONREC] may
+   be absent or present, whereas in the case of a type substitution, the use of
+   [no_nonrec_flag] means that [NONREC] must be absent. The use of [type_kind]
+   versus [type_subst_kind] means that in the first case, we expect an [EQUAL]
+   sign, whereas in the second case, we expect [COLONEQUAL]. *)
+
+%inline type_declarations:
+  generic_type_declarations(nonrec_flag, type_kind)
+    { $1 }
+;
+
+%inline type_subst_declarations:
+  generic_type_declarations(no_nonrec_flag, type_subst_kind)
+    { $1 }
+;
+

@@ -1,0 +1,81 @@
+1991:and fmt_match c ?pro ?eol ~loc ~parens ~infix_ext_attrs ctx xexp cs e0
+1992-    keyword =
+1993-  let outer_attributes = xexp.ast.pexp_attributes in
+1994-  let has_outer_attributes = not (List.is_empty outer_attributes) in
+1995-  let outer_parens = parens && has_outer_attributes in
+1996-  let parens = parens || has_outer_attributes in
+1997-  let cmts_before = Cmts.fmt_before c ?eol loc in
+1998-  let ctx0 = xexp.ctx in
+1999-  let indent = Params.match_indent c.conf ~parens ~ctx:ctx0 in
+2000-  let pro_outer, pro_inner =
+2001-    let pro = fmt_opt pro in
+2002-    if Params.Exp.match_inner_pro ~ctx0 ~parens then (noop, pro)
+2003-    else (pro, noop)
+2004-  in
+2005-  hvbox indent
+2006-    ( cmts_before $ pro_outer
+2007-    $ Params.Exp.wrap c.conf ~parens:outer_parens
+2008-        ( Params.Exp.wrap c.conf ~parens ~disambiguate:(not outer_parens)
+2009-            ( Params.Align.match_ c.conf ~xexp
+2010-            @@ ( hvbox 0
+2011-                   ( fmt_infix_ext_attrs c
+2012-                       ~pro:(hvbox 0 (pro_inner $ keyword))
+2013-                       infix_ext_attrs
+2014-                   $ break 1 2
+2015-                   $ fmt_expression c (sub_exp ~ctx e0)
+2016-                   $ space_break $ str "with" )
+2017-               $ space_break $ fmt_cases c ctx cs ) )
+2018-        $ fmt_attributes c ~pre:Space outer_attributes ) )
+2019-
+2020-and fmt_expression c ?(box = true) ?(pro = noop) ?eol ?parens
+2021-    ?(indent_wrap = 0) ({ast= exp; ctx= ctx0} as xexp) =
+2022-  protect c (Exp exp)
+2023-  @@
+2024-  let {pexp_desc; pexp_loc; pexp_attributes; _} = exp in
+2025-  update_config_maybe_disabled c pexp_loc
+2026-    (Ast.Infix_ext_attrs.extract_attrs exp.pexp_desc @ pexp_attributes)
+2027-  @@ fun c ->
+2028-  Cmts.relocate_wrongfully_attached_cmts c.cmts c.source exp ;
+2029-  let pro =
+2030-    (* Some expressions format the 'pro' and comments differently. *)
+2031-    let cmts_in_pro =
+2032-      match exp.pexp_desc with
+2033-      | Pexp_function _ | Pexp_match _ | Pexp_try _ | Pexp_beginend _
+2034-       |Pexp_ifthenelse _ ->
+2035-          noop
+2036-      | _ -> Cmts.fmt_before c ?eol pexp_loc
+2037-    in
+2038-    cmts_in_pro $ pro
+2039-  in
+2040-  let fmt_cmts_after k = k $ Cmts.fmt_after c pexp_loc in
+2041-  let fmt_atrs = fmt_attributes c ~pre:Space pexp_attributes in
+2042-  let has_attr = not (List.is_empty pexp_attributes) in
+2043-  let parens = Option.value parens ~default:(parenze_exp xexp) in
+2044-  let ctx = Exp exp in
+2045-  let fmt_args_grouped ?epi e0 a1N =
+2046-    fmt_args_grouped c ctx ?epi ((Nolabel, e0) :: a1N)
+2047-  in
+2048-  hvbox_if box 0 ~name:"expr"
+2049-  @@ fmt_cmts_after
+2050-  @@
+2051-  match pexp_desc with
+2052-  | Pexp_apply (_, []) -> impossible "not produced by parser"
+2053-  | Pexp_sequence
+2054-      ( { pexp_desc=
+2055-            Pexp_extension
+2056-              ( name
+2057-              , PStr
+2058-                  [ ( { pstr_desc=
+2059-                          Pstr_eval
+2060-                            ( ( { pexp_desc=
+2061-                                    Pexp_function
+2062-                                      ( args
+2063-                                      , typ
+2064-                                      , (Pfunction_body _ as body)
+2065-                                      , infix_ext_attrs )
+2066-                                ; _ } as call )
+2067-                            , [] )
+2068-                      ; pstr_loc= _ } as _pld ) ] )
+2069-        ; _ }
+2070-      , e2
+2071-      , ext ) ->

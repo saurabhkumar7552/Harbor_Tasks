@@ -1,0 +1,63 @@
+3479:and fmt_cases c ctx cs = list_fl cs (fmt_case c ctx)
+3480-
+3481:and fmt_case c ctx ~first ~last case =
+3482-  let {pc_lhs; pc_guard; pc_rhs} = case in
+3483-  let xrhs = sub_exp ~ctx pc_rhs in
+3484-  (* side effects of Cmts.fmt_before before [fmt_lhs] is important *)
+3485-  let leading_cmt = Cmts.fmt_before c pc_lhs.ppat_loc in
+3486-  let xlhs = sub_pat ~ctx pc_lhs in
+3487-  let paren_lhs =
+3488-    match pc_lhs.ppat_desc with
+3489-    | Ppat_or _ when Option.is_some pc_guard -> true
+3490-    | _ -> parenze_pat xlhs
+3491-  in
+3492-  let cmts_before = Cmts.has_before c.cmts pc_rhs.pexp_loc in
+3493-  let p =
+3494-    Params.get_cases c.conf
+3495-      ~fmt_infix_ext_attrs:(fun ~pro iea -> fmt_infix_ext_attrs c ~pro iea)
+3496-      ~ctx ~first ~last ~cmts_before ~xbch:xrhs
+3497-  in
+3498-  p.leading_space $ leading_cmt
+3499-  $ p.box_all
+3500-      ( p.box_pattern_arrow
+3501-          ( hvbox 0
+3502-              ( fmt_pattern c ~pro:p.bar ~parens:paren_lhs xlhs
+3503-              $ opt pc_guard (fun g ->
+3504-                  break 1 2 $ str "when " $ fmt_expression c (sub_exp ~ctx g) )
+3505-              )
+3506-          $ p.break_before_arrow $ str "->" $ p.break_after_arrow
+3507-          $ p.open_paren_branch )
+3508-      $ p.break_after_opening_paren
+3509-      $ hovbox 0
+3510-          ( fmt_expression ?eol:p.expr_eol c ?parens:p.expr_parens
+3511-              p.branch_expr
+3512-          $ p.close_paren_branch ) )
+3513-
+3514-and fmt_value_description c ctx vd =
+3515-  let {pval_name= {txt; loc}; pval_type; pval_prim; pval_attributes; pval_loc}
+3516-      =
+3517-    vd
+3518-  in
+3519-  update_config_maybe_disabled_attrs c pval_loc pval_attributes
+3520-  @@ fun c ->
+3521-  let pre = if List.is_empty pval_prim then "val" else "external" in
+3522-  let doc_before, doc_after, attrs_before, attrs_after =
+3523-    fmt_docstring_around_item_attrs ~is_val:true c pval_attributes
+3524-  in
+3525-  let ext = pval_attributes.attrs_extension in
+3526-  let fmt_val_prim {txt= s; loc} =
+3527-    hvbox 0 @@ Cmts.fmt c loc
+3528-    @@
+3529-    if String.exists s ~f:(function ' ' | '\n' -> true | _ -> false) then
+3530-      wrap (str "{|") (str "|}") (str s)
+3531-    else wrap (str "\"") (str "\"") (str (String.escaped s))
+3532-  in
+3533-  hvbox 0
+3534-    ( doc_before
+3535-    $ box_fun_sig_args c 2
+3536-        ( str pre
+3537-        $ fmt_extension_suffix c ext
+3538-        $ fmt_attributes c ~pre:(Break (1, 0)) attrs_before
+3539-        $ str " "
+3540-        $ Cmts.fmt c loc
+3541-            (wrap_if

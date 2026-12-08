@@ -1,0 +1,31 @@
+let normalize_cmt (conf : Conf.t) =
+  let parse_comments_as_doc =
+    conf.fmt_opts.ocp_indent_compat.v && conf.fmt_opts.parse_docstrings.v
+  in
+  object (self)
+    method cmt c =
+      let decoded = Cmt.decode c in
+      match decoded.Cmt.kind with
+      | Verbatim txt -> txt
+      | Doc txt -> self#doc txt
+      | Normal txt ->
+          if parse_comments_as_doc then self#doc txt
+          else Docstring.normalize_text txt
+      | Code txt -> self#code txt
+      | Asterisk_prefixed lines ->
+          (* Note: An asterisk prefixed comment can turn into a normal
+             comment if it's two lines long and its second line is
+             whitespaces. They must normalize to the same thing. *)
+          String.concat ~sep:"" (List.map ~f:Docstring.normalize_text lines)
+
+    method doc d = docstring conf ~normalize_code:self#code d
+
+    method code c =
+      let mapper =
+        make_mapper ~ignore_doc_comments:false ~normalize_doc:self#doc
+      in
+      let normalize_cmt _conf cmt = self#cmt cmt in
+      normalize_code ~normalize_cmt conf mapper c
+  end
+
+let normalize_code (conf : Conf.t) code =

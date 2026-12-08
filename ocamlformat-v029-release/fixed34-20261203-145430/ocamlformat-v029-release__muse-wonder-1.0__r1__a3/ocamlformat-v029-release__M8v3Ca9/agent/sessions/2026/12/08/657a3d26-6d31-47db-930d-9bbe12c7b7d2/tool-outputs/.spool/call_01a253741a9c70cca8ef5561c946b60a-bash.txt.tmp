@@ -1,0 +1,122 @@
+1873:  let parenze_typ ({ctx; ast= typ} as xtyp) =
+      | Pcl_apply _ -> Some Apply
+      | Pcl_structure _ -> Some Apply
+      | Pcl_let _ -> Some Low
+      | _ -> None )
+    | Top | Pat _ | Mty _ | Mod _ | Sig _ | Str _ | Tli _ | Clf _ | Ctf _
+     |Rep | Mb _ | Md _ | Cd _ | Ctd _ ->
+        None
+
+  (** [ambig_prec {ctx; ast}] holds when [ast] is ambiguous in its context
+      [ctx], indicating that [ast] should be parenthesized. Meaningful for
+      binary operators, otherwise returns [None] if [ctx] has no precedence
+      or [Some None] if [ctx] does but [ast] does not. *)
+  let ambig_prec ({ast; _} as xast) =
+    match prec_ctx xast with
+    | Some (prec_ctx, which_child) -> (
+      match prec_ast ast with
+      | Some prec_ast ->
+          let ambiguous =
+            match Prec.compare prec_ctx prec_ast with
+            | 0 ->
+                (* which child and associativity match: no parens *)
+                (* which child and assoc conflict: add parens *)
+                Assoc.equal which_child Non
+                || not (Assoc.equal (Assoc.of_prec prec_ast) which_child)
+            (* add parens only when the context has a higher prec than ast *)
+            | cmp -> cmp >= 0
+          in
+          if ambiguous then `Ambiguous else `Non_ambiguous
+      | None -> `No_prec_ast )
+    | None -> `No_prec_ctx
+
+  (** [parenze_typ {ctx; ast}] holds when type [ast] should be parenthesized
+      in context [ctx]. *)
+  let parenze_typ ({ctx; ast= typ} as xtyp) =
+    assert_check_typ xtyp ;
+    match xtyp with
+    | {ast= {ptyp_desc= Ptyp_package _; _}; _} -> true
+    | {ast= {ptyp_desc= Ptyp_alias _; _}; ctx= Typ _} -> true
+    | { ast= {ptyp_desc= Ptyp_arrow _ | Ptyp_tuple _; _}
+      ; ctx= Typ {ptyp_desc= Ptyp_class _; _} } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _; _}
+      ; ctx=
+          ( Str {pstr_desc= Pstr_typext _; _}
+          | Sig {psig_desc= Psig_typext _; _} ) } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _; _}
+      ; ctx= Td {ptype_kind= Ptype_variant l; _} }
+      when List.exists l ~f:(fun c ->
+               match c.pcd_args with
+               | Pcstr_tuple l -> List.exists l ~f:(phys_equal typ)
+               | _ -> false ) ->
+        true
+    | { ast= {ptyp_desc= Ptyp_alias _ | Ptyp_arrow _ | Ptyp_tuple _; _}
+      ; ctx=
+          ( Str {pstr_desc= Pstr_exception _; _}
+          | Sig {psig_desc= Psig_exception _; _} ) } ->
+        true
+    | { ast= {ptyp_desc= Ptyp_tuple ({lte_label= Some _; _} :: _); _}
+      ; ctx= Typ {ptyp_desc= Ptyp_arrow _; _} } ->
+        true
+    | _ -> (
+      match ambig_prec (sub_ast ~ctx (Typ typ)) with
+      | `Ambiguous -> true
+      | _ -> false )
+
+  (** [parenze_cty {ctx; ast}] holds when class type [ast] should be
+      parenthesized in context [ctx]. *)
+  let parenze_cty ({ctx; ast= cty} as xcty) =
+    assert_check_cty xcty ;
+    match ambig_prec (sub_ast ~ctx (Cty cty)) with
+    | `Ambiguous -> true
+    | _ -> false
+
+  (** [parenze_mty {ctx; ast}] holds when module type [ast] should be
+      parenthesized in context [ctx]. *)
+  let parenze_mty {ctx; ast= mty} =
+    Mty.has_trailing_attributes mty
+    ||
+    match (ctx, mty.pmty_desc) with
+    | Mty {pmty_desc= Pmty_with _; _}, Pmty_with _ -> true
+    | _ -> false
+
+  (** [parenze_mod {ctx; ast}] holds when module expr [ast] should be
+      parenthesized in context [ctx]. *)
+  let parenze_mod {ctx; ast= m} =
+    Mod.has_trailing_attributes m
+    ||
+    match (ctx, m.pmod_desc) with
+    (* The RHS of an application is always parenthesized already. *)
+    | Mod {pmod_desc= Pmod_apply (_, x); _}, Pmod_functor _ when m == x ->
+        false
+    | Mod {pmod_desc= Pmod_apply _ | Pmod_apply_unit _; _}, Pmod_functor _ ->
+        true
+    | _ -> false
+
+  (* Whether a pattern should be parenthesed if followed by a [:]. *)
+  let exposed_right_colon pat =
+    match pat.ppat_desc with
+    (* Some patterns that are always parenthesed are not mentionned here:
+       Ppat_constraint, Ppat_unpack *)
+    | Ppat_tuple _ -> true
+    | _ -> false
+
+  let parenze_pat_in_bindings' ~pat_of_binding bindings pat =
+    let parenze_pat_in_binding ~constraint_ =
+      (* Some patterns must be parenthesed when followed by a colon. *)
+      (exposed_right_colon pat && Option.is_some constraint_)
+      ||
+      match pat.ppat_desc with
+      | Ppat_construct (_, Some _)
+       |Ppat_variant (_, Some _)
+       |Ppat_cons _ | Ppat_alias _ | Ppat_or _ ->
+          (* These parentheses serve as disambiguation for value_bindings but
+             are mandatory for binding_op. *)
+          true
+      | _ -> false
+    in
+    List.exists bindings ~f:(fun binding ->
+        let pat', constraint_ = pat_of_binding binding in
+        (* [pat] appears on the left side of a binding. *)

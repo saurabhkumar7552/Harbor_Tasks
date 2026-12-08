@@ -1,0 +1,100 @@
+830:and fmt_arrow_type c ~ctx ?indent ~parens ~parent_has_parens args fmt_ret_typ
+831-    =
+832-  let indent =
+833-    match indent with
+834-    | Some k -> k
+835-    | None ->
+836-        fmt_if
+837-          Poly.(c.conf.fmt_opts.break_separators.v = `Before)
+838-          (fmt_or c.conf.fmt_opts.ocp_indent_compat.v (fits_breaks "" "")
+839-             (fits_breaks "" "   ") )
+840-  and ret_typ =
+841-    match fmt_ret_typ with
+842-    | Some k -> arrow_sep c ~parens:parent_has_parens $ k
+843-    | None -> noop
+844-  in
+845-  indent
+846-  $ wrap_if parens (str "(") (str ")")
+847-      ( list args
+848-          (arrow_sep c ~parens:parent_has_parens)
+849-          (fmt_arrow_param c ctx)
+850-      $ ret_typ )
+851-
+852-(* The context of [xtyp] refers to the RHS of the expression (namely
+853-   Pexp_constraint) and does not give a relevant information as to whether
+854-   [xtyp] should be parenthesized. [constraint_ctx] gives the higher context
+855-   of the expression, i.e. if the expression is part of a `fun`
+856-   expression. *)
+857-and fmt_core_type c ?(box = true) ?pro ?(pro_space = true) ?constraint_ctx
+858-    ({ast= typ; ctx= ctx0} as xtyp) =
+859-  protect c (Typ typ)
+860-  @@
+861-  let {ptyp_desc; ptyp_attributes; ptyp_loc; _} = typ in
+862-  update_config_maybe_disabled c ptyp_loc ptyp_attributes
+863-  @@ fun c ->
+864-  ( match pro with
+865-    | Some pro -> fmt_constraint_sep ~pro_space c pro
+866-    | None -> noop )
+867-  $
+868-  let doc, atrs = doc_atrs ptyp_attributes in
+869-  Cmts.fmt c ptyp_loc
+870-  @@ (fun k -> k $ fmt_docstring c ~pro:space_break doc)
+871-  @@ ( if List.is_empty atrs then Fn.id
+872-       else fun k ->
+873-         hvbox 0 (Params.parens c.conf (k $ fmt_attributes c ~pre:Cut atrs))
+874-     )
+875-  @@
+876-  let parens = parenze_typ xtyp in
+877-  hvbox_if box 0
+878-  @@ Params.parens_if
+879-       (match typ.ptyp_desc with Ptyp_tuple _ -> false | _ -> parens)
+880-       c.conf
+881-  @@
+882-  let in_type_declaration =
+883-    match ctx0 with
+884-    | Td {ptype_manifest= Some t; _} -> phys_equal t typ
+885-    | _ -> false
+886-  in
+887-  let ctx = Typ typ in
+888-  let parenze_constraint_ctx =
+889-    match constraint_ctx with
+890-    | Some `Fun when not parens -> true
+891-    | _ -> false
+892-  in
+893-  match ptyp_desc with
+894-  | Ptyp_alias (typ, str) ->
+895-      hvbox 0
+896-        (wrap_if parenze_constraint_ctx (Fmt.str "(") (Fmt.str ")")
+897-           ( fmt_core_type c (sub_typ ~ctx typ)
+898-           $ space_break $ Fmt.str "as" $ space_break
+899-           $ Cmts.fmt c str.loc @@ fmt_type_var str.txt ) )
+900-  | Ptyp_any -> str "_"
+901-  | Ptyp_arrow (args, ret_typ) ->
+902-      Cmts.relocate c.cmts ~src:ptyp_loc
+903-        ~before:(List.hd_exn args).pap_type.ptyp_loc ~after:ret_typ.ptyp_loc ;
+904-      let indent =
+905-        match pro with
+906-        | Some pro when c.conf.fmt_opts.ocp_indent_compat.v ->
+907-            let indent =
+908-              if Poly.(c.conf.fmt_opts.break_separators.v = `Before) then 2
+909-              else 0
+910-            in
+--
+917:      fmt_arrow_type c ~ctx ?indent ~parens:parenze_constraint_ctx
+918-        ~parent_has_parens:parens args (Some fmt_ret_typ)
+919-  | Ptyp_constr (lid, []) -> fmt_longident_loc c lid
+920-  | Ptyp_constr (lid, [t1]) ->
+921-      hvbox
+922-        (Params.Indent.type_constr c.conf)
+923-        ( fmt_core_type c (sub_typ ~ctx t1)
+924-        $ space_break $ fmt_longident_loc c lid )
+925-  | Ptyp_constr (lid, t1N) ->
+926-      hvbox
+927-        (Params.Indent.type_constr c.conf)
+928-        ( wrap_fits_breaks c.conf "(" ")"
+929-            (list t1N (Params.comma_sep c.conf)
+930-               (sub_typ ~ctx >> fmt_core_type c) )
+931-        $ space_break $ fmt_longident_loc c lid )
+932-  | Ptyp_extension ext ->
+933-      hvbox c.conf.fmt_opts.extension_indent.v (fmt_extension c ctx ext)
+934-  | Ptyp_package {ppt_path= id; ppt_cstrs= cnstrs; ppt_attrs= attrs; ppt_loc}

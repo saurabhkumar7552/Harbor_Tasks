@@ -1,0 +1,94 @@
+543:  | ("@children_order")
+567:  | "@canonical" ((horizontal_space+ [^ '\r' '\n']*)? as identifier)
+
+(* Converts a tag to a series of words. This is used in error recovery, when a
+   tag cannot be generated. *)
+let tag_to_words = function
+  | `Author s -> [ `Word "@author"; `Space " "; `Word s ]
+  | `Before s -> [ `Word "@before"; `Space " "; `Word s ]
+  | `Canonical s -> [ `Word "@canonical"; `Space " "; `Word s ]
+  | `Deprecated -> [ `Word "@deprecated" ]
+  | `Inline -> [ `Word "@inline" ]
+  | `Open -> [ `Word "@open" ]
+  | `Closed -> [ `Word "@closed" ]
+  | `Hidden -> [ `Word "@hidden" ]
+  | `Param s -> [ `Word "@param"; `Space " "; `Word s ]
+  | `Raise s -> [ `Word "@raise"; `Space " "; `Word s ]
+  | `Return -> [ `Word "@return" ]
+  | `See (`Document, s) -> [ `Word "@see"; `Space " "; `Word ("\"" ^ s ^ "\"") ]
+  | `See (`File, s) -> [ `Word "@see"; `Space " "; `Word ("'" ^ s ^ "'") ]
+  | `See (`Url, s) -> [ `Word "@see"; `Space " "; `Word ("<" ^ s ^ ">") ]
+  | `Since s -> [ `Word "@since"; `Space " "; `Word s ]
+  | `Version s -> [ `Word "@version"; `Space " "; `Word s ]
+  | `Children_order -> [ `Word "@children_order" ]
+  | `Short_title -> [ `Word "@short_title" ]
+
+(* {3 Block element lists} *)
+
+(* Consumes tokens making up a sequence of block elements. These are:
+
+   - paragraphs,
+   - code blocks,
+   - verbatim text blocks,
+   - tables,
+   - lists, and
+   - section headings. *)
+let rec block_element_list :
+    type block stops_at_which_tokens.
+    (block, stops_at_which_tokens) context ->
+    parent_markup:[< Token.t | `Comment ] ->
+    input ->
+    block with_location list
+    * stops_at_which_tokens with_location
+    * where_in_line =
+            | (`Author s | `Since s | `Version s | `Canonical s) as tag ->
+                let s = String.trim s in
+                if s = "" then
+                  Parse_error.should_not_be_empty ~what:(Token.describe token)
+                    location
+                  |> add_warning input;
+                let tag =
+                  match tag with
+                  | `Author _ -> `Author s
+                  | `Since _ -> `Since s
+                  | `Version _ -> `Version s
+                  | `Canonical _ ->
+                      (* TODO The location is only approximate, as we need lexer
+                         cooperation to get the real location. *)
+                      let r_location =
+                        Loc.nudge_start (String.length "@canonical ") location
+                      in
+                      `Canonical (Loc.at r_location s)
+                in
+
+                let tag = Loc.at location (`Tag tag) in
+                consume_block_elements `After_text (tag :: acc)
+            | (`Deprecated | `Return | `Children_order | `Short_title) as tag ->
+                let content, _stream_head, where_in_line =
+                  block_element_list (In_implicitly_ended `Tag)
+                    ~parent_markup:token input
+                in
+                let tag =
+                  match tag with
+                  | `Deprecated -> `Deprecated content
+                  | `Return -> `Return content
+                  | `Children_order -> `Children_order content
+                  | `Short_title -> `Short_title content
+                in
+                let location =
+                  location :: List.map Loc.location content |> Loc.span
+                in
+                let tag = Loc.at location (`Tag tag) in
+                consume_block_elements where_in_line (tag :: acc)
+            | (`Param _ | `Raise _ | `Before _) as tag ->
+                let content, _stream_head, where_in_line =
+                  block_element_list (In_implicitly_ended `Tag)
+                    ~parent_markup:token input
+                in
+                let tag =
+                  match tag with
+                  | `Param s -> `Param (s, content)
+                  | `Raise s -> `Raise (s, content)
+                  | `Before s -> `Before (s, content)
+                in
+                let location =

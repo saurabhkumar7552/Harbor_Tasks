@@ -1,0 +1,131 @@
+59:module Parse = struct
+60:  let normalize_mapper ~ocaml_version ~preserve_beginend =
+310:  let ast (type a) (fg : a t) ~ocaml_version ~preserve_beginend ~input_name
+312:    map fg (normalize_mapper ~ocaml_version ~preserve_beginend)
+320:    | Structure -> Parse.implementation ~ocaml_version lexbuf
+321:    | Signature -> Parse.interface ~ocaml_version lexbuf
+322:    | Use_file -> Parse.use_file ~ocaml_version lexbuf
+323:    | Core_type -> Parse.core_type ~ocaml_version lexbuf
+324:    | Module_type -> Parse.module_type ~ocaml_version lexbuf
+325:    | Expression -> Parse.expression ~ocaml_version lexbuf
+        , Some
+            { pexp_desc=
+                Pexp_coerce
+                  ( { pexp_desc= Pexp_ident {txt= v_txt; _}
+                    ; pexp_attributes= []
+                    ; _ }
+                  , None
+                  , t2 )
+            ; pexp_attributes= []
+            ; _ } )
+        when enable_short_field_annot
+             && Std_longident.field_alias ~field:f.txt v_txt ->
+          (f, Some (Pcoerce (Some t1, t2)), None)
+      | _ -> (f, t, Option.map ~f:(m.expr m) v)
+    in
+    let pat_record_field m (f, t, v) =
+      match (t, v) with
+      (* [{ x = x }] -> [{ x }] *)
+      | _, Some {ppat_desc= Ppat_var {txt= v_txt; _}; ppat_attributes= []; _}
+        when Std_longident.field_alias ~field:f.txt (Lident v_txt) ->
+          (f, t, None)
+      (* [{ x = (x : t) }] -> [{ x : t}] *)
+      | ( None
+        , Some
+            { ppat_desc=
+                Ppat_constraint
+                  ( { ppat_desc= Ppat_var {txt= v_txt; _}
+                    ; ppat_attributes= []
+                    ; _ }
+                  , t )
+            ; ppat_attributes= []
+            ; _ } )
+        when enable_short_field_annot
+             && Std_longident.field_alias ~field:f.txt (Lident v_txt) ->
+          (f, Some t, None)
+      | _ -> (f, t, Option.map ~f:(m.pat m) v)
+    in
+    let map_labeled_tuple_element m f = function
+      | Lte_simple lte -> f m lte
+      | (Lte_constrained_pun _ | Lte_pun _) as x -> x
+    in
+    let pat_tuple_elt m te =
+      match (te.lte_label, te.lte_elt) with
+      (* [ ~x:x ] -> [ ~x ] *)
+      | ( Some lbl
+        , {ppat_desc= Ppat_var {txt= v_txt; _}; ppat_attributes= []; _} )
+        when String.equal lbl.txt v_txt ->
+          Lte_pun lbl
+      (* [~x:(x : t)] -> [ ~(x : t)] *)
+      | ( Some lbl
+        , { ppat_desc=
+              Ppat_constraint
+                ( { ppat_desc= Ppat_var {txt= v_txt; _}
+                  ; ppat_attributes= []
+                  ; _ }
+                , t )
+          ; ppat_attributes= []
+          ; ppat_loc
+          ; _ } )
+        when String.equal lbl.txt v_txt ->
+          Lte_constrained_pun
+            { loc= {lbl.loc with loc_end= ppat_loc.loc_end}
+            ; label= lbl
+            ; type_constraint= t }
+      | lte_label, pat -> Lte_simple {lte_label; lte_elt= m.pat m pat}
+    in
+    let pat_tuple_elt m lte =
+      map_labeled_tuple_element m pat_tuple_elt lte
+    in
+    let exp_tuple_elt m te =
+      match (te.lte_label, te.lte_elt) with
+      (* [ ~x:x ] -> [ ~x ] *)
+      | ( Some lbl
+        , { pexp_desc= Pexp_ident {txt= Lident v_txt; _}
+          ; pexp_attributes= []
+          ; _ } )
+        when String.equal lbl.txt v_txt ->
+          Lte_pun lbl
+      (* [~x:(x : t)] -> [ ~(x : t)] *)
+      | ( Some lbl
+        , { pexp_desc=
+              Pexp_constraint
+                ( { pexp_desc= Pexp_ident {txt= Lident v_txt; _}
+                  ; pexp_attributes= []
+                  ; _ }
+                , t )
+          ; pexp_attributes= []
+          ; pexp_loc
+          ; _ } )
+        when String.equal lbl.txt v_txt ->
+          Lte_constrained_pun
+            { loc= {lbl.loc with loc_end= pexp_loc.loc_end}
+            ; label= lbl
+            ; type_constraint= Pconstraint t }
+      (* [~x:(x : t1 :> t2)] -> [ ~(x : t1 :> t2)] *)
+      | ( Some lbl
+        , { pexp_desc=
+              Pexp_coerce
+                ({pexp_desc= Pexp_ident {txt= Lident v_txt; _}; _}, bty, tty)
+          ; pexp_attributes= []
+          ; pexp_loc
+          ; _ } )
+        when String.equal lbl.txt v_txt ->
+          Lte_constrained_pun
+            { loc= {lbl.loc with loc_end= pexp_loc.loc_end}
+            ; label= lbl
+            ; type_constraint= Pcoerce (bty, tty) }
+      | lte_label, exp -> Lte_simple {lte_label; lte_elt= m.expr m exp}
+    in
+    let exp_tuple_elt m lte =
+      map_labeled_tuple_element m exp_tuple_elt lte
+    in
+    let binding_op (m : Ast_mapper.mapper) b =
+      let b' =
+        let loc_start = b.pbop_op.loc.loc_start in
+        let loc_end = b.pbop_exp.pexp_loc.loc_end in
+        {b with pbop_loc= {b.pbop_loc with loc_start; loc_end}}
+      in
+      Ast_mapper.default_mapper.binding_op m b'
+    in
+    let pat m = function
