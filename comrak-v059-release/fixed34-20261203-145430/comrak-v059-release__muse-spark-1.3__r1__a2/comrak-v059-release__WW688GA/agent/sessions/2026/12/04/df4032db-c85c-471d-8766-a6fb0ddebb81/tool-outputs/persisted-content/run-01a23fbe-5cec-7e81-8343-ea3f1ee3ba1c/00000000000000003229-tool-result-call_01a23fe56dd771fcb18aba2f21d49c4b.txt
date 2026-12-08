@@ -1,0 +1,174 @@
+edited
+changed lines: lines 387-463
+--- original
++++ updated
+@@
+-    #[cfg(feature = "syntect")]
+-    {
+-        let theme = cli.syntax_highlighting;
+-        if theme.is_empty() || theme == "none" {
+-            syntax_highlighter = None;
+-        } else {
+-            adapter = SyntectAdapter::new(Some(&theme));
+-            syntax_highlighter = Some(&adapter);
+-        }
+-    }
+-
+-    // The stdlib is very good at reserving buffer space based on available
+-    // information; don't try to one-up it.
+-    let input = match cli.files {
+-        None => {
+-            let mut buf = String::new();
+-            std::io::stdin().read_to_string(&mut buf)?;
+-            buf
+-        }
+-        Some(ref paths) => {
+-            let mut buf = String::new();
+-            for path in paths {
+-                match fs::File::open(path) {
+-                    Ok(mut io) => {
+-                        io.read_to_string(&mut buf)?;
+-                    }
+-                    Err(e) => {
+-                        eprintln!("failed to read {}: {}", path.display(), e);
+-                        process::exit(EXIT_READ_INPUT);
+-                    }
+-                }
+-            }
+-            buf
+-        }
+-    };
+-
+-    let arena = Arena::new();
+-    let root = comrak::parse_document(&arena, &input, &options);
+-
+-    let formatter = if cli.inplace {
+-        comrak::format_commonmark_with_plugins
+-    } else {
+-        match cli.format {
+-            Format::Html => {
+-                #[cfg(feature = "syntect")]
+-                {
+-                    plugins.render.codefence_syntax_highlighter = syntax_highlighter;
+-                }
+-                comrak::format_html_with_plugins
+-            }
+-            Format::Xml => comrak::format_xml_with_plugins,
+-            Format::CommonMark => comrak::format_commonmark_with_plugins,
+-        }
+-    };
+-
+-    if let Some(output_filename) = cli.output {
+-        let mut bw = BufWriter::new(fs::File::create(output_filename)?);
+-        fmt2io::write(&mut bw, |writer| {
+-            formatter(root, &options, writer, &plugins)
+-        })?;
+-        std::io::Write::flush(&mut bw)?;
+-    } else if cli.inplace {
+-        // We already assert there's exactly one input file.
+-        let output_filename = cli.files.as_ref().unwrap().first().unwrap();
+-        let mut bw = BufWriter::new(fs::File::create(output_filename)?);
+-        fmt2io::write(&mut bw, |writer| {
+-            formatter(root, &options, writer, &plugins)
+-        })?;
+-        std::io::Write::flush(&mut bw)?;
+-    } else {
+-        let stdout = std::io::stdout();
+-        let mut bw = BufWriter::new(stdout.lock());
+-        fmt2io::write(&mut bw, |writer| {
+-            formatter(root, &options, writer, &plugins)
+-        })?;
+-        std::io::Write::flush(&mut bw)?;
+-    };
++    #[cfg(feature = "syntect")]
++    {
++        let theme = cli.syntax_highlighting;
++        if theme.is_empty() || theme == "none" {
++            syntax_highlighter = None;
++        } else if theme == "css" {
++            adapter = SyntectAdapter::new(None);
++            syntax_highlighter = Some(&adapter);
++        } else {
++            adapter = SyntectAdapter::new(Some(&theme));
++            syntax_highlighter = Some(&adapter);
++        }
++    }
++
++    // The stdlib is very good at reserving buffer space based on available
++    // information; don't try to one-up it.
++    let read_input = |path: Option<&PathBuf>| -> Result<String, Box<dyn Error>> {
++        match path {
++            None => {
++                let mut buf = String::new();
++                std::io::stdin().read_to_string(&mut buf)?;
++                Ok(buf)
++            }
++            Some(path) => match fs::File::open(path) {
++                Ok(mut io) => {
++                    let mut buf = String::new();
++                    io.read_to_string(&mut buf)?;
++                    Ok(buf)
++                }
++                Err(e) => {
++                    eprintln!("failed to read {}: {}", path.display(), e);
++                    process::exit(EXIT_READ_INPUT);
++                }
++            },
++        }
++    };
++
++    if cli.inplace {
++        // Reformat each input file in place; accepts multiple arguments.
++        for path in cli.files.as_ref().unwrap() {
++            let input = read_input(Some(path))?;
++            let arena = Arena::new();
++            let root = comrak::parse_document(&arena, &input, &options);
++            let mut bw = BufWriter::new(fs::File::create(path)?);
++            fmt2io::write(&mut bw, |writer| {
++                comrak::format_commonmark_with_plugins(root, &options, writer, &plugins)
++            })?;
++            std::io::Write::flush(&mut bw)?;
++        }
++        process::exit(EXIT_SUCCESS);
++    }
++
++    let input = match cli.files {
++        None => read_input(None)?,
++        Some(ref paths) => {
++            let mut buf = String::new();
++            for path in paths {
++                buf.push_str(&read_input(Some(path))?);
++            }
++            buf
++        }
++    };
++
++    let arena = Arena::new();
++    let root = comrak::parse_document(&arena, &input, &options);
++
++    let formatter = match cli.format {
++        Format::Html => {
++            #[cfg(feature = "syntect")]
++            {
++                plugins.render.codefence_syntax_highlighter = syntax_highlighter;
++            }
++            comrak::format_html_with_plugins
++        }
++        Format::Xml => comrak::format_xml_with_plugins,
++        Format::CommonMark => comrak::format_commonmark_with_plugins,
++    };
++
++    if let Some(output_filename) = cli.output {
++        let mut bw = BufWriter::new(fs::File::create(output_filename)?);
++        fmt2io::write(&mut bw, |writer| {
++            formatter(root, &options, writer, &plugins)
++        })?;
++        std::io::Write::flush(&mut bw)?;
++    } else {
++        let stdout = std::io::stdout();
++        let mut bw = BufWriter::new(stdout.lock());
++        fmt2io::write(&mut bw, |writer| {
++            formatter(root, &options, writer, &plugins)
++        })?;
++        std::io::Write::flush(&mut bw)?;
++    };

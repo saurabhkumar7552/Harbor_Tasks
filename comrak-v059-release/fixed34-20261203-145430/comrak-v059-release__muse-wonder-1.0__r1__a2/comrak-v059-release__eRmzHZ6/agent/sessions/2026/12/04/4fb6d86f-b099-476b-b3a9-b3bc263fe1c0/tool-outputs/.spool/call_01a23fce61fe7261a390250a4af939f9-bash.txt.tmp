@@ -1,0 +1,91 @@
+    }
+
+    fn format(&mut self, root: Node<'a>) -> fmt::Result {
+        enum Phase {
+            Pre,
+            Post,
+        }
+        let mut stack = vec![(root, Phase::Pre)];
+
+        while let Some((node, phase)) = stack.pop() {
+            match phase {
+                Phase::Pre => {
+                    if self.format_node(node, true)? {
+                        stack.push((node, Phase::Post));
+                        for ch in node.reverse_children() {
+                            stack.push((ch, Phase::Pre));
+                        }
+                    }
+                }
+                Phase::Post => {
+                    self.format_node(node, false)?;
+                }
+            }
+        }
+
+        if !self.wrap_buffer.is_empty() {
+            self.output.write_str(&self.wrap_buffer)?;
+        }
+        if !self.window.is_empty() && self.window.last() != Some(&b'\n') {
+            self.output.write_str("\n")?;
+        }
+        Ok(())
+    }
+
+    fn get_in_tight_list_item(&self, node: Node<'a>) -> bool {
+        let tmp = match node.containing_block() {
+            Some(tmp) => tmp,
+            None => return false,
+        };
+
+        match tmp.data().value {
+            NodeValue::Item(..) | NodeValue::TaskItem(..) => {
+                if let NodeValue::List(ref nl) = tmp.parent().unwrap().data().value {
+                    return nl.tight;
+                }
+                return false;
+            }
+            _ => {}
+        }
+
+        let parent = match tmp.parent() {
+            Some(parent) => parent,
+            None => return false,
+        };
+
+        match parent.data().value {
+            NodeValue::Item(..) | NodeValue::TaskItem(..) => {
+                if let NodeValue::List(ref nl) = parent.parent().unwrap().data().value {
+                    return nl.tight;
+                }
+            }
+            _ => {}
+        }
+
+        false
+    }
+
+    fn format_node(&mut self, node: Node<'a>, entering: bool) -> Result<bool, fmt::Error> {
+        self.node = node;
+
+        let parent_node = node.parent();
+        if entering {
+            if parent_node.is_some()
+                && node_matches!(
+                    parent_node.unwrap(),
+                    NodeValue::Item(..) | NodeValue::TaskItem(..)
+                )
+            {
+                self.in_tight_list_item = self.get_in_tight_list_item(node);
+            }
+        } else if node_matches!(node, NodeValue::List(..)) {
+            self.in_tight_list_item = parent_node.is_some()
+                && node_matches!(
+                    parent_node.unwrap(),
+                    NodeValue::Item(..) | NodeValue::TaskItem(..)
+                )
+                && self.get_in_tight_list_item(node);
+        }
+        let next_is_block = node
+            .next_sibling()
+            .is_none_or(|next| next.data().value.block());

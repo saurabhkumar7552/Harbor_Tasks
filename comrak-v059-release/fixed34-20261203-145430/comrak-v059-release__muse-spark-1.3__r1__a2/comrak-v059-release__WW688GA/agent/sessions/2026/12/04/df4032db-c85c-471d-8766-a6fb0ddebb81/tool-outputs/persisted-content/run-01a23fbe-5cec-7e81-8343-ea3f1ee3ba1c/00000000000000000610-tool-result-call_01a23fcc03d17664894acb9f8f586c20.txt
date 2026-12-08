@@ -1,0 +1,213 @@
+Read text file `/workspace/repo/src/parser/inlines.rs`.
+(2090 line(s) above)
+2091|    fn get_before_char(&self, pos: usize) -> (char, Option<usize>) {
+2092|        if pos == 0 {
+2093|            return ('\n', None);
+2094|        }
+2095|        let mut before_char_pos = pos - 1;
+2096|        while before_char_pos > 0
+2097|            && (self.input.as_bytes()[before_char_pos] >> 6 == 2
+2098|                || self.skip_char_bytes[self.input.as_bytes()[before_char_pos] as usize])
+2099|        {
+2100|            before_char_pos -= 1;
+2101|        }
+2102|        match self.input[before_char_pos..pos].chars().next() {
+2103|            Some(x) => {
+2104|                if (x as usize) < 256 && self.skip_char_bytes[x as usize] {
+2105|                    ('\n', None)
+2106|                } else {
+2107|                    (x, Some(before_char_pos))
+2108|                }
+2109|            }
+2110|            None => ('\n', None),
+2111|        }
+2112|    }
+2113|
+2114|    fn scan_delims(&mut self, b: u8) -> (usize, bool, bool) {
+2115|        let (before_char, before_char_pos) = self.get_before_char(self.scanner.pos);
+2116|
+2117|        let mut numdelims = 0;
+2118|        if b == b'\'' || b == b'"' {
+2119|            numdelims += 1;
+2120|            self.scanner.pos += 1;
+2121|        } else {
+2122|            while self.peek_byte() == Some(b) {
+2123|                numdelims += 1;
+2124|                self.scanner.pos += 1;
+2125|            }
+2126|        }
+2127|
+2128|        let after_char = if self.eof() {
+2129|            '\n'
+2130|        } else {
+2131|            let mut after_char_pos = self.scanner.pos;
+2132|            while after_char_pos < self.input.len() - 1
+2133|                && self.skip_char_bytes[self.input.as_bytes()[after_char_pos] as usize]
+2134|            {
+2135|                after_char_pos += 1;
+2136|            }
+2137|            match self.input[after_char_pos..].chars().next() {
+2138|                Some(x) => {
+2139|                    if (x as usize) < 256 && self.skip_char_bytes[x as usize] {
+2140|                        '\n'
+2141|                    } else {
+2142|                        x
+2143|                    }
+2144|                }
+2145|                None => '\n',
+2146|            }
+2147|        };
+2148|
+2149|        let cjk_friendly = self.options.extension.cjk_friendly_emphasis;
+2150|        let mut two_before_char: Option<char> = None;
+2151|
+2152|        let left_flanking = numdelims > 0
+2153|            && !after_char.is_whitespace()
+2154|            && (!after_char.is_cmark_punctuation()
+2155|                || (self.options.extension.superscript && b == b'^')
+2156|                || (self.options.extension.subscript && b == b'~')
+2157|                || before_char.is_whitespace()
+2158|                || if !cjk_friendly {
+2159|                    before_char.is_cmark_punctuation()
+2160|                } else {
+2161|                    after_char.is_cjk()
+2162|                        || if before_char.is_non_emoji_general_purpose_vs() {
+2163|                            if let Some(before_char_pos) = before_char_pos {
+2164|                                let (two_before_char_, _) = self.get_before_char(before_char_pos);
+2165|                                two_before_char = Some(two_before_char_);
+2166|                                two_before_char_.is_cjk()
+2167|                                    || two_before_char_.is_cmark_punctuation()
+2168|                                    || two_before_char_.is_cjk_ambiguous_punctuation_candidate()
+2169|                                        && before_char == '\u{fe01}'
+2170|                            } else {
+2171|                                false
+2172|                            }
+2173|                        } else {
+2174|                            before_char.is_cjk_or_ideographic_vs()
+2175|                                || before_char.is_cmark_punctuation()
+2176|                        }
+2177|                });
+2178|        let right_flanking = numdelims > 0
+2179|            && !before_char.is_whitespace()
+2180|            && (!if !cjk_friendly {
+2181|                before_char.is_cmark_punctuation()
+2182|            } else {
+2183|                !after_char.is_cjk()
+2184|                    && if before_char.is_non_emoji_general_purpose_vs() {
+2185|                        let two_before_char = if let Some(two_before_char_) = two_before_char {
+2186|                            two_before_char_
+2187|                        } else if let Some(before_char_pos) = before_char_pos {
+2188|                            let (two_before_char_, _) = self.get_before_char(before_char_pos);
+2189|                            two_before_char = Some(two_before_char_);
+2190|                            two_before_char_
+2191|                        } else {
+2192|                            '\n'
+2193|                        };
+2194|                        !two_before_char.is_cjk()
+2195|                            && two_before_char.is_cmark_punctuation()
+2196|                            && !(two_before_char.is_cjk_ambiguous_punctuation_candidate()
+2197|                                && before_char == '\u{fe01}')
+2198|                    } else {
+2199|                        !before_char.is_cjk() && before_char.is_cmark_punctuation()
+2200|                    }
+2201|            } || after_char.is_whitespace()
+2202|                || after_char.is_cmark_punctuation());
+2203|
+2204|        if b == b'_' {
+2205|            (
+2206|                numdelims,
+2207|                left_flanking
+2208|                    && (!right_flanking
+2209|                        || if !(cjk_friendly && before_char.is_non_emoji_general_purpose_vs()) {
+2210|                            before_char.is_cmark_punctuation()
+2211|                        } else {
+2212|                            let two_before_char = if let Some(two_before_char_) = two_before_char {
+2213|                                two_before_char_
+2214|                            } else if let Some(before_char_pos) = before_char_pos {
+2215|                                self.get_before_char(before_char_pos).0
+2216|                            } else {
+2217|                                '\n'
+2218|                            };
+2219|                            two_before_char.is_cmark_punctuation()
+2220|                        }),
+2221|                right_flanking && (!left_flanking || after_char.is_cmark_punctuation()),
+2222|            )
+2223|        } else if b == b'\'' || b == b'"' {
+2224|            (
+2225|                numdelims,
+2226|                left_flanking
+2227|                    && (!right_flanking || before_char == '(' || before_char == '[')
+2228|                    && before_char != ']'
+2229|                    && before_char != ')',
+2230|                right_flanking,
+2231|            )
+2232|        } else {
+2233|            (numdelims, left_flanking, right_flanking)
+2234|        }
+2235|    }
+2236|
+2237|    /////////////
+2238|    // Utility //
+2239|    /////////////
+2240|
+2241|    fn adjust_node_newlines(
+2242|        &mut self,
+2243|        node: Node<'a>,
+2244|        matchlen: usize,
+2245|        extra: usize,
+2246|        parent_line_offsets: &[usize],
+2247|    ) {
+2248|        let (newlines, since_newline) = count_newlines(
+2249|            &self.input[self.scanner.pos - matchlen - extra..self.scanner.pos - extra],
+2250|        );
+2251|
+2252|        if newlines > 0 {
+2253|            self.line += newlines;
+2254|            let node_ast = &mut node.data_mut();
+2255|            node_ast.sourcepos.end.line += newlines;
+2256|            let adjusted_line = self.line - node_ast.sourcepos.start.line;
+2257|            node_ast.sourcepos.end.column =
+2258|                parent_line_offsets[adjusted_line] + since_newline + extra;
+2259|            self.column_offset =
+2260|                -(self.scanner.pos as isize) + since_newline as isize + extra as isize;
+2261|        }
+2262|    }
+2263|}
+2264|
+2265|pub struct RefMap {
+2266|    pub map: FxHashMap<String, ResolvedReference>,
+2267|    pub(crate) max_ref_size: usize,
+2268|    ref_size: Cell<usize>,
+2269|}
+2270|
+2271|impl RefMap {
+2272|    pub fn new() -> Self {
+2273|        Self {
+2274|            map: FxHashMap::default(),
+2275|            max_ref_size: usize::MAX,
+2276|            ref_size: Cell::new(0),
+2277|        }
+2278|    }
+2279|
+2280|    fn lookup(&self, lab: &str) -> Option<&ResolvedReference> {
+2281|        match self.map.get(lab) {
+2282|            Some(entry) => {
+2283|                let size = entry.url.len() + entry.title.len();
+2284|                let ref_size = self.ref_size.get();
+2285|                if size > self.max_ref_size - ref_size {
+2286|                    None
+2287|                } else {
+2288|                    self.ref_size.set(ref_size + size);
+2289|                    Some(entry)
+2290|                }
+2291|            }
+2292|            None => None,
+2293|        }
+2294|    }
+2295|}
+2296|
+2297|pub struct FootnoteDefs<'a> {
+2298|    defs: Vec<Node<'a>>,
+2299|    next: usize,
+2300|}
+(more lines below)

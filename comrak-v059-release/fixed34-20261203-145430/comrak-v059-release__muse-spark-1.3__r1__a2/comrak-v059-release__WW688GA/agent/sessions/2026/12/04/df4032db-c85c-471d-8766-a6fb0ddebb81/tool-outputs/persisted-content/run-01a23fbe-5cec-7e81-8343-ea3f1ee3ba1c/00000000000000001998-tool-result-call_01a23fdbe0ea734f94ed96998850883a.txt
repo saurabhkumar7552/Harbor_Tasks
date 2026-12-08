@@ -1,0 +1,114 @@
+edited
+changed lines: lines 510-523
+--- original
++++ updated
+@@
+-        } else if !self.eof() && self.skip_line_end() {
+-            let inl = self.make_inline(NodeValue::LineBreak, startpos, self.scanner.pos - 1);
+-            self.line += 1;
+-            self.column_offset = -(self.scanner.pos as isize);
+-            self.skip_spaces();
+-            inl
+-        } else {
+-            self.make_inline(
+-                NodeValue::Text("\\".into()),
+-                self.scanner.pos - 1,
+-                self.scanner.pos - 1,
+-            )
+-        }
+-    }
++        } else if !self.eof() && self.skip_line_end() {
++            let inl = self.make_inline(NodeValue::LineBreak, startpos, self.scanner.pos - 1);
++            self.line += 1;
++            self.column_offset = -(self.scanner.pos as isize);
++            self.skip_spaces();
++            inl
++        } else {
++            self.make_inline(
++                NodeValue::Text("\\".into()),
++                self.scanner.pos - 1,
++                self.scanner.pos - 1,
++            )
++        }
++    }
++
++    /// Scan LaTeX-style math delimiters `\(`...`\)` (inline) and
++    /// `\[`...`\]` (display). Returns `None` when the delimiters are empty
++    /// or mismatched, in which case the backslash escapes are processed as
++    /// normal text.
++    fn scan_latex_math(&mut self, parent_line_offsets: &[usize]) -> Option<Node<'a>> {
++        let startpos = self.scanner.pos - 1;
++        let opener = self.input.as_bytes()[self.scanner.pos];
++        let closer: u8 = if opener == b'(' { b')' } else { b']' };
++        let bytes = self.input.as_bytes();
++
++        let mut i = self.scanner.pos + 1;
++        let mut end: Option<usize> = None;
++        while i < bytes.len() {
++            if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == closer {
++                end = Some(i);
++                break;
++            }
++            i += 1;
++        }
++        let end = end?;
++
++        // Empty `\(\)` / `\[\]` is not math.
++        if end == self.scanner.pos + 1 {
++            return None;
++        }
++
++        let literal = strings::normalize_code(&self.input[self.scanner.pos + 1..end]);
++        let math = NodeMath {
++            dollar_math: true,
++            display_math: opener == b'[',
++            literal: literal.into(),
++        };
++        let node = self.make_inline(NodeValue::Math(math), startpos, end + 1);
++        self.scanner.pos = end + 2;
++        self.adjust_node_newlines(node, end + 2 - startpos - 2, 2, parent_line_offsets);
++        Some(node)
++    }
++
++    fn handle_comment(&mut self) -> Node<'a> {
++        let startpos = self.scanner.pos;
++        let rest = &self.input[startpos + 2..];
++        let line_len = rest
++            .find(|c| c == '\n' || c == '\r')
++            .unwrap_or(rest.len());
++        if let Some(rel) = rest[..line_len].find("%%") {
++            let literal = rest[..rel].to_string();
++            self.scanner.pos = startpos + 2 + rel + 2;
++            self.make_inline(
++                NodeValue::CommentInline(NodeComment { literal }),
++                startpos,
++                self.scanner.pos - 1,
++            )
++        } else {
++            self.scanner.pos = startpos + 2;
++            self.make_inline(
++                NodeValue::Text("%%".into()),
++                startpos,
++                self.scanner.pos - 1,
++            )
++        }
++    }
++
++    fn handle_guillemet(&mut self) -> Node<'a> {
++        let startpos = self.scanner.pos;
++        if self.options.parse.smart && self.peek_byte_n(1) == Some(b'>') {
++            self.scanner.pos += 2;
++            self.make_inline(
++                NodeValue::Text("»".into()),
++                startpos,
++                self.scanner.pos - 1,
++            )
++        } else {
++            self.scanner.pos += 1;
++            self.make_inline(
++                NodeValue::Text(">".into()),
++                startpos,
++                self.scanner.pos - 1,
++            )
++        }
++    }

@@ -1,0 +1,91 @@
+Read text file `/workspace/repo/src/html/context.rs`.
+1|use crate::html::{self, Anchorizer};
+2|use crate::{Options, options::Plugins};
+3|
+4|use std::cell::Cell;
+5|use std::fmt::{self, Write};
+6|
+7|/// Context struct given to formatter functions as taken by
+8|/// [`html::format_document_with_formatter`].  Output can be appended to through
+9|/// this struct's [`Write`] interface.
+10|pub struct Context<'o, 'c, T = ()> {
+11|    output: &'o mut dyn Write,
+12|    last_was_lf: Cell<bool>,
+13|
+14|    /// [`Options`] in use in this render.
+15|    pub options: &'o Options<'c>,
+16|    /// [`Plugins`] in use in this render.
+17|    pub plugins: &'o Plugins<'o>,
+18|    /// [`Anchorizer`] instance used in this render.
+19|    pub anchorizer: Anchorizer,
+20|    /// Any user data used by the [`Context`].
+21|    pub user: T,
+22|
+23|    pub(super) footnote_ix: u32,
+24|    pub(super) written_footnote_ix: u32,
+25|}
+26|
+27|impl<'o, 'c, T> Context<'o, 'c, T> {
+28|    pub(super) fn new(
+29|        output: &'o mut dyn Write,
+30|        options: &'o Options<'c>,
+31|        plugins: &'o Plugins<'o>,
+32|        user: T,
+33|    ) -> Self {
+34|        Context {
+35|            output,
+36|            last_was_lf: Cell::new(true),
+37|            options,
+38|            plugins,
+39|            anchorizer: Anchorizer::new(),
+40|            user,
+41|            footnote_ix: 0,
+42|            written_footnote_ix: 0,
+43|        }
+44|    }
+45|
+46|    pub(super) fn finish(mut self) -> Result<T, fmt::Error> {
+47|        if self.footnote_ix > 0 {
+48|            self.write_str("</ol>\n</section>\n")?;
+49|        }
+50|        Ok(self.user)
+51|    }
+52|
+53|    /// If the last byte written to ts [`Write`] interface was **not** a U+000A
+54|    /// LINE FEED, writes one. Otherwise, does nothing.
+55|    ///
+56|    /// (In other words, ensures the output is at a new line.)
+57|    pub fn cr(&mut self) -> fmt::Result {
+58|        if !self.last_was_lf.get() {
+59|            self.write_str("\n")?;
+60|        }
+61|        Ok(())
+62|    }
+63|
+64|    /// Convenience wrapper for [`html::escape`].
+65|    pub fn escape(&mut self, buffer: &str) -> fmt::Result {
+66|        html::escape(self, buffer)
+67|    }
+68|
+69|    /// Convenience wrapper for [`html::escape_href`].
+70|    pub fn escape_href(&mut self, buffer: &str) -> fmt::Result {
+71|        let relaxed_autolinks = self.options.parse.relaxed_autolinks;
+72|        html::escape_href(self, buffer, relaxed_autolinks)
+73|    }
+74|}
+75|
+76|impl<T> Write for Context<'_, '_, T> {
+77|    fn write_str(&mut self, s: &str) -> fmt::Result {
+78|        let l = s.len();
+79|        if l > 0 {
+80|            self.last_was_lf.set(s.as_bytes()[l - 1] == 10);
+81|        }
+82|        self.output.write_str(s)
+83|    }
+84|}
+85|
+86|impl<T> fmt::Debug for Context<'_, '_, T> {
+87|    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+88|        formatter.write_str("<comrak::html::Context>")
+89|    }
+90|}

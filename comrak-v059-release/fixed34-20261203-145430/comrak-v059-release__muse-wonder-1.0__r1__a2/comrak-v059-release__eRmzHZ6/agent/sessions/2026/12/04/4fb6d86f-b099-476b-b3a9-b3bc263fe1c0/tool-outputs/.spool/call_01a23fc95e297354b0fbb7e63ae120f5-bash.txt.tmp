@@ -1,0 +1,82 @@
+placeholder
+        }
+    }
+    if (uscore1 > 0 || uscore2 > 0) && np <= 10 {
+        None
+    } else if allow_short || np > 0 || segment_len > 0 {
+        Some(data.len())
+    } else {
+        None
+    }
+}
+
+fn is_valid_hostchar(ch: char) -> bool {
+    !(ch.is_whitespace() || ch.is_punctuation() || ch.is_symbol())
+}
+
+fn autolink_delim(data: &str, mut link_end: usize, relaxed_autolinks: bool) -> usize {
+    const LINK_END_ASSORTMENT: [bool; 256] = character_set!(b"?!.,:*_~'\"");
+    // \u{2069} (Pop Directional Isolate)
+    const LINK_END_UNICODE: [u8; 3] = [0xe2, 0x81, 0xa9];
+
+    let bytes = data.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().take(link_end) {
+        if b == b'<' {
+            link_end = i;
+            break;
+        }
+    }
+
+    while link_end > 0 {
+        let cclose = bytes[link_end - 1];
+
+        // Allow any number of matching parentheses (as recognised in copen/cclose)
+        // at the end of the URL.  If there is a greater number of closing
+        // parentheses than opening ones, we remove one character from the end of
+        // the link.
+        let mut copen = if cclose == b')' { Some(b'(') } else { None };
+
+        if relaxed_autolinks && copen.is_none() {
+            // allow balancing of `[]` and `{}` just like `()`
+            copen = if cclose == b']' {
+                Some(b'[')
+            } else if cclose == b'}' {
+                Some(b'{')
+            } else {
+                None
+            };
+        }
+
+        if LINK_END_ASSORTMENT[cclose as usize] {
+            link_end -= 1;
+        } else if cclose == b';' {
+            let mut new_end = link_end - 2;
+
+            while new_end > 0 && isalpha(bytes[new_end]) {
+                new_end -= 1;
+            }
+
+            if new_end < link_end - 2 && bytes[new_end] == b'&' {
+                link_end = new_end;
+            } else {
+                link_end -= 1;
+            }
+        } else if let Some(copen) = copen {
+            // Use precomputed counts; recomputed only once via lazy static per call using counts array
+            let (opening, closing) = bracket_counts(bytes, link_end, copen, cclose);
+            if closing <= opening {
+                break;
+            }
+            link_end -= 1;
+        } else if cclose == LINK_END_UNICODE[2] {
+            let slice = &bytes[link_end - LINK_END_UNICODE.len()..link_end];
+
+            if slice == LINK_END_UNICODE {
+                link_end -= LINK_END_UNICODE.len();
+                break;
+            }
+
+            break;
+        } else {
+            break;
+        }

@@ -1,0 +1,303 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(1539 line(s) above)
+1540|        indented && !maybe_lazy && !self.blank
+1541|    }
+1542|
+1543|    fn handle_table(&mut self, container: &mut Node<'a>, line: &str, indented: bool) -> bool {
+1544|        let Some((new_container, replace, mark_visited)) =
+1545|            self.detect_table(container, line, indented)
+1546|        else {
+1547|            return false;
+1548|        };
+1549|
+1550|        if replace {
+1551|            container.insert_after(new_container);
+1552|            container.detach();
+1553|            *container = new_container;
+1554|        } else {
+1555|            *container = new_container;
+1556|        }
+1557|        if mark_visited {
+1558|            container.data_mut().table_visited = true;
+1559|        }
+1560|
+1561|        true
+1562|    }
+1563|
+1564|    fn detect_table(
+1565|        &mut self,
+1566|        container: Node<'a>,
+1567|        line: &str,
+1568|        indented: bool,
+1569|    ) -> Option<(Node<'a>, bool, bool)> {
+1570|        if !indented && self.options.extension.table {
+1571|            table::try_opening_block(self, container, line)
+1572|        } else {
+1573|            None
+1574|        }
+1575|    }
+1576|
+1577|    //////////
+1578|    // Core //
+1579|    //////////
+1580|
+1581|    fn advance_offset(&mut self, line: &str, mut count: usize, columns: bool) {
+1582|        let bytes = line.as_bytes();
+1583|        while count > 0 {
+1584|            match bytes[self.offset] {
+1585|                b'\t' => {
+1586|                    let chars_to_tab = TAB_STOP - (self.column % TAB_STOP);
+1587|                    if columns {
+1588|                        self.partially_consumed_tab = chars_to_tab > count;
+1589|                        let chars_to_advance = min(count, chars_to_tab);
+1590|                        self.column += chars_to_advance;
+1591|                        if !self.partially_consumed_tab {
+1592|                            self.offset += 1;
+1593|                        };
+1594|                        count -= chars_to_advance;
+1595|                    } else {
+1596|                        self.partially_consumed_tab = false;
+1597|                        self.column += chars_to_tab;
+1598|                        self.offset += 1;
+1599|                        count -= 1;
+1600|                    }
+1601|                }
+1602|                _ => {
+1603|                    self.partially_consumed_tab = false;
+1604|                    self.offset += 1;
+1605|                    self.column += 1;
+1606|                    count -= 1;
+1607|                }
+1608|            }
+1609|        }
+1610|    }
+1611|
+1612|    fn add_child(
+1613|        &mut self,
+1614|        mut parent: Node<'a>,
+1615|        value: NodeValue,
+1616|        start_column: usize,
+1617|    ) -> Node<'a> {
+1618|        while !parent.can_contain_type(&value) {
+1619|            parent = self.finalize(parent).unwrap();
+1620|        }
+1621|
+1622|        assert!(start_column > 0);
+1623|
+1624|        let child = Ast::new(value, (self.line_number, start_column).into());
+1625|        let node = self.arena.alloc(child.into());
+1626|        parent.append(node);
+1627|        node
+1628|    }
+1629|
+1630|    fn add_text_to_container(
+1631|        &mut self,
+1632|        mut container: Node<'a>,
+1633|        last_matched_container: Node<'a>,
+1634|        line: &str,
+1635|    ) {
+1636|        self.find_first_nonspace(line);
+1637|
+1638|        if self.blank {
+1639|            if let Some(last_child) = container.last_child() {
+1640|                last_child.data_mut().last_line_blank = true;
+1641|            }
+1642|        }
+1643|
+1644|        container.data_mut().last_line_blank = self.blank
+1645|            && match container.data().value {
+1646|                NodeValue::BlockQuote
+1647|                | NodeValue::Heading(..)
+1648|                | NodeValue::ThematicBreak
+1649|                | NodeValue::Subtext => false,
+1650|                NodeValue::CodeBlock(ref ncb) => !ncb.fenced,
+1651|                NodeValue::Item(..) => {
+1652|                    container.first_child().is_some()
+1653|                        || container.data().sourcepos.start.line != self.line_number
+1654|                }
+1655|                NodeValue::MultilineBlockQuote(..) => false,
+1656|                NodeValue::Alert(..) => false,
+1657|                _ => true,
+1658|            };
+1659|
+1660|        let mut tmp = container;
+1661|        while let Some(parent) = tmp.parent() {
+1662|            parent.data_mut().last_line_blank = false;
+1663|            tmp = parent;
+1664|        }
+1665|
+1666|        if !self.current.same_node(last_matched_container)
+1667|            && container.same_node(last_matched_container)
+1668|            && !self.blank
+1669|            && (!self.options.extension.greentext
+1670|                || !node_matches!(container, NodeValue::BlockQuote | NodeValue::Document))
+1671|            && node_matches!(self.current, NodeValue::Paragraph)
+1672|        {
+1673|            self.add_line(self.current, line);
+1674|        } else {
+1675|            while !self.current.same_node(last_matched_container) {
+1676|                self.current = self.finalize(self.current).unwrap();
+1677|            }
+1678|
+1679|            let add_text_result = match container.data().value {
+1680|                NodeValue::CodeBlock(..) => AddTextResult::LiteralText,
+1681|                NodeValue::HtmlBlock(ref nhb) => AddTextResult::HtmlBlock(nhb.block_type),
+1682|                #[cfg(feature = "phoenix_heex")]
+1683|                NodeValue::HeexBlock(ref nhb) => AddTextResult::HeexBlock(nhb.clone()),
+1684|                _ => AddTextResult::Otherwise,
+1685|            };
+1686|
+1687|            match add_text_result {
+1688|                AddTextResult::LiteralText => {
+1689|                    self.add_line(container, line);
+1690|                }
+1691|                AddTextResult::HtmlBlock(block_type) => {
+1692|                    self.add_line(container, line);
+1693|
+1694|                    let matches_end_condition = match block_type {
+1695|                        1 => scanners::html_block_end_1(&line[self.first_nonspace..]),
+1696|                        2 => scanners::html_block_end_2(&line[self.first_nonspace..]),
+1697|                        3 => scanners::html_block_end_3(&line[self.first_nonspace..]),
+1698|                        4 => scanners::html_block_end_4(&line[self.first_nonspace..]),
+1699|                        5 => scanners::html_block_end_5(&line[self.first_nonspace..]),
+1700|                        _ => false,
+1701|                    };
+1702|
+1703|                    if matches_end_condition {
+1704|                        container = self.finalize(container).unwrap();
+1705|                    }
+1706|                }
+1707|                #[cfg(feature = "phoenix_heex")]
+1708|                AddTextResult::HeexBlock(nhb) => {
+1709|                    self.add_line(container, line);
+1710|
+1711|                    let matches_end = match nhb.node {
+1712|                        phoenix_heex::HeexNode::Tag(ref tag_name) => {
+1713|                            if let Some(closing_tag_name_len) =
+1714|                                scanners::phoenix_block_closing_tag(&line[self.first_nonspace..])
+1715|                            {
+1716|                                let closing_tag_name = &line[self.first_nonspace + 2
+1717|                                    ..self.first_nonspace + 2 + closing_tag_name_len];
+1718|                                closing_tag_name == tag_name
+1719|                            } else if self.is_heex_opening_self_closing_tag(line, tag_name) {
+1720|                                true
+1721|                            } else {
+1722|                                scanners::phoenix_closing_tag_end(
+1723|                                    &line[self.first_nonspace..],
+1724|                                    tag_name,
+1725|                                )
+1726|                                .is_some()
+1727|                            }
+1728|                        }
+1729|                        phoenix_heex::HeexNode::Directive => {
+1730|                            scanners::phoenix_block_directive_end(&line[self.first_nonspace..])
+1731|                        }
+1732|                        phoenix_heex::HeexNode::Comment => {
+1733|                            scanners::phoenix_block_comment_end(&line[self.first_nonspace..])
+1734|                        }
+1735|                        phoenix_heex::HeexNode::MultilineComment => {
+1736|                            scanners::phoenix_block_multiline_comment_end(
+1737|                                &line[self.first_nonspace..],
+1738|                            )
+1739|                        }
+1740|                        phoenix_heex::HeexNode::Expression => {
+1741|                            scanners::phoenix_block_expression_end(&line[self.first_nonspace..])
+1742|                        }
+1743|                    };
+1744|
+1745|                    if matches_end {
+1746|                        container = self.finalize(container).unwrap();
+1747|                    }
+1748|                }
+1749|                _ => {
+1750|                    if self.blank {
+1751|                        // do nothing
+1752|                    } else if container.data().value.accepts_lines() {
+1753|                        let mut line = line;
+1754|                        if let NodeValue::Heading(ref mut nh) = container.data_mut().value {
+1755|                            if !nh.setext {
+1756|                                let (new_line, closed) = strings::chop_trailing_hashes(line);
+1757|                                line = new_line;
+1758|                                nh.closed = closed;
+1759|                            }
+1760|                        };
+1761|
+1762|                        #[cfg(feature = "phoenix_heex")]
+1763|                        let preserve_heex_whitespace = if self.options.extension.phoenix_heex {
+1764|                            node_matches!(container, NodeValue::Paragraph)
+1765|                                && self.has_unclosed_heex_directive(container)
+1766|                        } else {
+1767|                            false
+1768|                        };
+1769|                        #[cfg(not(feature = "phoenix_heex"))]
+1770|                        let preserve_heex_whitespace = false;
+1771|
+1772|                        let count = self.first_nonspace - self.offset;
+1773|
+1774|                        // In some cases the `chop_trailing_hashes` above
+1775|                        // can leave the line shorter than the recorded
+1776|                        // `first_nonspace` This happens with ATX headers
+1777|                        // containing no header text, multiple spaces and
+1778|                        // trailing hashes, e.g
+1779|                        //
+1780|                        // ###     ###
+1781|                        //
+1782|                        // In this case `first_nonspace` indexes into the
+1783|                        // second set of hashes, while `chop_trailing_hashtags`
+1784|                        // truncates `line` to just `###` (the first three
+1785|                        // hashes). In this case there's no text to add, and no
+1786|                        // further processing to be done.
+1787|                        let have_line_text = self.first_nonspace <= line.len();
+1788|
+1789|                        if have_line_text {
+1790|                            if !preserve_heex_whitespace {
+1791|                                self.advance_offset(line, count, false);
+1792|                            }
+1793|                            self.add_line(container, line);
+1794|                        }
+1795|                    } else {
+1796|                        container = self.add_child(
+1797|                            container,
+1798|                            NodeValue::Paragraph,
+1799|                            self.first_nonspace + 1,
+1800|                        );
+1801|                        let count = self.first_nonspace - self.offset;
+1802|                        self.advance_offset(line, count, false);
+1803|                        self.add_line(container, line);
+1804|                    }
+1805|                }
+1806|            }
+1807|
+1808|            self.current = container;
+1809|        }
+1810|    }
+1811|
+1812|    fn add_line(&mut self, node: Node<'a>, line: &str) {
+1813|        let mut ast = node.data_mut();
+1814|        assert!(ast.open);
+1815|        if self.partially_consumed_tab {
+1816|            self.offset += 1;
+1817|            let chars_to_tab = TAB_STOP - (self.column % TAB_STOP);
+1818|            ast.content.reserve(chars_to_tab);
+1819|            for _ in 0..chars_to_tab {
+1820|                ast.content.push(' ');
+1821|            }
+1822|        }
+1823|        if self.offset < line.len() {
+1824|            // Since whitespace is stripped off the beginning of lines, we need
+1825|            // to keep track of how much was stripped off. This allows us to
+1826|            // properly calculate inline sourcepos during inline processing.
+1827|            ast.line_offsets.push(self.offset);
+1828|
+1829|            ast.content.push_str(&line[self.offset..]);
+1830|        }
+1831|    }
+1832|
+1833|    fn finalize_document(&mut self) {
+1834|        while !self.current.same_node(self.root) {
+1835|            self.current = self.finalize(self.current).unwrap();
+1836|        }
+1837|
+1838|        self.finalize(self.root);
+1839|
+(more lines below)

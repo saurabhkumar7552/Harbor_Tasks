@@ -1,0 +1,473 @@
+Read text file `/workspace/repo/src/parser/inlines.rs`.
+(1501 line(s) above)
+1502|            .text_mut()
+1503|            .unwrap()
+1504|            .to_mut()
+1505|            .truncate(opener_num_bytes);
+1506|        closer
+1507|            .inl
+1508|            .data_mut()
+1509|            .value
+1510|            .text_mut()
+1511|            .unwrap()
+1512|            .to_mut()
+1513|            .truncate(closer_num_bytes);
+1514|
+1515|        // Remove all the candidate delimiters from between the opener and the
+1516|        // closer. None of them are matched pairs. They've been scanned already.
+1517|        let mut prev = closer.prev.get();
+1518|        while let Some(delim) = prev {
+1519|            if delim == opener {
+1520|                break;
+1521|            }
+1522|            self.remove_delimiter(delim);
+1523|            prev = delim.prev.get();
+1524|        }
+1525|
+1526|        let emph = self.make_inline(
+1527|            if self.options.extension.subscript && opener_byte == b'~' && use_delims == 1 {
+1528|                NodeValue::Subscript
+1529|            } else if opener_byte == b'~' {
+1530|                // Not emphasis
+1531|                // Unlike for |, these cases have to be handled because they will match
+1532|                // in the event subscript but not strikethrough is enabled
+1533|                if self.options.extension.strikethrough {
+1534|                    NodeValue::Strikethrough
+1535|                } else if use_delims == 1 {
+1536|                    NodeValue::EscapedTag("~")
+1537|                } else {
+1538|                    NodeValue::EscapedTag("~~")
+1539|                }
+1540|            } else if self.options.extension.superscript && opener_byte == b'^' {
+1541|                NodeValue::Superscript
+1542|            } else if opener_byte == b'=' {
+1543|                if self.options.extension.highlight {
+1544|                    NodeValue::Highlight
+1545|                } else {
+1546|                    NodeValue::EscapedTag("==")
+1547|                }
+1548|            } else if self.options.extension.spoiler && opener_byte == b'|' {
+1549|                if use_delims == 2 {
+1550|                    NodeValue::SpoileredText
+1551|                } else {
+1552|                    NodeValue::EscapedTag("|")
+1553|                }
+1554|            } else if self.options.extension.underline && opener_byte == b'_' && use_delims == 2 {
+1555|                NodeValue::Underline
+1556|            } else if use_delims == 1 {
+1557|                NodeValue::Emph
+1558|            } else {
+1559|                NodeValue::Strong
+1560|            },
+1561|            // These are overridden immediately below.
+1562|            self.scanner.pos,
+1563|            self.scanner.pos,
+1564|        );
+1565|
+1566|        emph.data_mut().sourcepos = (
+1567|            opener
+1568|                .inl
+1569|                .data()
+1570|                .sourcepos
+1571|                .start
+1572|                .column_add(opener_num_bytes as isize),
+1573|            closer
+1574|                .inl
+1575|                .data()
+1576|                .sourcepos
+1577|                .end
+1578|                .column_add(-(closer_num_bytes as isize)),
+1579|        )
+1580|            .into();
+1581|
+1582|        // Drop all the interior AST nodes into the emphasis node
+1583|        // and then insert the emphasis node
+1584|        let mut it = opener.inl.next_sibling().unwrap();
+1585|        while !it.same_node(closer.inl) {
+1586|            let next = it.next_sibling();
+1587|            emph.append(it);
+1588|            if let Some(n) = next {
+1589|                it = n;
+1590|            } else {
+1591|                break;
+1592|            }
+1593|        }
+1594|        opener.inl.insert_after(emph);
+1595|
+1596|        // Drop completely "used up" delimiters, adjust sourcepos of those not,
+1597|        // and return the next closest one for processing.
+1598|        if opener_num_bytes == 0 {
+1599|            opener.inl.detach();
+1600|            self.remove_delimiter(opener);
+1601|        } else {
+1602|            opener.inl.data_mut().sourcepos.end.column -= use_delims;
+1603|        }
+1604|
+1605|        if closer_num_bytes == 0 {
+1606|            closer.inl.detach();
+1607|            self.remove_delimiter(closer);
+1608|            closer.next.get()
+1609|        } else {
+1610|            closer.inl.data_mut().sourcepos.start.column += use_delims;
+1611|            Some(closer)
+1612|        }
+1613|    }
+1614|
+1615|    fn push_bracket(&mut self, image: bool, inl_text: Node<'a>) {
+1616|        if let Some(last) = self.brackets.last_mut() {
+1617|            last.bracket_after = true;
+1618|        }
+1619|        self.brackets.push(Bracket {
+1620|            inl_text,
+1621|            position: self.scanner.pos,
+1622|            image,
+1623|            bracket_after: false,
+1624|        });
+1625|        if !image {
+1626|            self.no_link_openers = false;
+1627|        }
+1628|    }
+1629|
+1630|    fn handle_close_bracket(&mut self) -> Option<Node<'a>> {
+1631|        self.scanner.pos += 1;
+1632|        let initial_pos = self.scanner.pos;
+1633|
+1634|        let Some(last) = self.brackets.last() else {
+1635|            return Some(self.make_inline(
+1636|                NodeValue::Text("]".into()),
+1637|                self.scanner.pos - 1,
+1638|                self.scanner.pos - 1,
+1639|            ));
+1640|        };
+1641|
+1642|        let is_image = last.image;
+1643|
+1644|        if !is_image && self.no_link_openers {
+1645|            self.brackets.pop();
+1646|            return Some(self.make_inline(
+1647|                NodeValue::Text("]".into()),
+1648|                self.scanner.pos - 1,
+1649|                self.scanner.pos - 1,
+1650|            ));
+1651|        }
+1652|
+1653|        // Ensure there was text if this was a link and not an image link
+1654|        if self.options.render.ignore_empty_links && !is_image {
+1655|            let mut non_blank_found = false;
+1656|            let mut itm = last.inl_text.next_sibling();
+1657|            while let Some(it) = itm {
+1658|                match it.data().value {
+1659|                    NodeValue::Text(ref s) if is_blank(s) => (),
+1660|                    _ => {
+1661|                        non_blank_found = true;
+1662|                        break;
+1663|                    }
+1664|                }
+1665|
+1666|                itm = it.next_sibling();
+1667|            }
+1668|
+1669|            if !non_blank_found {
+1670|                self.brackets.pop();
+1671|                return Some(self.make_inline(
+1672|                    NodeValue::Text("]".into()),
+1673|                    self.scanner.pos - 1,
+1674|                    self.scanner.pos - 1,
+1675|                ));
+1676|            }
+1677|        }
+1678|
+1679|        let after_link_text_pos = self.scanner.pos;
+1680|
+1681|        // Try to find a link destination within parenthesis
+1682|
+1683|        if self.peek_byte() == Some(b'(') {
+1684|            let sps = scanners::spacechars(&self.input[self.scanner.pos + 1..]).unwrap_or(0);
+1685|            let offset = self.scanner.pos + 1 + sps;
+1686|            if offset < self.input.len() {
+1687|                if let Some((url, n)) = manual_scan_link_url(&self.input[offset..]) {
+1688|                    let starturl = self.scanner.pos + 1 + sps;
+1689|                    let endurl = starturl + n;
+1690|                    let starttitle =
+1691|                        endurl + scanners::spacechars(&self.input[endurl..]).unwrap_or(0);
+1692|                    let endtitle = if starttitle == endurl {
+1693|                        starttitle
+1694|                    } else {
+1695|                        starttitle + scanners::link_title(&self.input[starttitle..]).unwrap_or(0)
+1696|                    };
+1697|                    let endall =
+1698|                        endtitle + scanners::spacechars(&self.input[endtitle..]).unwrap_or(0);
+1699|
+1700|                    if endall < self.input.len() && self.input.as_bytes()[endall] == b')' {
+1701|                        let source_end_pos = if endurl < endall
+1702|                            && self.input.as_bytes()[endurl..endall]
+1703|                                .iter()
+1704|                                .any(|&c| strings::is_line_end_char(c))
+1705|                        {
+1706|                            endurl
+1707|                        } else {
+1708|                            endall + 1
+1709|                        };
+1710|
+1711|                        self.scanner.pos = endall + 1;
+1712|                        let url = strings::clean_url(url);
+1713|                        let title = strings::clean_title(&self.input[starttitle..endtitle]);
+1714|                        self.close_bracket_match(
+1715|                            is_image,
+1716|                            url.into(),
+1717|                            title.into(),
+1718|                            source_end_pos,
+1719|                        );
+1720|                        return None;
+1721|                    } else {
+1722|                        self.scanner.pos = after_link_text_pos;
+1723|                    }
+1724|                }
+1725|            }
+1726|        }
+1727|
+1728|        // Try to see if this is a reference link
+1729|
+1730|        let (mut lab, mut found_label): (Cow<str>, bool) =
+1731|            match self.scanner.link_label(&self.input) {
+1732|                Some(lab) => (lab.to_string().into(), true),
+1733|                None => ("".into(), false),
+1734|            };
+1735|
+1736|        if !found_label {
+1737|            self.scanner.pos = initial_pos;
+1738|        }
+1739|
+1740|        if (!found_label || lab.is_empty()) && !last.bracket_after {
+1741|            lab = self.input[last.position..initial_pos - 1].into();
+1742|            found_label = true;
+1743|        }
+1744|
+1745|        // Need to normalize to lookup in refmap
+1746|        let normalized_lab = strings::normalize_label(&lab, Case::Fold);
+1747|        let mut reff: Option<Cow<ResolvedReference>> = if found_label {
+1748|            self.refmap.lookup(&normalized_lab).map(Cow::Borrowed)
+1749|        } else {
+1750|            None
+1751|        };
+1752|
+1753|        // Attempt to use the provided broken link callback if a reference cannot be resolved
+1754|        // Only clone the original label if we actually need to call the callback
+1755|        if reff.is_none() {
+1756|            if let Some(callback) = &self.options.parse.broken_link_callback {
+1757|                reff = callback
+1758|                    .resolve(BrokenLinkReference {
+1759|                        normalized: &normalized_lab,
+1760|                        original: &lab,
+1761|                    })
+1762|                    .map(Cow::Owned);
+1763|            }
+1764|        }
+1765|
+1766|        if let Some(reff) = reff {
+1767|            // When reff is Cow::Owned (from callback), into_owned() is a no-op
+1768|            // When reff is Cow::Borrowed (from refmap), into_owned() clones
+1769|            let reff = reff.into_owned();
+1770|            self.close_bracket_match(is_image, reff.url, reff.title, self.scanner.pos);
+1771|            return None;
+1772|        }
+1773|
+1774|        let bracket_inl_text = last.inl_text;
+1775|
+1776|        if self.options.extension.footnotes
+1777|            && bracket_inl_text.next_sibling().is_some_and(|n| {
+1778|                n.data()
+1779|                    .value
+1780|                    .text()
+1781|                    .is_some_and(|t| t.as_bytes().starts_with(b"^"))
+1782|            })
+1783|        {
+1784|            let mut text = String::new();
+1785|            let mut sibling_iterator = bracket_inl_text.following_siblings();
+1786|
+1787|            self.scanner.pos = initial_pos;
+1788|
+1789|            // Skip the initial node, which holds the `[`
+1790|            sibling_iterator.next().unwrap();
+1791|
+1792|            // The footnote name could have been parsed into multiple text/htmlinline nodes.
+1793|            // For example `[^_foo]` gives `^`, `_`, and `foo`. So pull them together.
+1794|            // Since we're handling the closing bracket, the only siblings at this point are
+1795|            // related to the footnote name.
+1796|            //
+1797|            // This re-construction of the original text value is an awful HACK
+1798|            // we should reconsider.  Can't we go back to the subject and pull
+1799|            // it from there?
+1800|
+1801|            // If there's a non-Text/HtmlInline, such as SoftBreak, don't try to
+1802|            // do anything fancy here at all.
+1803|            let mut sussy = false;
+1804|
+1805|            let mut texts = vec![];
+1806|
+1807|            for sibling in sibling_iterator {
+1808|                let sibling_ast = sibling.data();
+1809|                if sibling_ast.sourcepos.start.line != sibling_ast.sourcepos.end.line
+1810|                    || sibling_ast.sourcepos.end.column < sibling_ast.sourcepos.start.column
+1811|                {
+1812|                    sussy = true;
+1813|                    break;
+1814|                }
+1815|
+1816|                match sibling_ast.value {
+1817|                    NodeValue::Text(ref literal) => {
+1818|                        text.push_str(literal);
+1819|                        texts.push((
+1820|                            literal.to_string(),
+1821|                            sibling_ast.sourcepos.end.column - sibling_ast.sourcepos.start.column
+1822|                                + 1,
+1823|                        ));
+1824|                    }
+1825|                    NodeValue::HtmlInline(ref literal) => {
+1826|                        text.push_str(literal);
+1827|                        texts.push((
+1828|                            literal.to_string(),
+1829|                            sibling_ast.sourcepos.end.column - sibling_ast.sourcepos.start.column
+1830|                                + 1,
+1831|                        ));
+1832|                    }
+1833|                    _ => {
+1834|                        sussy = true;
+1835|                        break;
+1836|                    }
+1837|                };
+1838|            }
+1839|
+1840|            if !sussy && text.len() > 1 {
+1841|                let inl = self.make_inline(
+1842|                    NodeValue::FootnoteReference(Box::new(NodeFootnoteReference {
+1843|                        name: text[1..].to_string(),
+1844|                        texts,
+1845|                        ref_num: 0,
+1846|                        ix: 0,
+1847|                    })),
+1848|                    // Overridden immediately below.
+1849|                    self.scanner.pos,
+1850|                    self.scanner.pos,
+1851|                );
+1852|                inl.data_mut().sourcepos.start.column =
+1853|                    bracket_inl_text.data().sourcepos.start.column;
+1854|                inl.data_mut().sourcepos.end.column = usize::try_from(
+1855|                    self.scanner.pos as isize + self.column_offset + self.line_offset as isize,
+1856|                )
+1857|                .unwrap();
+1858|                bracket_inl_text.insert_before(inl);
+1859|
+1860|                // detach all the nodes, including bracket_inl_text
+1861|                sibling_iterator = bracket_inl_text.following_siblings();
+1862|                for sibling in sibling_iterator {
+1863|                    match sibling.data().value {
+1864|                        NodeValue::Text(_) | NodeValue::HtmlInline(_) => {
+1865|                            sibling.detach();
+1866|                        }
+1867|                        _ => {}
+1868|                    };
+1869|                }
+1870|
+1871|                // We don't need to process emphasis for footnote names, so cleanup
+1872|                // any outstanding delimiters
+1873|                self.remove_delimiters(last.position);
+1874|
+1875|                self.brackets.pop();
+1876|                return None;
+1877|            }
+1878|        }
+1879|
+1880|        self.brackets.pop();
+1881|        self.scanner.pos = initial_pos;
+1882|        Some(self.make_inline(
+1883|            NodeValue::Text("]".into()),
+1884|            self.scanner.pos - 1,
+1885|            self.scanner.pos - 1,
+1886|        ))
+1887|    }
+1888|
+1889|    fn close_bracket_match(
+1890|        &mut self,
+1891|        is_image: bool,
+1892|        url: String,
+1893|        title: String,
+1894|        source_end_pos: usize,
+1895|    ) {
+1896|        let last = self.brackets.pop().unwrap();
+1897|
+1898|        let nl = NodeLink { url, title };
+1899|        let inl = make_inline(
+1900|            self.arena,
+1901|            if is_image {
+1902|                NodeValue::Image(Box::new(nl))
+1903|            } else {
+1904|                NodeValue::Link(Box::new(nl))
+1905|            },
+1906|            (
+1907|                last.inl_text.data().sourcepos.start,
+1908|                (
+1909|                    self.line,
+1910|                    usize::try_from(
+1911|                        source_end_pos as isize + self.column_offset + self.line_offset as isize,
+1912|                    )
+1913|                    .unwrap(),
+1914|                )
+1915|                    .into(),
+1916|            )
+1917|                .into(),
+1918|        );
+1919|
+1920|        last.inl_text.insert_before(inl);
+1921|        let mut itm = last.inl_text.next_sibling();
+1922|        while let Some(it) = itm {
+1923|            itm = it.next_sibling();
+1924|            inl.append(it);
+1925|        }
+1926|        last.inl_text.detach();
+1927|        self.process_emphasis(last.position);
+1928|
+1929|        if !is_image {
+1930|            self.no_link_openers = true;
+1931|        }
+1932|    }
+1933|
+1934|    pub fn clear_brackets(&mut self) {
+1935|        self.brackets.clear();
+1936|    }
+1937|
+1938|    ////////////////////
+1939|    // Input scanning //
+1940|    ////////////////////
+1941|
+1942|    #[inline]
+1943|    fn eof(&self) -> bool {
+1944|        self.scanner.eof(&self.input)
+1945|    }
+1946|
+1947|    #[inline]
+1948|    fn peek_byte(&self) -> Option<u8> {
+1949|        self.scanner.peek_byte(&self.input)
+1950|    }
+1951|
+1952|    #[inline]
+1953|    fn peek_byte_n(&self, n: usize) -> Option<u8> {
+1954|        self.scanner.peek_byte_n(&self.input, n)
+1955|    }
+1956|
+1957|    #[inline]
+1958|    fn skip_spaces(&mut self) -> bool {
+1959|        self.scanner.skip_spaces(&self.input)
+1960|    }
+1961|
+1962|    #[inline]
+1963|    fn skip_line_end(&mut self) -> bool {
+1964|        self.scanner.skip_line_end(&self.input)
+1965|    }
+1966|
+1967|    #[inline]
+1968|    fn take_while(&mut self, b: u8) -> usize {
+1969|        self.scanner.take_while(&self.input, b)
+1970|    }
+1971|
+(more lines below)

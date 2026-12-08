@@ -1,0 +1,120 @@
+85:    pub fn first_child(&self) -> Option<&'a Node<'a, T>> {
+86-        self.first_child.get()
+87-    }
+88-
+89-    /// Return a reference to the last child of this node, unless it has no child.
+90:    pub fn last_child(&self) -> Option<&'a Node<'a, T>> {
+91-        self.last_child.get()
+92-    }
+93-
+94-    /// Return a reference to the previous sibling of this node, unless it is a first child.
+95-    pub fn previous_sibling(&self) -> Option<&'a Node<'a, T>> {
+96-        self.previous_sibling.get()
+97-    }
+98-
+99-    /// Return a reference to the next sibling of this node, unless it is a last child.
+100-    pub fn next_sibling(&self) -> Option<&'a Node<'a, T>> {
+101-        self.next_sibling.get()
+102-    }
+103-
+104-    /// Returns whether two references point to the same node.
+105-    pub fn same_node(&self, other: &Node<'a, T>) -> bool {
+106-        std::ptr::eq(self, other)
+107-    }
+108-
+109-    /// Return an iterator of references to this node and its ancestors.
+110-    ///
+111-    /// Call `.next().unwrap()` once on the iterator to skip the node itself.
+112-    pub fn ancestors(&'a self) -> Ancestors<'a, T> {
+113-        Ancestors(Some(self))
+114-    }
+115-
+--
+178:    pub fn detach(&self) {
+179-        let parent = self.parent.take();
+180-        let previous_sibling = self.previous_sibling.take();
+181-        let next_sibling = self.next_sibling.take();
+182-
+183-        if let Some(next_sibling) = next_sibling {
+184-            next_sibling.previous_sibling.set(previous_sibling);
+185-        } else if let Some(parent) = parent {
+186-            parent.last_child.set(previous_sibling);
+187-        }
+188-
+189-        if let Some(previous_sibling) = previous_sibling {
+190-            previous_sibling.next_sibling.set(next_sibling);
+191-        } else if let Some(parent) = parent {
+192-            parent.first_child.set(next_sibling);
+193-        }
+194-    }
+195-
+196-    /// Append a new child to this node, after existing children.
+197:    pub fn append(&'a self, new_child: &'a Node<'a, T>) {
+198-        new_child.detach();
+199-        new_child.parent.set(Some(self));
+200-        if let Some(last_child) = self.last_child.take() {
+201-            new_child.previous_sibling.set(Some(last_child));
+202-            debug_assert!(last_child.next_sibling.get().is_none());
+203-            last_child.next_sibling.set(Some(new_child));
+204-        } else {
+205-            debug_assert!(self.first_child.get().is_none());
+206-            self.first_child.set(Some(new_child));
+207-        }
+208-        self.last_child.set(Some(new_child));
+209-    }
+210-
+211-    /// Append multiple new children to this node, after existing children.
+212-    pub fn extend(&'a self, new_children: impl IntoIterator<Item = &'a Node<'a, T>>) {
+213-        for child in new_children.into_iter() {
+214-            self.append(child);
+215-        }
+216-    }
+217-
+218-    /// Prepend a new child to this node, before existing children.
+219-    pub fn prepend(&'a self, new_child: &'a Node<'a, T>) {
+220-        new_child.detach();
+221-        new_child.parent.set(Some(self));
+222-        if let Some(first_child) = self.first_child.take() {
+--
+234:    pub fn insert_after(&'a self, new_sibling: &'a Node<'a, T>) {
+235-        new_sibling.detach();
+236-        new_sibling.parent.set(self.parent.get());
+237-        new_sibling.previous_sibling.set(Some(self));
+238-        if let Some(next_sibling) = self.next_sibling.take() {
+239-            debug_assert!(std::ptr::eq(
+240-                next_sibling.previous_sibling.get().unwrap(),
+241-                self
+242-            ));
+243-            next_sibling.previous_sibling.set(Some(new_sibling));
+244-            new_sibling.next_sibling.set(Some(next_sibling));
+245-        } else if let Some(parent) = self.parent.get() {
+246-            debug_assert!(std::ptr::eq(parent.last_child.get().unwrap(), self));
+247-            parent.last_child.set(Some(new_sibling));
+248-        }
+249-        self.next_sibling.set(Some(new_sibling));
+250-    }
+251-
+252-    /// Insert a new sibling before this node.
+253:    pub fn insert_before(&'a self, new_sibling: &'a Node<'a, T>) {
+254-        new_sibling.detach();
+255-        new_sibling.parent.set(self.parent.get());
+256-        new_sibling.next_sibling.set(Some(self));
+257-        if let Some(previous_sibling) = self.previous_sibling.take() {
+258-            new_sibling.previous_sibling.set(Some(previous_sibling));
+259-            debug_assert!(std::ptr::eq(
+260-                previous_sibling.next_sibling.get().unwrap(),
+261-                self
+262-            ));
+263-            previous_sibling.next_sibling.set(Some(new_sibling));
+264-        } else if let Some(parent) = self.parent.get() {
+265-            debug_assert!(std::ptr::eq(parent.first_child.get().unwrap(), self));
+266-            parent.first_child.set(Some(new_sibling));
+267-        }
+268-        self.previous_sibling.set(Some(new_sibling));
+269-    }
+270-}
+271-
+272-macro_rules! axis_iterator {
+273-    (#[$attr:meta] $name:ident : $next:ident) => {
+274-        #[$attr]
+275-        pub struct $name<'a, T: 'a>(Option<&'a Node<'a, T>>);

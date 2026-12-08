@@ -1,0 +1,603 @@
+Read text file `/workspace/repo/src/html.rs`.
+(919 line(s) above)
+920|        render_sourcepos(context, node)?;
+921|        context.write_str(" />\n")?;
+922|    }
+923|
+924|    Ok(ChildRendering::HTML)
+925|}
+926|
+927|// GFM
+928|
+929|fn render_footnote_definition<T>(
+930|    context: &mut Context<T>,
+931|    node: Node<'_>,
+932|    entering: bool,
+933|    nfd: &NodeFootnoteDefinition,
+934|) -> Result<ChildRendering, fmt::Error> {
+935|    if entering {
+936|        if context.footnote_ix == 0 {
+937|            context.write_str("<section")?;
+938|            render_sourcepos(context, node)?;
+939|            context.write_str(" class=\"footnotes\" data-footnotes>\n<ol>\n")?;
+940|        }
+941|        context.footnote_ix += 1;
+942|        context.write_str("<li")?;
+943|        render_sourcepos(context, node)?;
+944|        context.write_str(" id=\"fn-")?;
+945|        context.escape_href(&nfd.name)?;
+946|        context.write_str("\">")?;
+947|    } else {
+948|        if put_footnote_backref(context, nfd)? {
+949|            context.write_str("\n")?;
+950|        }
+951|        context.write_str("</li>\n")?;
+952|    }
+953|
+954|    Ok(ChildRendering::HTML)
+955|}
+956|
+957|fn render_footnote_reference<T>(
+958|    context: &mut Context<T>,
+959|    node: Node<'_>,
+960|    entering: bool,
+961|    nfr: &NodeFootnoteReference,
+962|) -> Result<ChildRendering, fmt::Error> {
+963|    if entering {
+964|        let mut ref_id = format!("fnref-{}", nfr.name);
+965|        if nfr.ref_num > 1 {
+966|            ref_id = format!("{}-{}", ref_id, nfr.ref_num);
+967|        }
+968|
+969|        context.write_str("<sup")?;
+970|        render_sourcepos(context, node)?;
+971|        context.write_str(" class=\"footnote-ref\"><a href=\"#fn-")?;
+972|        context.escape_href(&nfr.name)?;
+973|        context.write_str("\" id=\"")?;
+974|        context.escape_href(&ref_id)?;
+975|        write!(context, "\" data-footnote-ref>{}</a></sup>", nfr.ix)?;
+976|    }
+977|
+978|    Ok(ChildRendering::HTML)
+979|}
+980|
+981|fn render_strikethrough<T>(
+982|    context: &mut Context<T>,
+983|    node: Node<'_>,
+984|    entering: bool,
+985|) -> Result<ChildRendering, fmt::Error> {
+986|    if entering {
+987|        context.write_str("<del")?;
+988|        render_sourcepos(context, node)?;
+989|        context.write_str(">")?;
+990|    } else {
+991|        context.write_str("</del>")?;
+992|    }
+993|
+994|    Ok(ChildRendering::HTML)
+995|}
+996|
+997|fn render_highlight<T>(
+998|    context: &mut Context<T>,
+999|    node: Node<'_>,
+1000|    entering: bool,
+1001|) -> Result<ChildRendering, fmt::Error> {
+1002|    if entering {
+1003|        context.write_str("<mark")?;
+1004|        render_sourcepos(context, node)?;
+1005|        context.write_str(">")?;
+1006|    } else {
+1007|        context.write_str("</mark>")?;
+1008|    }
+1009|
+1010|    Ok(ChildRendering::HTML)
+1011|}
+1012|
+1013|fn render_table<T>(
+1014|    context: &mut Context<T>,
+1015|    node: Node<'_>,
+1016|    entering: bool,
+1017|) -> Result<ChildRendering, fmt::Error> {
+1018|    if entering {
+1019|        context.cr()?;
+1020|        context.write_str("<table")?;
+1021|        render_sourcepos(context, node)?;
+1022|        context.write_str(">\n")?;
+1023|    } else {
+1024|        if let Some(true) = node
+1025|            .last_child()
+1026|            .map(|n| !n.same_node(node.first_child().unwrap()))
+1027|        // node.first_child() guaranteed to exist in block since last_child does!
+1028|        {
+1029|            context.cr()?;
+1030|            context.write_str("</tbody>\n")?;
+1031|        }
+1032|        context.cr()?;
+1033|        context.write_str("</table>\n")?;
+1034|    }
+1035|
+1036|    Ok(ChildRendering::HTML)
+1037|}
+1038|
+1039|fn render_table_cell<T>(
+1040|    context: &mut Context<T>,
+1041|    node: Node<'_>,
+1042|    entering: bool,
+1043|) -> Result<ChildRendering, fmt::Error> {
+1044|    let Some(row_node) = node.parent() else {
+1045|        panic!("rendered a table cell without a containing table row");
+1046|    };
+1047|    let row = &row_node.data().value;
+1048|    let in_header = match *row {
+1049|        NodeValue::TableRow(header) => header,
+1050|        _ => panic!("rendered a table cell contained by something other than a table row"),
+1051|    };
+1052|
+1053|    let Some(table_node) = row_node.parent() else {
+1054|        panic!("rendered a table cell without a containing table");
+1055|    };
+1056|    let table = &table_node.data().value;
+1057|    let alignments = match table {
+1058|        NodeValue::Table(nt) => &nt.alignments,
+1059|        _ => {
+1060|            panic!("rendered a table cell in a table row contained by something other than a table")
+1061|        }
+1062|    };
+1063|
+1064|    if entering {
+1065|        context.cr()?;
+1066|        if in_header {
+1067|            context.write_str("<th")?;
+1068|            render_sourcepos(context, node)?;
+1069|        } else {
+1070|            context.write_str("<td")?;
+1071|            render_sourcepos(context, node)?;
+1072|        }
+1073|
+1074|        let mut start = row_node.first_child().unwrap(); // guaranteed to exist because `node' itself does!
+1075|        let mut i = 0;
+1076|        while !start.same_node(node) {
+1077|            i += 1;
+1078|            start = start.next_sibling().unwrap();
+1079|        }
+1080|
+1081|        match alignments[i] {
+1082|            TableAlignment::Left => {
+1083|                context.write_str(" align=\"left\"")?;
+1084|            }
+1085|            TableAlignment::Right => {
+1086|                context.write_str(" align=\"right\"")?;
+1087|            }
+1088|            TableAlignment::Center => {
+1089|                context.write_str(" align=\"center\"")?;
+1090|            }
+1091|            TableAlignment::None => (),
+1092|        }
+1093|
+1094|        context.write_str(">")?;
+1095|    } else if in_header {
+1096|        context.write_str("</th>")?;
+1097|    } else {
+1098|        context.write_str("</td>")?;
+1099|    }
+1100|
+1101|    Ok(ChildRendering::HTML)
+1102|}
+1103|
+1104|fn render_table_row<T>(
+1105|    context: &mut Context<T>,
+1106|    node: Node<'_>,
+1107|    entering: bool,
+1108|    thead: bool,
+1109|) -> Result<ChildRendering, fmt::Error> {
+1110|    if entering {
+1111|        context.cr()?;
+1112|        if thead {
+1113|            context.write_str("<thead>\n")?;
+1114|        } else if let Some(n) = node.previous_sibling() {
+1115|            if let NodeValue::TableRow(true) = n.data().value {
+1116|                context.write_str("<tbody>\n")?;
+1117|            }
+1118|        }
+1119|        context.write_str("<tr")?;
+1120|        render_sourcepos(context, node)?;
+1121|        context.write_str(">")?;
+1122|    } else {
+1123|        context.cr()?;
+1124|        context.write_str("</tr>")?;
+1125|        if thead {
+1126|            context.cr()?;
+1127|            context.write_str("</thead>")?;
+1128|        }
+1129|    }
+1130|
+1131|    Ok(ChildRendering::HTML)
+1132|}
+1133|
+1134|fn render_task_item<T>(
+1135|    context: &mut Context<T>,
+1136|    node: Node<'_>,
+1137|    entering: bool,
+1138|    nti: &NodeTaskItem,
+1139|) -> Result<ChildRendering, fmt::Error> {
+1140|    let write_li = node
+1141|        .parent()
+1142|        .map(|p| node_matches!(p, NodeValue::List(_)))
+1143|        .unwrap_or_default();
+1144|
+1145|    if entering {
+1146|        context.cr()?;
+1147|        if write_li {
+1148|            context.write_str("<li")?;
+1149|            if context.options.render.tasklist_classes {
+1150|                context.write_str(" class=\"task-list-item\"")?;
+1151|            }
+1152|            render_sourcepos(context, node)?;
+1153|            context.write_str(">")?;
+1154|        }
+1155|        context.write_str("<input type=\"checkbox\"")?;
+1156|        if !write_li {
+1157|            render_sourcepos(context, node)?;
+1158|        }
+1159|        if context.options.render.tasklist_classes {
+1160|            context.write_str(" class=\"task-list-item-checkbox\"")?;
+1161|        }
+1162|        if nti.symbol.is_some() {
+1163|            context.write_str(" checked=\"\"")?;
+1164|        }
+1165|        context.write_str(" disabled=\"\" /> ")?;
+1166|    } else if write_li {
+1167|        context.write_str("</li>\n")?;
+1168|    }
+1169|
+1170|    Ok(ChildRendering::HTML)
+1171|}
+1172|
+1173|// Extensions
+1174|
+1175|fn render_alert<T>(
+1176|    context: &mut Context<T>,
+1177|    node: Node<'_>,
+1178|    entering: bool,
+1179|    alert: &NodeAlert,
+1180|) -> Result<ChildRendering, fmt::Error> {
+1181|    if entering {
+1182|        context.cr()?;
+1183|        context.write_str("<div class=\"markdown-alert ")?;
+1184|        context.write_str(alert.alert_type.css_class())?;
+1185|        context.write_str("\"")?;
+1186|        render_sourcepos(context, node)?;
+1187|        context.write_str(">\n")?;
+1188|        context.write_str("<p class=\"markdown-alert-title\">")?;
+1189|        match alert.title {
+1190|            Some(ref title) => context.escape(title)?,
+1191|            None => {
+1192|                context.write_str(alert.alert_type.default_title())?;
+1193|            }
+1194|        }
+1195|        context.write_str("</p>\n")?;
+1196|    } else {
+1197|        context.cr()?;
+1198|        context.write_str("</div>\n")?;
+1199|    }
+1200|
+1201|    Ok(ChildRendering::HTML)
+1202|}
+1203|
+1204|fn render_description_details<T>(
+1205|    context: &mut Context<T>,
+1206|    node: Node<'_>,
+1207|    entering: bool,
+1208|) -> Result<ChildRendering, fmt::Error> {
+1209|    if entering {
+1210|        context.write_str("<dd")?;
+1211|        render_sourcepos(context, node)?;
+1212|        context.write_str(">")?;
+1213|    } else {
+1214|        context.write_str("</dd>\n")?;
+1215|    }
+1216|
+1217|    Ok(ChildRendering::HTML)
+1218|}
+1219|
+1220|fn render_description_list<T>(
+1221|    context: &mut Context<T>,
+1222|    node: Node<'_>,
+1223|    entering: bool,
+1224|) -> Result<ChildRendering, fmt::Error> {
+1225|    if entering {
+1226|        context.cr()?;
+1227|        context.write_str("<dl")?;
+1228|        render_sourcepos(context, node)?;
+1229|        context.write_str(">\n")?;
+1230|    } else {
+1231|        context.write_str("</dl>\n")?;
+1232|    }
+1233|
+1234|    Ok(ChildRendering::HTML)
+1235|}
+1236|
+1237|fn render_description_term<T>(
+1238|    context: &mut Context<T>,
+1239|    node: Node<'_>,
+1240|    entering: bool,
+1241|) -> Result<ChildRendering, fmt::Error> {
+1242|    if entering {
+1243|        context.write_str("<dt")?;
+1244|        render_sourcepos(context, node)?;
+1245|        context.write_str(">")?;
+1246|    } else {
+1247|        context.write_str("</dt>\n")?;
+1248|    }
+1249|
+1250|    Ok(ChildRendering::HTML)
+1251|}
+1252|
+1253|fn render_escaped<T>(
+1254|    context: &mut Context<T>,
+1255|    node: Node<'_>,
+1256|    entering: bool,
+1257|) -> Result<ChildRendering, fmt::Error> {
+1258|    if context.options.render.escaped_char_spans {
+1259|        if entering {
+1260|            context.write_str("<span data-escaped-char")?;
+1261|            render_sourcepos(context, node)?;
+1262|            context.write_str(">")?;
+1263|        } else {
+1264|            context.write_str("</span>")?;
+1265|        }
+1266|    }
+1267|
+1268|    Ok(ChildRendering::HTML)
+1269|}
+1270|
+1271|fn render_escaped_tag<T>(
+1272|    context: &mut Context<T>,
+1273|    net: &str,
+1274|) -> Result<ChildRendering, fmt::Error> {
+1275|    // Nowhere to put sourcepos.
+1276|    context.write_str(net)?;
+1277|
+1278|    Ok(ChildRendering::HTML)
+1279|}
+1280|
+1281|/// Renders a math dollar inline, `$...$` and `$$...$$` using `<span>` to be
+1282|/// similar to other renderers.
+1283|pub fn render_math<T>(
+1284|    context: &mut Context<T>,
+1285|    node: Node<'_>,
+1286|    entering: bool,
+1287|    nm: &NodeMath,
+1288|) -> Result<ChildRendering, fmt::Error> {
+1289|    if entering {
+1290|        let mut tag_attributes: Vec<(&str, Cow<str>)> = Vec::new();
+1291|        let style_attr = if nm.display_math { "display" } else { "inline" };
+1292|        let tag: &str = if nm.dollar_math { "span" } else { "code" };
+1293|
+1294|        tag_attributes.push(("data-math-style", style_attr.into()));
+1295|
+1296|        if context.options.render.sourcepos {
+1297|            let ast = node.data();
+1298|            tag_attributes.push(("data-sourcepos", ast.sourcepos.to_string().into()));
+1299|        }
+1300|
+1301|        write_opening_tag(context, tag, tag_attributes.into_iter())?;
+1302|        context.escape(&nm.literal)?;
+1303|        write!(context, "</{tag}>")?;
+1304|    }
+1305|
+1306|    Ok(ChildRendering::HTML)
+1307|}
+1308|
+1309|/// Renders a math code block, ```` ```math ```` using `<pre><code>`.
+1310|pub fn render_math_code_block<T>(
+1311|    context: &mut Context<T>,
+1312|    node: Node<'_>,
+1313|    literal: &str,
+1314|) -> Result<ChildRendering, fmt::Error> {
+1315|    context.cr()?;
+1316|
+1317|    // use vectors to ensure attributes always written in the same order,
+1318|    // for testing stability
+1319|    let mut pre_attributes: Vec<(&str, Cow<str>)> = Vec::new();
+1320|    let mut code_attributes: Vec<(&str, Cow<str>)> = Vec::new();
+1321|    let lang_str = "math";
+1322|
+1323|    if context.options.render.github_pre_lang {
+1324|        pre_attributes.push(("lang", lang_str.into()));
+1325|        pre_attributes.push(("data-math-style", "display".into()));
+1326|    } else {
+1327|        let code_attr = format!("language-{}", lang_str);
+1328|        code_attributes.push(("class", code_attr.into()));
+1329|        code_attributes.push(("data-math-style", "display".into()));
+1330|    }
+1331|
+1332|    if context.options.render.sourcepos {
+1333|        let ast = node.data();
+1334|        pre_attributes.push(("data-sourcepos", ast.sourcepos.to_string().into()));
+1335|    }
+1336|
+1337|    write_opening_tag(context, "pre", pre_attributes.into_iter())?;
+1338|    write_opening_tag(context, "code", code_attributes.into_iter())?;
+1339|
+1340|    context.escape(literal)?;
+1341|    context.write_str("</code></pre>\n")?;
+1342|
+1343|    Ok(ChildRendering::HTML)
+1344|}
+1345|
+1346|fn render_multiline_block_quote<T>(
+1347|    context: &mut Context<T>,
+1348|    node: Node<'_>,
+1349|    entering: bool,
+1350|) -> Result<ChildRendering, fmt::Error> {
+1351|    if entering {
+1352|        context.cr()?;
+1353|        context.write_str("<blockquote")?;
+1354|        render_sourcepos(context, node)?;
+1355|        context.write_str(">\n")?;
+1356|    } else {
+1357|        context.cr()?;
+1358|        context.write_str("</blockquote>\n")?;
+1359|    }
+1360|
+1361|    Ok(ChildRendering::HTML)
+1362|}
+1363|
+1364|fn render_raw<T>(
+1365|    context: &mut Context<T>,
+1366|    entering: bool,
+1367|    literal: &str,
+1368|) -> Result<ChildRendering, fmt::Error> {
+1369|    // No sourcepos.
+1370|    if entering {
+1371|        context.write_str(literal)?;
+1372|    }
+1373|
+1374|    Ok(ChildRendering::HTML)
+1375|}
+1376|
+1377|#[cfg(feature = "shortcodes")]
+1378|fn render_short_code<T>(
+1379|    context: &mut Context<T>,
+1380|    entering: bool,
+1381|    nsc: &NodeShortCode,
+1382|) -> Result<ChildRendering, fmt::Error> {
+1383|    // Nowhere to put sourcepos.
+1384|    if entering {
+1385|        context.write_str(&nsc.emoji)?;
+1386|    }
+1387|
+1388|    Ok(ChildRendering::HTML)
+1389|}
+1390|
+1391|fn render_spoiler_text<T>(
+1392|    context: &mut Context<T>,
+1393|    node: Node<'_>,
+1394|    entering: bool,
+1395|) -> Result<ChildRendering, fmt::Error> {
+1396|    if entering {
+1397|        context.write_str("<span")?;
+1398|        render_sourcepos(context, node)?;
+1399|        context.write_str(" class=\"spoiler\">")?;
+1400|    } else {
+1401|        context.write_str("</span>")?;
+1402|    }
+1403|
+1404|    Ok(ChildRendering::HTML)
+1405|}
+1406|
+1407|fn render_subscript<T>(
+1408|    context: &mut Context<T>,
+1409|    node: Node<'_>,
+1410|    entering: bool,
+1411|) -> Result<ChildRendering, fmt::Error> {
+1412|    if entering {
+1413|        context.write_str("<sub")?;
+1414|        render_sourcepos(context, node)?;
+1415|        context.write_str(">")?;
+1416|    } else {
+1417|        context.write_str("</sub>")?;
+1418|    }
+1419|
+1420|    Ok(ChildRendering::HTML)
+1421|}
+1422|
+1423|fn render_subtext<T>(
+1424|    context: &mut Context<T>,
+1425|    node: Node<'_>,
+1426|    entering: bool,
+1427|) -> Result<ChildRendering, fmt::Error> {
+1428|    if entering {
+1429|        context.cr()?;
+1430|        context.write_str("<p><sub")?;
+1431|        render_sourcepos(context, node)?;
+1432|        context.write_str(">")?;
+1433|    } else {
+1434|        writeln!(context, "</sub></p>")?;
+1435|    }
+1436|
+1437|    Ok(ChildRendering::HTML)
+1438|}
+1439|
+1440|fn render_superscript<T>(
+1441|    context: &mut Context<T>,
+1442|    node: Node<'_>,
+1443|    entering: bool,
+1444|) -> Result<ChildRendering, fmt::Error> {
+1445|    if entering {
+1446|        context.write_str("<sup")?;
+1447|        render_sourcepos(context, node)?;
+1448|        context.write_str(">")?;
+1449|    } else {
+1450|        context.write_str("</sup>")?;
+1451|    }
+1452|
+1453|    Ok(ChildRendering::HTML)
+1454|}
+1455|
+1456|fn render_underline<T>(
+1457|    context: &mut Context<T>,
+1458|    node: Node<'_>,
+1459|    entering: bool,
+1460|) -> Result<ChildRendering, fmt::Error> {
+1461|    if entering {
+1462|        context.write_str("<u")?;
+1463|        render_sourcepos(context, node)?;
+1464|        context.write_str(">")?;
+1465|    } else {
+1466|        context.write_str("</u>")?;
+1467|    }
+1468|
+1469|    Ok(ChildRendering::HTML)
+1470|}
+1471|
+1472|fn render_wiki_link<T>(
+1473|    context: &mut Context<T>,
+1474|    node: Node<'_>,
+1475|    entering: bool,
+1476|    nwl: &NodeWikiLink,
+1477|) -> Result<ChildRendering, fmt::Error> {
+1478|    if entering {
+1479|        context.write_str("<a")?;
+1480|        render_sourcepos(context, node)?;
+1481|        context.write_str(" href=\"")?;
+1482|        let url = &nwl.url;
+1483|        if context.options.render.r#unsafe || !dangerous_url(url) {
+1484|            context.escape_href(url)?;
+1485|        }
+1486|        context.write_str("\" data-wikilink=\"true")?;
+1487|        context.write_str("\">")?;
+1488|    } else {
+1489|        context.write_str("</a>")?;
+1490|    }
+1491|
+1492|    Ok(ChildRendering::HTML)
+1493|}
+1494|
+1495|// Helpers
+1496|
+1497|/// Recurses through a node and all of its children in depth-first (document)
+1498|/// order, returning the concatenated literal contents of text, code and math
+1499|/// blocks. Line breaks and soft breaks are represented as a single whitespace
+1500|/// character.
+1501|pub fn collect_text(node: Node<'_>) -> String {
+1502|    let mut text = String::with_capacity(20);
+1503|    collect_text_append(node, &mut text);
+1504|    text
+1505|}
+1506|
+1507|/// Recurses through a node and all of its children in depth-first (document)
+1508|/// order, appending the literal contents of text, code and math blocks to
+1509|/// an output buffer. Line breaks and soft breaks are represented as a single
+1510|/// whitespace character.
+1511|pub fn collect_text_append(node: Node<'_>, output: &mut String) {
+1512|    match node.data().value {
+1513|        NodeValue::Text(ref literal) => output.push_str(literal),
+1514|        NodeValue::Code(NodeCode { ref literal, .. }) => output.push_str(literal),
+1515|        NodeValue::LineBreak | NodeValue::SoftBreak => output.push(' '),
+1516|        NodeValue::Math(NodeMath { ref literal, .. }) => output.push_str(literal),
+1517|        _ => {
+1518|            for n in node.children() {
+1519|                collect_text_append(n, output);
+(more lines below)

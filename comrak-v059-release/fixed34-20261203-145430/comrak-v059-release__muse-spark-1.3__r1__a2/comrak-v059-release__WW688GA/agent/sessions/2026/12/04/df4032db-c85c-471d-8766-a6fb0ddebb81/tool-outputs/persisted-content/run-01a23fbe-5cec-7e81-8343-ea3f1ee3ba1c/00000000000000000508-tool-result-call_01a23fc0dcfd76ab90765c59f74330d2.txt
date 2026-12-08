@@ -1,0 +1,333 @@
+Read text file `/workspace/repo/src/parser/inlines.rs`.
+(1172 line(s) above)
+1173|        let mut code_math = false;
+1174|
+1175|        // check for code math
+1176|        if opendollars == 1 && self.options.extension.math_code && (self.peek_byte() == Some(b'`'))
+1177|        {
+1178|            code_math = true;
+1179|            self.scanner.pos += 1;
+1180|        }
+1181|        let fence_length = if code_math { 2 } else { opendollars };
+1182|
+1183|        let endpos: Option<usize> = if code_math {
+1184|            self.scan_to_closing_code_dollar()
+1185|        } else {
+1186|            self.scan_to_closing_dollar(opendollars)
+1187|        }
+1188|        .filter(|endpos| endpos - startpos >= fence_length * 2 + 1);
+1189|
+1190|        if let Some(endpos) = endpos {
+1191|            let buf = &self.input[startpos + fence_length..endpos - fence_length];
+1192|            let buf = if code_math || opendollars == 1 {
+1193|                strings::normalize_code(buf)
+1194|            } else {
+1195|                buf.into()
+1196|            };
+1197|            let math = NodeMath {
+1198|                dollar_math: !code_math,
+1199|                display_math: opendollars == 2,
+1200|                literal: buf.into(),
+1201|            };
+1202|            let node = self.make_inline(NodeValue::Math(math), startpos, endpos - 1);
+1203|            self.adjust_node_newlines(
+1204|                node,
+1205|                endpos - startpos - fence_length,
+1206|                fence_length,
+1207|                parent_line_offsets,
+1208|            );
+1209|            node
+1210|        } else if code_math {
+1211|            self.scanner.pos = startpos + 1;
+1212|            self.make_inline(
+1213|                NodeValue::Text("$".into()),
+1214|                self.scanner.pos - 1,
+1215|                self.scanner.pos - 1,
+1216|            )
+1217|        } else {
+1218|            self.scanner.pos = startpos + fence_length;
+1219|            self.make_inline(
+1220|                NodeValue::Text("$".repeat(opendollars).into()),
+1221|                self.scanner.pos - fence_length,
+1222|                self.scanner.pos - 1,
+1223|            )
+1224|        }
+1225|    }
+1226|
+1227|    /////////////////////////////////////
+1228|    // Emphasis and bracket processing //
+1229|    /////////////////////////////////////
+1230|
+1231|    // After parsing a block (and sometimes during), this function traverses the
+1232|    // stack of `Delimiters`, tokens ("*", "_", etc.) that may delimit regions
+1233|    // of text for special rendering: emphasis, strong, superscript, subscript,
+1234|    // spoilertext; looking for pairs of opening and closing delimiters,
+1235|    // with the goal of placing the intervening nodes into new emphasis,
+1236|    // etc AST nodes.
+1237|    //
+1238|    // The term stack here is a bit of a misnomer, as the `Delimiters` actually
+1239|    // form a doubly-linked list. Items are pushed onto the stack during parsing,
+1240|    // but during post-processing are removed from arbitrary locations.
+1241|    //
+1242|    // The `Delimiter` contains references AST `Text` nodes, which are also
+1243|    // linked into the AST as siblings in the order they are parsed. This
+1244|    // function doesn't know a-priori which ones are markdown syntax and which
+1245|    // are just text: candidate delimiters that match have their nodes removed
+1246|    // from the AST, as they are markdown, and their intervening siblings
+1247|    // lowered into a new AST parent node via the `insert_emph` function;
+1248|    // candidate delimiters that don't match are left in the tree.
+1249|    //
+1250|    // The basic algorithm is to start at the bottom of the stack, walk upwards
+1251|    // looking for closing delimiters, and from each closing delimiter walk back
+1252|    // down the stack looking for its matching opening delimiter. This traversal
+1253|    // favors the smallest matching leftmost pairs, e.g.
+1254|    //
+1255|    //   _a *b c_ d* e_
+1256|    //    ~~~~~~
+1257|    //
+1258|    // (The emphasis region is wavy-underlined)
+1259|    //
+1260|    // All of the `_` and `*` tokens are scanned as candidates, but only the
+1261|    // region "a *b c" is lowered into an `Emph` node; the other candidate
+1262|    // delimiters are all actually text.
+1263|    //
+1264|    // And in
+1265|    //
+1266|    //   _a _b c_
+1267|    //       ~~~
+1268|    //
+1269|    // "b c" is the emphasis region, not "a _b c".
+1270|    //
+1271|    // Note that Delimiters are matched by comparing their `delim_char`, which
+1272|    // is simply a value used to compare opening and closing delimiters - the
+1273|    // actual text value of the scanned token can theoretically be different.
+1274|    //
+1275|    // There's some additional trickiness in the logic because "_", "__", and
+1276|    // "___" (and etc. etc.) all share the same delim_char, but represent
+1277|    // different emphasis. Note also that "_"- and "*"-delimited regions have
+1278|    // complex rules for which can be opening and/or closing delimiters,
+1279|    // determined in `scan_delims`.
+1280|    pub fn process_emphasis(&mut self, stack_bottom: usize) {
+1281|        // This array is an important optimization that prevents searching down
+1282|        // the stack for openers we've previously searched for and know don't
+1283|        // exist, preventing exponential blowup on pathological cases.
+1284|        let mut openers_bottom: [usize; 13] = [stack_bottom; 13];
+1285|
+1286|        // This is traversing the stack from the top to the bottom, setting `closer` to
+1287|        // the delimiter directly above `stack_bottom`. In the case where we are processing
+1288|        // emphasis on an entire block, `stack_bottom` is `None`, so `closer` references
+1289|        // the very bottom of the stack.
+1290|        let mut candidate = self.last_delimiter;
+1291|        let mut closer: Option<&Delimiter> = None;
+1292|        while candidate.is_some_and(|c| c.position >= stack_bottom) {
+1293|            closer = candidate;
+1294|            candidate = candidate.unwrap().prev.get();
+1295|        }
+1296|
+1297|        while let Some(c) = closer {
+1298|            if c.can_close {
+1299|                // Each time through the outer `closer` loop we reset the opener
+1300|                // to the element below the closer, and search down the stack
+1301|                // for a matching opener.
+1302|
+1303|                let mut opener = c.prev.get();
+1304|                let mut opener_found = false;
+1305|                let mut mod_three_rule_invoked = false;
+1306|
+1307|                let ix = match c.delim_byte {
+1308|                    b'|' => 0,
+1309|                    b'~' => 1,
+1310|                    b'^' => 2,
+1311|                    b'"' => 3,
+1312|                    b'\'' => 4,
+1313|                    b'_' => 5,
+1314|                    b'*' => 6 + (if c.can_open { 3 } else { 0 }) + (c.length % 3),
+1315|                    b'=' => 12,
+1316|                    _ => unreachable!(),
+1317|                };
+1318|
+1319|                // Here's where we find the opener by searching down the stack,
+1320|                // looking for matching delims with the `can_open` flag.
+1321|                // On any invocation, on the first time through the outer
+1322|                // `closer` loop, this inner `opener` search doesn't succeed:
+1323|                // when processing a full block, `opener` starts out `None`;
+1324|                // when processing emphasis otherwise, opener will be equal to
+1325|                // `stack_bottom`.
+1326|                //
+1327|                // This search short-circuits for openers we've previously
+1328|                // failed to find, avoiding repeatedly rescanning the bottom of
+1329|                // the stack, using the openers_bottom array.
+1330|                while opener.is_some_and(|o| o.position >= openers_bottom[ix]) {
+1331|                    let o = opener.unwrap();
+1332|                    if o.can_open && o.delim_byte == c.delim_byte {
+1333|                        // This is a bit convoluted; see points 9 and 10 here:
+1334|                        // http://spec.commonmark.org/0.28/#can-open-emphasis.
+1335|                        // This is to aid processing of runs like this:
+1336|                        // “***hello*there**” or “***hello**there*”. In this
+1337|                        // case, the middle delimiter can both open and close
+1338|                        // emphasis; when trying to find an opening delimiter
+1339|                        // that matches the last ** or *, we need to skip it,
+1340|                        // and this algorithm ensures we do. (The sum of the
+1341|                        // lengths are a multiple of 3.)
+1342|                        let odd_match = (c.can_open || o.can_close)
+1343|                            && ((o.length + c.length) % 3 == 0)
+1344|                            && !(o.length % 3 == 0 && c.length % 3 == 0);
+1345|                        if !odd_match {
+1346|                            opener_found = true;
+1347|                            break;
+1348|                        } else {
+1349|                            mod_three_rule_invoked = true;
+1350|                        }
+1351|                    }
+1352|                    opener = o.prev.get();
+1353|                }
+1354|
+1355|                let old_c = c;
+1356|
+1357|                // There's a case here for every possible delimiter. If we found
+1358|                // a matching opening delimiter for our closing delimiter, they
+1359|                // both get passed.
+1360|                if self.emph_delim_bytes[c.delim_byte as usize] {
+1361|                    if opener_found {
+1362|                        // Finally, here's the happy case where the delimiters
+1363|                        // match and they are inserted. We get a new closer
+1364|                        // delimiter and go around the loop again.
+1365|                        //
+1366|                        // Note that for "***" and "___" delimiters of length
+1367|                        // greater than 2, insert_emph will create a `Strong`
+1368|                        // node (i.e. "**"), then _truncate_ the delimiters in
+1369|                        // place, turning them into e.g. "*" delimiters, and
+1370|                        // hand us back the same mutated closer to be matched
+1371|                        // again.
+1372|                        //
+1373|                        // In general though the closer will be the next
+1374|                        // delimiter up the stack.
+1375|                        closer = self.insert_emph(opener.unwrap(), c);
+1376|                    } else {
+1377|                        // When no matching opener is found we move the closer
+1378|                        // up the stack, do some bookkeeping with old_closer
+1379|                        // (below), try again.
+1380|                        closer = c.next.get();
+1381|                    }
+1382|                } else if c.delim_byte == b'\'' || c.delim_byte == b'"' {
+1383|                    *c.inl.data_mut().value.text_mut().unwrap() =
+1384|                        if c.delim_byte == b'\'' { "’" } else { "”" }.into();
+1385|                    closer = c.next.get();
+1386|
+1387|                    if opener_found {
+1388|                        *opener.unwrap().inl.data_mut().value.text_mut().unwrap() =
+1389|                            if old_c.delim_byte == b'\'' {
+1390|                                "‘"
+1391|                            } else {
+1392|                                "“"
+1393|                            }
+1394|                            .into();
+1395|                        self.remove_delimiter(opener.unwrap());
+1396|                        self.remove_delimiter(old_c);
+1397|                    }
+1398|                }
+1399|
+1400|                // If the search for an opener was unsuccessful, then record
+1401|                // the position the search started at in the `openers_bottom`
+1402|                // so that the `opener` search can avoid looking for this
+1403|                // same opener at the bottom of the stack later.
+1404|                if !opener_found {
+1405|                    if !mod_three_rule_invoked {
+1406|                        openers_bottom[ix] = old_c.position;
+1407|                    }
+1408|
+1409|                    // Now that we've failed the `opener` search starting from
+1410|                    // `old_closer`, future opener searches will be searching it
+1411|                    // for openers - if `old_closer` can't be used as an opener
+1412|                    // then we know it's just text - remove it from the
+1413|                    // delimiter stack, leaving it in the AST as text
+1414|                    if !old_c.can_open {
+1415|                        self.remove_delimiter(old_c);
+1416|                    }
+1417|                }
+1418|            } else {
+1419|                // Closer is !can_close. Move up the stack
+1420|                closer = c.next.get();
+1421|            }
+1422|        }
+1423|
+1424|        // At this point the entire delimiter stack from `stack_bottom` up has
+1425|        // been scanned for matches, everything left is just text. Pop it all
+1426|        // off.
+1427|        self.remove_delimiters(stack_bottom);
+1428|    }
+1429|
+1430|    fn remove_delimiter(&mut self, delimiter: &'d Delimiter<'a, 'd>) {
+1431|        if let Some(next) = delimiter.next.get() {
+1432|            next.prev.set(delimiter.prev.get());
+1433|        } else {
+1434|            assert!(Some(delimiter) == self.last_delimiter);
+1435|            self.last_delimiter = delimiter.prev.get();
+1436|        }
+1437|
+1438|        if let Some(prev) = delimiter.prev.get() {
+1439|            prev.next.set(delimiter.next.get());
+1440|        }
+1441|    }
+1442|
+1443|    fn remove_delimiters(&mut self, stack_bottom: usize) {
+1444|        while let Some(last) = self.last_delimiter {
+1445|            if last.position < stack_bottom {
+1446|                break;
+1447|            }
+1448|            self.remove_delimiter(last);
+1449|        }
+1450|    }
+1451|
+1452|    fn push_delimiter(&mut self, c: u8, can_open: bool, can_close: bool, inl: Node<'a>) {
+1453|        let d = self.delimiter_arena.alloc(Delimiter {
+1454|            prev: Cell::new(self.last_delimiter),
+1455|            next: Cell::new(None),
+1456|            inl,
+1457|            position: self.scanner.pos,
+1458|            length: inl.data().value.text().unwrap().len(),
+1459|            delim_byte: c,
+1460|            can_open,
+1461|            can_close,
+1462|        });
+1463|        if let Some(last) = self.last_delimiter {
+1464|            last.next.set(Some(d));
+1465|        }
+1466|        self.last_delimiter = Some(d);
+1467|    }
+1468|
+1469|    // Create a new emphasis node, move all the nodes between `opener`
+1470|    // and `closer` into it, and insert it into the AST.
+1471|    //
+1472|    // As a side-effect, handle long "***" and "___" nodes by truncating them in
+1473|    // place to be re-matched by `process_emphasis`.
+1474|    fn insert_emph(
+1475|        &mut self,
+1476|        opener: &'d Delimiter<'a, 'd>,
+1477|        closer: &'d Delimiter<'a, 'd>,
+1478|    ) -> Option<&'d Delimiter<'a, 'd>> {
+1479|        let opener_byte = opener.inl.data().value.text().unwrap().as_bytes()[0];
+1480|        let mut opener_num_bytes = opener.inl.data().value.text().unwrap().len();
+1481|        let mut closer_num_bytes = closer.inl.data().value.text().unwrap().len();
+1482|        let use_delims = if closer_num_bytes >= 2 && opener_num_bytes >= 2 {
+1483|            2
+1484|        } else {
+1485|            1
+1486|        };
+1487|
+1488|        opener_num_bytes -= use_delims;
+1489|        closer_num_bytes -= use_delims;
+1490|
+1491|        if (self.options.extension.strikethrough || self.options.extension.subscript)
+1492|            && opener_byte == b'~'
+1493|            && (opener_num_bytes != closer_num_bytes || opener_num_bytes > 0)
+1494|        {
+1495|            return None;
+1496|        }
+1497|
+1498|        opener
+1499|            .inl
+1500|            .data_mut()
+1501|            .value
+1502|            .text_mut()
+(more lines below)

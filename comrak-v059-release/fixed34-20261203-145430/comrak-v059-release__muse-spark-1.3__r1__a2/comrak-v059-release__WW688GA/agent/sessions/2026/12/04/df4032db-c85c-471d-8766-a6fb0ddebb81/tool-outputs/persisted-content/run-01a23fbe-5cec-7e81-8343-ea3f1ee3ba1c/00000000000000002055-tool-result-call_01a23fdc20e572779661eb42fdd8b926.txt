@@ -1,0 +1,74 @@
+edited
+changed lines: lines 978-1003
+--- original
++++ updated
+@@
+-    // Handles wikilink syntax
+-    //   [[link text|url]]
+-    //   [[url|link text]]
+-    fn handle_wikilink(&mut self) -> Option<Node<'a>> {
+-        let startpos = self.scanner.pos;
+-        let component = self.wikilink_url_link_label()?;
+-        let url_clean = strings::clean_url(&component.url);
+-        let (link_label, link_label_start_column, _link_label_end_column): (Cow<'_, str>, _, _) =
+-            match &component.link_label {
+-                Some((label, sc, ec)) => (entity::unescape_html(label), *sc, *ec),
+-                None => (
+-                    entity::unescape_html(&component.url),
+-                    startpos + 1,
+-                    self.scanner.pos - 3,
+-                ),
+-            };
+-
+-        let nl = NodeWikiLink {
+-            url: url_clean.into(),
+-        };
+-        let inl = self.make_inline(NodeValue::WikiLink(nl), startpos - 1, self.scanner.pos - 1);
+-
+-        self.label_backslash_escapes(inl, &link_label, link_label_start_column);
+-
+-        Some(inl)
+-    }
++    // Handles wikilink syntax
++    //   [[link text|url]]
++    //   [[url|link text]]
++    // and, with `embed`, embed syntax
++    //   ![[link text|url]]
++    fn handle_wikilink(&mut self, embed: bool) -> Option<Node<'a>> {
++        let startpos = self.scanner.pos;
++        if embed {
++            // Skip the first `[`; the second is handled uniformly below.
++            self.scanner.pos += 1;
++        }
++        let result = (|| {
++            let component = self.wikilink_url_link_label()?;
++            let url_clean = strings::clean_url(&component.url);
++            let (link_label, link_label_start_column, _link_label_end_column): (
++                Cow<'_, str>,
++                _,
++                _,
++            ) = match &component.link_label {
++                Some((label, sc, ec)) => (entity::unescape_html(label), *sc, *ec),
++                None => (
++                    entity::unescape_html(&component.url),
++                    startpos + 1,
++                    self.scanner.pos - 3,
++                ),
++            };
++
++            let nl = NodeWikiLink {
++                url: url_clean.into(),
++                embed,
++            };
++            let inl =
++                self.make_inline(NodeValue::WikiLink(nl), startpos - 1, self.scanner.pos - 1);
++
++            self.label_backslash_escapes(inl, &link_label, link_label_start_column);
++
++            Some(inl)
++        })();
++        if result.is_none() {
++            self.scanner.pos = startpos;
++        }
++        result
++    }

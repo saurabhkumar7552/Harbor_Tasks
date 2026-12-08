@@ -1,0 +1,502 @@
+Read text file `/workspace/spec/api-changes.diff`.
+1|# Public API and option changes 0.50.0 -> 0.59.0 (diff of the sources that define them; implementation bodies of other files are not listed)
+2|
+3|## src/lib.rs
+4|@@ -77,4 +77,5 @@ mod cm;
+5| mod ctype;
+6| mod entity;
+7|+mod matchers;
+8| mod parser;
+9| mod scanners;
+10|@@ -94,5 +95,5 @@ pub use html::format_document_with_plugins as format_html_with_plugins;
+11| pub use nodes::Node;
+12| pub use parser::options;
+13|-pub use parser::{Options, ResolvedReference, parse_document};
+14|+pub use parser::{Options, ParseCancelled, ResolvedReference, parse_document, try_parse_document};
+15| pub use xml::format_document as format_xml;
+16| pub use xml::format_document_with_plugins as format_xml_with_plugins;
+17|@@ -101,90 +102,4 @@ pub use xml::format_document_with_plugins as format_xml_with_plugins;
+18| pub type Arena<'a> = typed_arena::Arena<nodes::AstNode<'a>>;
+19| 
+20|-#[deprecated(
+21|-    since = "0.45.0",
+22|-    note = "use `comrak::options::Extension` instead of `comrak::ExtensionOptions`"
+23|-)]
+24|-/// Deprecated alias: use [`options::Extension`] instead of [`ExtensionOptions`].
+25|-pub type ExtensionOptions<'c> = parser::options::Extension<'c>;
+26|-#[deprecated(
+27|-    since = "0.45.0",
+28|-    note = "use `comrak::options::Parse` instead of `comrak::ParseOptions`"
+29|-)]
+30|-/// Deprecated alias: use [`options::Parse`] instead of [`ParseOptions`].
+31|-pub type ParseOptions<'c> = parser::options::Parse<'c>;
+32|-#[deprecated(
+33|-    since = "0.45.0",
+34|-    note = "use `comrak::options::Render` instead of `comrak::RenderOptions `"
+35|-)]
+36|-/// Deprecated alias: use [`options::Render`] instead of [`RenderOptions ]`.
+37|-pub type RenderOptions = parser::options::Render;
+38|-
+39|-#[deprecated(
+40|-    since = "0.45.0",
+41|-    note = "use `comrak::options::BrokenLinkReference` instead of `comrak::BrokenLinkReference`"
+42|-)]
+43|-/// Deprecated alias: use [`options::BrokenLinkReference`] instead of [`BrokenLinkReference`].
+44|-pub type BrokenLinkReference<'l> = parser::options::BrokenLinkReference<'l>;
+45|-#[deprecated(
+46|-    since = "0.45.0",
+47|-    note = "use `comrak::options::ListStyleType` instead of `comrak::ListStyleType `"
+48|-)]
+49|-/// Deprecated alias: use [`options::ListStyleType`] instead of [`ListStyleType ]`.
+50|-pub type ListStyleType = parser::options::ListStyleType;
+51|-#[deprecated(
+52|-    since = "0.45.0",
+53|-    note = "use `comrak::options::Plugins` instead of `comrak::Plugins`"
+54|-)]
+55|-/// Deprecated alias: use [`options::Plugins`] instead of [`Plugins`].
+56|-pub type Plugins<'p> = parser::options::Plugins<'p>;
+57|-#[deprecated(
+58|-    since = "0.45.0",
+59|-    note = "use `comrak::options::RenderPlugins` instead of `comrak::RenderPlugins`"
+60|-)]
+61|-/// Deprecated alias: use [`options::RenderPlugins`] instead of [`RenderPlugins`].
+62|-pub type RenderPlugins<'p> = parser::options::RenderPlugins<'p>;
+63|-#[deprecated(
+64|-    since = "0.45.0",
+65|-    note = "use `comrak::options::WikiLinksMode` instead of `comrak::WikiLinksMode `"
+66|-)]
+67|-/// Deprecated alias: use [`options::WikiLinksMode`] instead of [`WikiLinksMode ]`.
+68|-pub type WikiLinksMode = parser::options::WikiLinksMode;
+69|-
+70|-#[cfg(feature = "bon")]
+71|-#[deprecated(
+72|-    since = "0.45.0",
+73|-    note = "use `comrak::options::ExtensionBuilder` instead of `comrak::ExtensionOptionsBuilder`"
+74|-)]
+75|-/// Deprecated alias: use [`options::ExtensionBuilder`] instead of [`ExtensionOptionsBuilder`].
+76|-pub type ExtensionOptionsBuilder<'c> = parser::options::ExtensionBuilder<'c>;
+77|-#[cfg(feature = "bon")]
+78|-#[deprecated(
+79|-    since = "0.45.0",
+80|-    note = "use `comrak::options::ParseBuilder` instead of `comrak::ParseOptionsBuilder`"
+81|-)]
+82|-/// Deprecated alias: use [`options::ParseBuilder`] instead of [`ParseOptionsBuilder`].
+83|-pub type ParseOptionsBuilder<'c> = parser::options::ParseBuilder<'c>;
+84|-#[cfg(feature = "bon")]
+85|-#[deprecated(
+86|-    since = "0.45.0",
+87|-    note = "use `comrak::options::RenderBuilder` instead of `comrak::RenderOptionsBuilder `"
+88|-)]
+89|-/// Deprecated alias: use [`options::RenderBuilder`] instead of [`RenderOptionsBuilder ]`.
+90|-pub type RenderOptionsBuilder = parser::options::RenderBuilder;
+91|-#[cfg(feature = "bon")]
+92|-#[deprecated(
+93|-    since = "0.45.0",
+94|-    note = "use `comrak::options::PluginsBuilder` instead of `comrak::PluginsBuilder`"
+95|-)]
+96|-/// Deprecated alias: use [`options::PluginsBuilder`] instead of [`PluginsBuilder`].
+97|-pub type PluginsBuilder<'p> = parser::options::PluginsBuilder<'p>;
+98|-#[cfg(feature = "bon")]
+99|-#[deprecated(
+100|-    since = "0.45.0",
+101|-    note = "use `comrak::options::RenderPluginsBuilder` instead of `comrak::RenderPluginsBuilder`"
+102|-)]
+103|-/// Deprecated alias: use [`options::RenderPluginsBuilder`] instead of [`RenderPluginsBuilder`].
+104|-pub type RenderPluginsBuilder<'p> = parser::options::RenderPluginsBuilder<'p>;
+105|-
+106| /// Render Markdown to HTML.
+107| ///
+108|
+109|## src/nodes.rs
+110|@@ -5,9 +5,9 @@ use std::cell::RefCell;
+111| use std::convert::TryFrom;
+112| 
+113|-use crate::arena_tree;
+114| #[cfg(feature = "phoenix_heex")]
+115| pub use crate::parser::phoenix_heex::{HeexNode, NodeHeexBlock};
+116| #[cfg(feature = "shortcodes")]
+117| pub use crate::parser::shortcodes::NodeShortCode;
+118|+use crate::{arena_tree, options::AlertStyleType};
+119| 
+120| /// Shorthand for checking if a node's value matches the given expression.
+121|@@ -17,5 +17,5 @@ pub use crate::parser::shortcodes::NodeShortCode;
+122| #[macro_export]
+123| macro_rules! node_matches {
+124|-    ($node:expr_2021, $( $pat:pat_param )|+) => {{
+125|+    ($node:expr, $( $pat:pat_param )|+) => {{
+126|         matches!(
+127|             $node.data().value,
+128|@@ -175,4 +175,7 @@ pub enum NodeValue {
+129|     Highlight,
+130| 
+131|+    /// **Inline**. Inserted text, rendered as `<ins>`.
+132|+    Insert,
+133|+
+134|     /// **Inline**.  Superscript.  Enabled with `ext_superscript` option.
+135|     Superscript,
+136|@@ -247,7 +250,36 @@ pub enum NodeValue {
+137|     Alert(Box<NodeAlert>),
+138| 
+139|+    /// **Block**. An Obsidian style callout.  Contains other **blocks**.
+140|+    /// The first child may be a [`NodeValue::CalloutTitle`] container holding
+141|+    /// the custom title; all remaining children are the callout body.
+142|+    Callout(Box<NodeCallout>),
+143|+
+144|+    /// **Block**. A container for a callout's custom title.  Contains other
+145|+    /// **blocks**, which may include inlines themselves (e.g. a `Paragraph`).
+146|+    /// Never has inlines directly.
+147|+    CalloutTitle,
+148|+
+149|     /// **Block**. Block scoped subscript that acts similar to a header.
+150|     /// Enabled with `subtext` option.
+151|     Subtext,
+152|+
+153|+    /// **Block**. A container directive block which can be used for custom extensions.
+154|+    /// Contains other **blocks**.
+155|+    ///
+156|+    /// ```markdown
+157|+    /// :::warning
+158|+    /// A paragraph.
+159|+    ///
+160|+    /// - item one
+161|+    /// - item two
+162|+    /// :::
+163|+    /// ```
+164|+    BlockDirective(Box<NodeBlockDirective>),
+165|+
+166|+    /// **Inline**. An inline comment span. Enabled with `ofm_comments` option.
+167|+    CommentInline(NodeComment),
+168|+
+169|+    /// **Block**. A block comment span. Enabled with `ofm_comments` option.
+170|+    MultilineComment(NodeCommentBlock),
+171| }
+172| 
+173|@@ -333,8 +365,11 @@ pub struct NodeLink {
+174| 
+175| /// The details of a wikilink's destination.
+176|+/// For both `[[link]]` and `![[embed]]` syntax
+177| #[derive(Default, Debug, Clone, PartialEq, Eq)]
+178| pub struct NodeWikiLink {
+179|     /// The URL for the link destination.
+180|     pub url: String,
+181|+    /// If true, this is an embed link, otherwise a normal link.
+182|+    pub embed: bool,
+183| }
+184| 
+185|@@ -520,4 +555,28 @@ pub struct NodeMath {
+186| }
+187| 
+188|+/// An inline comment span
+189|+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+190|+pub struct NodeComment {
+191|+    /// The literal contents of the comment span.
+192|+    /// As the contents are not interpreted as Markdown at all,
+193|+    /// they are contained within this structure,
+194|+    /// rather than inserted into a child inline of any kind.
+195|+    /// The %% markers are not included in the literal.
+196|+    pub literal: String,
+197|+}
+198|+
+199|+/// A block comment span
+200|+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+201|+pub struct NodeCommentBlock {
+202|+    /// The literal contents of the comment block.
+203|+    /// As the contents are not interpreted as Markdown at all,
+204|+    /// they are contained within this structure,
+205|+    /// rather than inserted into a child inline of any kind.
+206|+    pub literal: String,
+207|+
+208|+    /// Whether this comment block was explicitly closed by a closing fence.
+209|+    pub closed: bool,
+210|+}
+211|+
+212| /// The metadata of an Alert node.
+213| #[derive(Debug, Clone, PartialEq, Eq)]
+214|@@ -539,4 +598,59 @@ pub struct NodeAlert {
+215| }
+216| 
+217|+/// The initial fold state of a callout.
+218|+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+219|+pub enum CalloutFold {
+220|+    /// The callout is not foldable.
+221|+    None,
+222|+
+223|+    /// The callout is foldable and initially expanded.
+224|+    Expanded,
+225|+
+226|+    /// The callout is foldable and initially collapsed.
+227|+    Collapsed,
+228|+}
+229|+
+230|+/// The metadata of a callout node.
+231|+#[derive(Debug, Clone, PartialEq, Eq)]
+232|+pub struct NodeCallout {
+233|+    /// The normalized callout type.
+234|+    pub callout_type: String,
+235|+
+236|+    /// The raw metadata after the `|` separator, if any.
+237|+    pub metadata: Option<String>,
+238|+
+239|+    /// The initial fold state.
+240|+    pub fold: CalloutFold,
+241|+}
+242|+
+243|+impl NodeCallout {
+244|+    /// Returns the default title for a callout type.
+245|+    ///
+246|+    /// Hyphens are replaced with spaces, the result is lowercased, and the
+247|+    /// first UTF-16 code unit is uppercased.
+248|+    pub fn default_title(&self) -> String {
+249|+        let spaced: String = self
+250|+            .callout_type
+251|+            .chars()
+252|+            .map(|c| if c == '-' { ' ' } else { c })
+253|+            .collect();
+254|+        let lower = spaced.to_lowercase();
+255|+        if let Some(first) = lower.chars().next() {
+256|+            let first_len = first.len_utf8();
+257|+            let rest = &lower[first_len..];
+258|+            if first.len_utf16() == 1 {
+259|+                // BMP: uppercase may expand (e.g. ß -> SS).
+260|+                let upper_first: String = first.to_uppercase().collect();
+261|+                format!("{}{}", upper_first, rest)
+262|+            } else {
+263|+                // Non-BMP: keep as-is (lowercase).
+264|+                lower
+265|+            }
+266|+        } else {
+267|+            lower
+268|+        }
+269|+    }
+270|+}
+271|+
+272| /// The type of alert.
+273| #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+274|@@ -572,15 +686,74 @@ impl AlertType {
+275| 
+276|     /// Returns the CSS class to use for an alert type
+277|-    pub fn css_class(&self) -> &'static str {
+278|-        match *self {
+279|-            AlertType::Note => "markdown-alert-note",
+280|-            AlertType::Tip => "markdown-alert-tip",
+281|-            AlertType::Important => "markdown-alert-important",
+282|-            AlertType::Warning => "markdown-alert-warning",
+283|-            AlertType::Caution => "markdown-alert-caution",
+284|+    pub fn css_class(&self, style: AlertStyleType) -> &'static str {
+285|+        match (*self, style) {
+286|+            (AlertType::Note, AlertStyleType::Specific) => "markdown-alert-note",
+287|+            (AlertType::Note, AlertStyleType::Semantic) => "note",
+288|+            (AlertType::Tip, AlertStyleType::Specific) => "markdown-alert-tip",
+289|+            (AlertType::Tip, AlertStyleType::Semantic) => "tip",
+290|+            (AlertType::Important, AlertStyleType::Specific) => "markdown-alert-important",
+291|+            (AlertType::Important, AlertStyleType::Semantic) => "important",
+292|+            (AlertType::Warning, AlertStyleType::Specific) => "markdown-alert-warning",
+293|+            (AlertType::Warning, AlertStyleType::Semantic) => "warning",
+294|+            (AlertType::Caution, AlertStyleType::Specific) => "markdown-alert-caution",
+295|+            (AlertType::Caution, AlertStyleType::Semantic) => "caution",
+296|         }
+297|     }
+298| }
+299| 
+300|+/// The metadata of a container block directive node.
+301|+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+302|+pub struct NodeBlockDirective {
+303|+    /// The length of the fence.
+304|+    pub fence_length: usize,
+305|+
+306|+    /// The indentation level of the fence marker.
+307|+    pub fence_offset: usize,
+308|+
+309|+    /// The info string after the opening fence, if any.
+310|+    pub info: String,
+311|+}
+312|+
+313|+/// Attributes on the node, if any.
+314|+///
+315|+/// These are somewhat HTML-specific in nature, though none are formatted
+316|+/// automatically to HTML.  There may be an `id` (specified like "#xyz" in the
+317|+/// source document; last ID-like attribute wins), zero or more `classes`
+318|+/// (specified like ".abc" in the source document), and zero or more `pairs`
+319|+/// (specified like "a=b" in the source document).
+320|+///
+321|+/// Attribute values may be quoted as follows:
+322|+///
+323|+/// * `#"id with spaces in it"`
+324|+/// * `."class with \"double quotes\" in it"`
+325|+/// * `pair="with spaces and such in the value"`
+326|+///
+327|+/// Pair keys may not be quoted.  You can't open quotes late or close them early.
+328|+/// Backslashes escape whatever character follows them within quotes.
+329|+/// Newlines are not permitted in quoted values, but they are permitted around
+330|+/// attribute values when attached to an inline, e.g.:
+331|+///
+332|+/// ```markdown
+333|+/// Some `code`{
+334|+///   a="hello"
+335|+///   b="privyet"
+336|+/// }
+337|+/// ```
+338|+///
+339|+/// Take care that you don't lead such lines with four or more spaces relative to
+340|+/// the block offset, or you'll get an unwanted code block!
+341|+#[cfg(feature = "attributes")]
+342|+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+343|+pub struct Attributes {
+344|+    /// The id attribute, if any; specified like `#id` (last wins).
+345|+    pub id: Option<String>,
+346|+
+347|+    /// Class attributes, if any; specified like `.a .b`.
+348|+    pub classes: Vec<String>,
+349|+
+350|+    /// Attribute pairs, if any; specified like `a=b c=d`.
+351|+    pub pairs: Vec<(String, String)>,
+352|+}
+353|+
+354| impl NodeValue {
+355|     /// Indicates whether this node is a block node or inline node.
+356|@@ -606,6 +779,10 @@ impl NodeValue {
+357|             | NodeValue::TaskItem(..)
+358|             | NodeValue::MultilineBlockQuote(_)
+359|+            | NodeValue::MultilineComment(_)
+360|             | NodeValue::Alert(_)
+361|+            | NodeValue::Callout(_)
+362|+            | NodeValue::CalloutTitle
+363|             | NodeValue::Subtext => true,
+364|+            NodeValue::BlockDirective(_) => true,
+365|             #[cfg(feature = "phoenix_heex")]
+366|             NodeValue::HeexBlock(..) => true,
+367|@@ -683,4 +860,5 @@ impl NodeValue {
+368|             NodeValue::Strikethrough => "strikethrough",
+369|             NodeValue::Highlight => "highlight",
+370|+            NodeValue::Insert => "insert",
+371|             NodeValue::FrontMatter(_) => "frontmatter",
+372|             NodeValue::TaskItem { .. } => "taskitem",
+373|@@ -697,9 +875,17 @@ impl NodeValue {
+374|             NodeValue::SpoileredText => "spoiler",
+375|             NodeValue::EscapedTag(_) => "escaped_tag",
+376|+            NodeValue::CommentInline(_) | NodeValue::MultilineComment(_) => "comment",
+377|             NodeValue::Alert(_) => "alert",
+378|+            NodeValue::Callout(_) => "callout",
+379|+            NodeValue::CalloutTitle => "callout_title",
+380|             NodeValue::Subtext => "subtext",
+381|+            NodeValue::BlockDirective(_) => "block_directive",
+382|         }
+383|     }
+384| 
+385|+    pub(crate) fn has_block_lines(&self) -> bool {
+386|+        self.accepts_lines() || matches!(*self, NodeValue::HtmlBlock(..) | NodeValue::TableCell)
+387|+    }
+388|+
+389|     pub(crate) fn accepts_lines(&self) -> bool {
+390|         match *self {
+391|@@ -707,4 +893,5 @@ impl NodeValue {
+392|             | NodeValue::Heading(..)
+393|             | NodeValue::CodeBlock(..)
+394|+            | NodeValue::MultilineComment(..)
+395|             | NodeValue::Subtext => true,
+396|             #[cfg(feature = "phoenix_heex")]
+397|@@ -727,9 +914,24 @@ pub struct Ast {
+398|     pub sourcepos: Sourcepos,
+399| 
+400|-    pub(crate) content: String,
+401|+    #[cfg(feature = "attributes")]
+402|+    /// [Attributes] on this node, if any.
+403|+    pub attrs: Option<Box<Attributes>>,
+404|+
+405|     pub(crate) open: bool,
+406|     pub(crate) last_line_blank: bool,
+407|     pub(crate) table_visited: bool,
+408|-    pub(crate) line_offsets: Vec<usize>,
+409|+    pub(crate) lines: Option<Box<BlockLines>>,
+410|+}
+411|+
+412|+#[derive(Clone, Default, PartialEq, Eq)]
+413|+pub(crate) struct BlockLines {
+414|+    pub(crate) content: String,
+415|+    pub(crate) offsets: smallvec::SmallVec<[usize; 4]>,
+416|+}
+417|+
+418|+impl Ast {
+419|+    pub(crate) fn lines_mut(&mut self) -> &mut BlockLines {
+420|+        self.lines.as_mut().unwrap()
+421|+    }
+422| }
+423| 
+424|@@ -741,11 +943,10 @@ impl std::fmt::Debug for Ast {
+425| 
+426| #[allow(dead_code)]
+427|-#[cfg(target_pointer_width = "64")]
+428|-/// Assert the size of Ast is 128 bytes. It's pretty big; let's stop it getting
+429|-/// bigger.
+430|-const AST_SIZE_ASSERTION: [u8; 128] = [0; std::mem::size_of::<Ast>()];
+431|+#[cfg(all(target_pointer_width = "64", not(feature = "attributes")))]
+432|+/// Assert the size of Ast is 88 bytes. It's big enough; no más.
+433|+const AST_SIZE_ASSERTION: [u8; 88] = [0; std::mem::size_of::<Ast>()];
+434| 
+435| #[allow(dead_code)]
+436|-#[cfg(target_pointer_width = "64")]
+437|+#[cfg(all(target_pointer_width = "64", not(feature = "attributes")))]
+438| /// Assert the total size of what we allocate in the Arena, for reference.
+439| ///
+440|@@ -753,5 +954,5 @@ const AST_SIZE_ASSERTION: [u8; 128] = [0; std::mem::size_of::<Ast>()];
+441| /// * 8 bytes for RefCell.
+442| /// * 40 bytes for arena_tree::Node's 5 pointers.
+443|-const AST_NODE_SIZE_ASSERTION: [u8; 176] = [0; std::mem::size_of::<AstNode<'_>>()];
+444|+const AST_NODE_SIZE_ASSERTION: [u8; 136] = [0; std::mem::size_of::<AstNode<'_>>()];
+445| 
+446| /// Represents the position in the source Markdown this node was rendered from.
+447|@@ -802,4 +1003,12 @@ impl From<(usize, usize, usize, usize)> for Sourcepos {
+448| 
+449| /// Represents the 1-based line and column positions of a given character.
+450|+///
+451|+/// By default, the `column` value is measured in UTF-8 byte offsets (1-based),
+452|+/// matching cmark behavior. This means multi-byte UTF-8 characters
+453|+/// (for example, `ö` or `好`) increase the column count by their byte
+454|+/// length rather than by Rust's `char` count.
+455|+///
+456|+/// Enable [`parse.sourcepos_chars`][crate::options::Parse#structfield.sourcepos_chars] to have
+457|+/// column values reported as a Unicode character count instead.
+458| #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+459| pub struct LineColumn {
+460|@@ -807,4 +1016,9 @@ pub struct LineColumn {
+461|     pub line: usize,
+462|     /// The 1-based column number of the character.
+463|+    ///
+464|+    /// By default this is counted in UTF-8 bytes (so a 3-byte character
+465|+    /// increments the column by 3).  Enable
+466|+    /// [`parse.sourcepos_chars`][crate::options::Parse#structfield.sourcepos_chars] to have
+467|+    /// it reported as a Unicode character count instead.
+468|     pub column: usize,
+469| }
+470|@@ -837,10 +1051,11 @@ impl Ast {
+471|         Ast {
+472|             value,
+473|-            content: String::new(),
+474|             sourcepos: (start.line, start.column, start.line, 0).into(),
+475|+            #[cfg(feature = "attributes")]
+476|+            attrs: None,
+477|             open: true,
+478|             last_line_blank: false,
+479|             table_visited: false,
+480|-            line_offsets: Vec::new(),
+481|+            lines: None,
+482|         }
+483|     }
+484|@@ -850,10 +1065,11 @@ impl Ast {
+485|         Ast {
+486|             value,
+487|-            content: String::new(),
+488|             sourcepos,
+489|+            #[cfg(feature = "attributes")]
+490|+            attrs: None,
+491|             open: true,
+492|             last_line_blank: false,
+493|             table_visited: false,
+494|-            line_offsets: Vec::new(),
+495|+            lines: None,
+496|         }
+497|     }
+498|@@ -929,4 +1145,7 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+499|     pub fn can_contain_type(&self, child: &NodeValue) -> bool {
+500|         match *child {
+(more lines below)

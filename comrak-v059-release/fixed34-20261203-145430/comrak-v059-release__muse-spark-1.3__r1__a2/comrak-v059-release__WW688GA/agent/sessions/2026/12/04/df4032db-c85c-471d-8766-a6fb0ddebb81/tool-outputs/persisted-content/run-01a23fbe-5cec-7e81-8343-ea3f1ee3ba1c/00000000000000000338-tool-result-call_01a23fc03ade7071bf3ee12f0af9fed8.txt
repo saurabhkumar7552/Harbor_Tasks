@@ -1,0 +1,433 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(1839 line(s) above)
+1840|        self.refmap.max_ref_size = self.total_size.min(100000);
+1841|
+1842|        self.process_inlines();
+1843|
+1844|        if self.options.extension.footnotes {
+1845|            // Append auto-generated inline footnote definitions
+1846|            if self.options.extension.inline_footnotes {
+1847|                self.root.extend(self.footnote_defs.take());
+1848|            }
+1849|
+1850|            self.process_footnotes();
+1851|        }
+1852|
+1853|        self.propagate_list_sourcepos(self.root);
+1854|    }
+1855|
+1856|    // Walk the tree and fix lists using their
+1857|    // deepest-last descendant end where available.
+1858|    fn propagate_list_sourcepos(&mut self, root: Node<'a>) {
+1859|        // Post-order traversal using an explicit stack: (node, visited)
+1860|        let mut stack: Vec<(Node<'a>, bool)> = Vec::new();
+1861|        stack.push((root, false));
+1862|
+1863|        while let Some((node, visited)) = stack.pop() {
+1864|            if !visited {
+1865|                stack.push((node, true));
+1866|                for ch in node.children() {
+1867|                    stack.push((ch, false));
+1868|                }
+1869|            } else {
+1870|                // Use a short-lived shared borrow to inspect descendants,
+1871|                // then take a mutable borrow only when we need to update the
+1872|                // node. This avoids RefCell borrow conflicts.
+1873|                if matches!(node.data().value, NodeValue::List(..)) {
+1874|                    let mut max_end = node.data().sourcepos.end;
+1875|                    for d in node.descendants() {
+1876|                        let de = d.data().sourcepos.end;
+1877|                        if de.column == 0 {
+1878|                            continue;
+1879|                        }
+1880|                        if de.line > max_end.line
+1881|                            || (de.line == max_end.line && de.column > max_end.column)
+1882|                        {
+1883|                            max_end = de;
+1884|                        }
+1885|                    }
+1886|
+1887|                    if max_end.column != 0 {
+1888|                        let mut ast = node.data_mut();
+1889|                        ast.sourcepos.end = max_end;
+1890|                    }
+1891|                }
+1892|            }
+1893|        }
+1894|    }
+1895|
+1896|    fn finalize(&mut self, node: Node<'a>) -> Option<Node<'a>> {
+1897|        self.finalize_borrowed(node, &mut node.data_mut())
+1898|    }
+1899|
+1900|    fn resolve_reference_link_definitions(&mut self, content: &mut String) -> bool {
+1901|        let mut pos = 0;
+1902|        let mut rrs = vec![];
+1903|
+1904|        let bytes = content.as_bytes();
+1905|        while pos < content.len() && bytes[pos] == b'[' {
+1906|            if let Some((offset, rr)) = self.parse_reference_inline(&content[pos..]) {
+1907|                pos += offset;
+1908|                rrs.extend(rr);
+1909|            } else {
+1910|                break;
+1911|            }
+1912|        }
+1913|
+1914|        for (lab, rr) in rrs {
+1915|            self.refmap.map.entry(lab).or_insert(rr);
+1916|        }
+1917|
+1918|        if pos != 0 {
+1919|            strings::remove_from_start(content, pos);
+1920|        }
+1921|
+1922|        !strings::is_blank(content)
+1923|    }
+1924|
+1925|    fn finalize_borrowed(&mut self, node: Node<'a>, ast: &mut Ast) -> Option<Node<'a>> {
+1926|        assert!(ast.open);
+1927|        ast.open = false;
+1928|
+1929|        let content = &mut ast.content;
+1930|        let parent = node.parent();
+1931|
+1932|        if self.curline_len == 0 {
+1933|            ast.sourcepos.end = (self.line_number, self.last_line_length).into();
+1934|        } else if match ast.value {
+1935|            NodeValue::Document => true,
+1936|            NodeValue::CodeBlock(ref ncb) => ncb.fenced && ncb.closed,
+1937|            NodeValue::MultilineBlockQuote(..) => true,
+1938|            _ => false,
+1939|        } {
+1940|            ast.sourcepos.end = (self.line_number, self.curline_end_col).into();
+1941|        } else if matches!(
+1942|            ast.value,
+1943|            NodeValue::ThematicBreak | NodeValue::TableRow(..) | NodeValue::Table(..)
+1944|        ) {
+1945|            // sourcepos.end set by itself or managed below.
+1946|        } else {
+1947|            ast.sourcepos.end = (self.line_number - 1, self.last_line_length).into();
+1948|        }
+1949|
+1950|        match ast.value {
+1951|            NodeValue::DescriptionList
+1952|            | NodeValue::DescriptionItem(..)
+1953|            | NodeValue::DescriptionTerm
+1954|            | NodeValue::DescriptionDetails => {
+1955|                self.fix_zero_end_columns(node);
+1956|            }
+1957|            NodeValue::Paragraph => {
+1958|                let has_content = self.resolve_reference_link_definitions(content);
+1959|                if !has_content {
+1960|                    node.detach();
+1961|                }
+1962|            }
+1963|            NodeValue::CodeBlock(ref mut ncb) => {
+1964|                if !ncb.fenced {
+1965|                    strings::remove_trailing_blank_lines(content);
+1966|                    content.push('\n');
+1967|                } else {
+1968|                    let mut pos = 0;
+1969|                    while pos < content.len() {
+1970|                        if strings::is_line_end_char(content.as_bytes()[pos]) {
+1971|                            break;
+1972|                        }
+1973|                        pos += 1;
+1974|                    }
+1975|
+1976|                    let mut info = entity::unescape_html(&content[..pos]);
+1977|                    strings::trim_cow(&mut info);
+1978|                    let mut info = info.into_owned();
+1979|                    strings::unescape(&mut info);
+1980|                    if info.is_empty() {
+1981|                        ncb.info = self
+1982|                            .options
+1983|                            .parse
+1984|                            .default_info_string
+1985|                            .as_ref()
+1986|                            .map_or(info, |s| s.clone());
+1987|                    } else {
+1988|                        ncb.info = info;
+1989|                    }
+1990|
+1991|                    if content.as_bytes().get(pos) == Some(&b'\r') {
+1992|                        pos += 1;
+1993|                    }
+1994|                    if content.as_bytes().get(pos) == Some(&b'\n') {
+1995|                        pos += 1;
+1996|                    }
+1997|
+1998|                    strings::remove_from_start(content, pos);
+1999|                }
+2000|                mem::swap(&mut ncb.literal, content);
+2001|            }
+2002|            NodeValue::HtmlBlock(ref mut nhb) => {
+2003|                let trimmed = strings::remove_trailing_blank_lines_slice(content);
+2004|                let (num_lines, last_line_len) = strings::count_newlines(trimmed);
+2005|                let end_line = ast.sourcepos.start.line + num_lines;
+2006|                let end_col = ast.line_offsets.get(num_lines).copied().unwrap_or(0) + last_line_len;
+2007|                ast.sourcepos.end = (end_line, end_col).into();
+2008|
+2009|                mem::swap(&mut nhb.literal, content);
+2010|            }
+2011|            #[cfg(feature = "phoenix_heex")]
+2012|            NodeValue::HeexBlock(ref mut nhb) => {
+2013|                let trimmed = strings::remove_trailing_blank_lines_slice(content);
+2014|                let (num_lines, last_line_len) = strings::count_newlines(trimmed);
+2015|                let end_line = ast.sourcepos.start.line + num_lines;
+2016|                let end_col = ast.line_offsets.get(num_lines).copied().unwrap_or(0) + last_line_len;
+2017|                ast.sourcepos.end = (end_line, end_col).into();
+2018|
+2019|                mem::swap(&mut nhb.literal, content);
+2020|            }
+2021|            NodeValue::List(ref mut nl) => {
+2022|                if let Some(candidate_end) = self.fix_zero_end_columns(node) {
+2023|                    ast.sourcepos.end = candidate_end;
+2024|                }
+2025|                nl.tight = self.determine_list_tight(node);
+2026|            }
+2027|            NodeValue::FootnoteDefinition(_) => {
+2028|                if let Some(candidate_end) = self.fix_zero_end_columns(node) {
+2029|                    ast.sourcepos.end = candidate_end;
+2030|                }
+2031|            }
+2032|            _ => (),
+2033|        }
+2034|
+2035|        parent
+2036|    }
+2037|
+2038|    fn determine_list_tight(&self, node: Node<'a>) -> bool {
+2039|        let mut ch = node.first_child();
+2040|
+2041|        while let Some(item) = ch {
+2042|            if item.data().last_line_blank && item.next_sibling().is_some() {
+2043|                return false;
+2044|            }
+2045|
+2046|            let mut subch = item.first_child();
+2047|            while let Some(subitem) = subch {
+2048|                if (item.next_sibling().is_some() || subitem.next_sibling().is_some())
+2049|                    && subitem.ends_with_blank_line()
+2050|                {
+2051|                    return false;
+2052|                }
+2053|                subch = subitem.next_sibling();
+2054|            }
+2055|
+2056|            ch = item.next_sibling();
+2057|        }
+2058|
+2059|        true
+2060|    }
+2061|
+2062|    fn process_inlines(&mut self) {
+2063|        for node in self.root.descendants() {
+2064|            if node.data().value.contains_inlines() {
+2065|                self.parse_inlines(node);
+2066|            }
+2067|        }
+2068|    }
+2069|
+2070|    fn parse_inlines(&mut self, node: Node<'a>) {
+2071|        let mut node_data = node.data_mut();
+2072|
+2073|        let mut content = mem::take(&mut node_data.content);
+2074|        strings::rtrim(&mut content);
+2075|
+2076|        let line = node_data.sourcepos.start.line;
+2077|
+2078|        let delimiter_arena = typed_arena::Arena::new();
+2079|        let mut subj = inlines::Subject::new(
+2080|            self.arena,
+2081|            self.options,
+2082|            content,
+2083|            line,
+2084|            &mut self.refmap,
+2085|            &mut self.footnote_defs,
+2086|            &delimiter_arena,
+2087|            0,
+2088|        );
+2089|
+2090|        while subj.parse_inline(node, &mut node_data) {}
+2091|        subj.process_emphasis(0);
+2092|        subj.clear_brackets();
+2093|    }
+2094|
+2095|    fn process_footnotes(&mut self) {
+2096|        // TODO: combine find_footnote_definitions and find_footnote_references into one pass!
+2097|        let mut fd_map = HashMap::new();
+2098|        Self::find_footnote_definitions(self.root, &mut fd_map);
+2099|
+2100|        let mut next_ix = 0;
+2101|        self.find_footnote_references(&mut fd_map, &mut next_ix);
+2102|
+2103|        let mut fds = fd_map.into_values().collect::<Vec<_>>();
+2104|        fds.sort_unstable_by(|a, b| a.ix.cmp(&b.ix));
+2105|        for fd in fds {
+2106|            if fd.ix.is_some() {
+2107|                let NodeValue::FootnoteDefinition(ref mut nfd) = fd.node.data_mut().value else {
+2108|                    unreachable!()
+2109|                };
+2110|                nfd.name = fd.name.to_string();
+2111|                nfd.total_references = fd.total_references;
+2112|                if !self.options.parse.leave_footnote_definitions {
+2113|                    self.root.append(fd.node);
+2114|                }
+2115|            } else if !self.options.parse.leave_footnote_definitions {
+2116|                fd.node.detach();
+2117|            }
+2118|        }
+2119|    }
+2120|
+2121|    fn find_footnote_definitions(
+2122|        root: Node<'a>,
+2123|        map: &mut HashMap<String, FootnoteDefinition<'a>>,
+2124|    ) {
+2125|        let mut stack = vec![root];
+2126|        while let Some(node) = stack.pop() {
+2127|            match node.data().value {
+2128|                NodeValue::FootnoteDefinition(ref nfd) => {
+2129|                    map.insert(
+2130|                        strings::normalize_label(&nfd.name, Case::Fold),
+2131|                        FootnoteDefinition {
+2132|                            ix: None,
+2133|                            node,
+2134|                            name: strings::normalize_label(&nfd.name, Case::Preserve),
+2135|                            total_references: 0,
+2136|                        },
+2137|                    );
+2138|                }
+2139|                _ => {
+2140|                    stack.extend(node.reverse_children());
+2141|                }
+2142|            }
+2143|        }
+2144|    }
+2145|
+2146|    fn find_footnote_references(
+2147|        &mut self,
+2148|        map: &mut HashMap<String, FootnoteDefinition>,
+2149|        ixp: &mut u32,
+2150|    ) {
+2151|        let mut stack = vec![self.root];
+2152|        while let Some(node) = stack.pop() {
+2153|            let mut ast = node.data_mut();
+2154|            let sp = ast.sourcepos;
+2155|            match ast.value {
+2156|                NodeValue::FootnoteReference(ref mut nfr) => {
+2157|                    let normalized = strings::normalize_label(&nfr.name, Case::Fold);
+2158|                    if let Some(ref mut footnote) = map.get_mut(&normalized) {
+2159|                        let ix = match footnote.ix {
+2160|                            Some(ix) => ix,
+2161|                            None => {
+2162|                                *ixp += 1;
+2163|                                footnote.ix = Some(*ixp);
+2164|                                *ixp
+2165|                            }
+2166|                        };
+2167|                        footnote.total_references += 1;
+2168|                        nfr.ref_num = footnote.total_references;
+2169|                        nfr.ix = ix;
+2170|                        nfr.name = strings::normalize_label(&footnote.name, Case::Preserve);
+2171|                    } else {
+2172|                        // Restore the nodes as they were-ish.  We restore each
+2173|                        // Text node as it was found, preserving the sourcepos
+2174|                        // spans.  This is important for accurate sourcepos
+2175|                        // tracking; we assert when 'consuming' sourcepos
+2176|                        // lengths in post-processing that either the span
+2177|                        // length matches the byte count of the string (meaning
+2178|                        // we can reliably subset them both), or that we're
+2179|                        // consuming a whole span.  Trying to consume part of a
+2180|                        // span without a matching length is undefined, and we
+2181|                        // will crash; see Spx::consume.
+2182|                        //
+2183|                        // See HACK comment in
+2184|                        // `inlines::Subject::handle_close_bracket` for the
+2185|                        // producer of these values.
+2186|                        assert!(!nfr.texts.is_empty());
+2187|                        let mut lc = sp.start;
+2188|                        let mut target = node;
+2189|
+2190|                        let mut texts = mem::take(&mut nfr.texts);
+2191|                        texts.insert(0, ("[".into(), 1));
+2192|                        texts.push(("]".into(), 1));
+2193|
+2194|                        for (text, span) in &mut texts {
+2195|                            let inl = self.arena.alloc(
+2196|                                Ast::new_with_sourcepos(
+2197|                                    NodeValue::Text(mem::take(text).into()),
+2198|                                    (lc, lc.column_add(*span as isize - 1)).into(),
+2199|                                )
+2200|                                .into(),
+2201|                            );
+2202|                            target.insert_after(inl);
+2203|                            target = inl;
+2204|                            lc = lc.column_add(*span as isize);
+2205|                        }
+2206|                        node.detach();
+2207|                    }
+2208|                }
+2209|                _ => {
+2210|                    stack.extend(node.reverse_children());
+2211|                }
+2212|            }
+2213|        }
+2214|    }
+2215|
+2216|    fn postprocess_text_nodes(&mut self, root: Node<'a>) {
+2217|        let mut stack = vec![(root, false)];
+2218|        let mut children = vec![];
+2219|        let coalesce_escaped =
+2220|            !(self.options.parse.escaped_char_spans || self.options.render.escaped_char_spans);
+2221|
+2222|        while let Some((parent, in_bracket_context)) = stack.pop() {
+2223|            let mut it = parent.first_child();
+2224|            let mut escaped_to_coalesce = vec![];
+2225|
+2226|            while let Some(node) = it {
+2227|                let mut child_in_bracket_context = in_bracket_context;
+2228|                let mut emptied = false;
+2229|                let ast = &mut node.data_mut();
+2230|
+2231|                let sourcepos = ast.sourcepos;
+2232|                match ast.value {
+2233|                    NodeValue::Text(ref mut text) => {
+2234|                        let sourcepos = self.postprocess_text_node_with_context(
+2235|                            node,
+2236|                            sourcepos,
+2237|                            text,
+2238|                            in_bracket_context,
+2239|                        );
+2240|                        emptied = text.is_empty();
+2241|                        ast.sourcepos = sourcepos;
+2242|                    }
+2243|                    NodeValue::Link(..) | NodeValue::Image(..) | NodeValue::WikiLink(..) => {
+2244|                        // Recurse into links, images, and wikilinks to join adjacent text nodes,
+2245|                        // but mark the context so autolinks won't be generated within them.
+2246|                        child_in_bracket_context = true;
+2247|                    }
+2248|                    NodeValue::Escaped => {
+2249|                        if coalesce_escaped {
+2250|                            escaped_to_coalesce.push(node);
+2251|                        }
+2252|                    }
+2253|                    _ => {}
+2254|                }
+2255|
+2256|                if !emptied {
+2257|                    children.push((node, child_in_bracket_context));
+2258|                }
+2259|
+2260|                it = node.next_sibling();
+2261|
+2262|                if emptied {
+2263|                    node.detach();
+2264|                }
+2265|            }
+2266|
+2267|            // Remove Escaped from the tree, coalescing with adjacent nodes.
+2268|            for node in escaped_to_coalesce {
+2269|                let escaped_text = node.first_child().unwrap();
+(more lines below)

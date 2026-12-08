@@ -1,0 +1,344 @@
+Read text file `/workspace/repo/src/xml.rs`.
+1|use std::cmp;
+2|use std::fmt::{self, Write};
+3|
+4|use crate::character_set::character_set;
+5|use crate::node_matches;
+6|use crate::nodes::{ListType, NodeCode, NodeMath, NodeValue};
+7|use crate::nodes::{Node, NodeHtmlBlock};
+8|use crate::parser::options::{Options, Plugins};
+9|
+10|const MAX_INDENT: u32 = 40;
+11|
+12|/// Formats an AST as HTML, modified by the given options.
+13|pub fn format_document(root: Node<'_>, options: &Options, output: &mut dyn Write) -> fmt::Result {
+14|    format_document_with_plugins(root, options, output, &Plugins::default())
+15|}
+16|
+17|/// Formats an AST as HTML, modified by the given options. Accepts custom plugins.
+18|pub fn format_document_with_plugins(
+19|    root: Node<'_>,
+20|    options: &Options,
+21|    output: &mut dyn Write,
+22|    plugins: &Plugins,
+23|) -> fmt::Result {
+24|    output.write_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+25|    output.write_str("<!DOCTYPE document SYSTEM \"CommonMark.dtd\">\n")?;
+26|
+27|    XmlFormatter::new(options, output, plugins).format(root, false)
+28|}
+29|
+30|struct XmlFormatter<'o, 'c> {
+31|    output: &'o mut dyn Write,
+32|    options: &'o Options<'c>,
+33|    _plugins: &'o Plugins<'o>,
+34|    indent: u32,
+35|}
+36|
+37|impl<'o, 'c> XmlFormatter<'o, 'c> {
+38|    fn new(options: &'o Options<'c>, output: &'o mut dyn Write, plugins: &'o Plugins) -> Self {
+39|        XmlFormatter {
+40|            options,
+41|            output,
+42|            _plugins: plugins,
+43|            indent: 0,
+44|        }
+45|    }
+46|
+47|    fn escape(&mut self, buffer: &str) -> fmt::Result {
+48|        let bytes = buffer.as_bytes();
+49|        const XML_UNSAFE: [bool; 256] = character_set!(b"&<>\"\0");
+50|
+51|        let mut offset = 0;
+52|        for (i, &byte) in bytes.iter().enumerate() {
+53|            if XML_UNSAFE[byte as usize] {
+54|                let esc: &str = match byte {
+55|                    b'"' => "&quot;",
+56|                    b'&' => "&amp;",
+57|                    b'<' => "&lt;",
+58|                    b'>' => "&gt;",
+59|                    b'\0' => "\u{fffd}",
+60|                    _ => unreachable!(),
+61|                };
+62|                self.output.write_str(&buffer[offset..i])?;
+63|                self.output.write_str(esc)?;
+64|                offset = i + 1;
+65|            }
+66|        }
+67|        self.output.write_str(&buffer[offset..])?;
+68|        Ok(())
+69|    }
+70|
+71|    fn format(&mut self, node: Node<'_>, plain: bool) -> fmt::Result {
+72|        // Traverse the AST iteratively using a work stack, with pre- and
+73|        // post-child-traversal phases. During pre-order traversal render the
+74|        // opening tags, then push the node back onto the stack for the
+75|        // post-order traversal phase, then push the children in reverse order
+76|        // onto the stack and begin rendering first child.
+77|
+78|        enum Phase {
+79|            Pre,
+80|            Post,
+81|        }
+82|        let mut stack = vec![(node, plain, Phase::Pre)];
+83|
+84|        while let Some((node, plain, phase)) = stack.pop() {
+85|            match phase {
+86|                Phase::Pre => {
+87|                    let new_plain = if plain {
+88|                        match node.data().value {
+89|                            NodeValue::Text(ref literal) => {
+90|                                self.escape(literal)?;
+91|                            }
+92|                            NodeValue::Code(NodeCode { ref literal, .. })
+93|                            | NodeValue::HtmlInline(ref literal)
+94|                            | NodeValue::Raw(ref literal) => {
+95|                                self.escape(literal)?;
+96|                            }
+97|                            NodeValue::LineBreak | NodeValue::SoftBreak => {
+98|                                self.output.write_str(" ")?;
+99|                            }
+100|                            NodeValue::Math(NodeMath { ref literal, .. }) => {
+101|                                self.escape(literal)?;
+102|                            }
+103|                            _ => (),
+104|                        }
+105|                        plain
+106|                    } else {
+107|                        stack.push((node, false, Phase::Post));
+108|                        self.format_node(node, true)?;
+109|                        false
+110|                    };
+111|
+112|                    for ch in node.reverse_children() {
+113|                        stack.push((ch, new_plain, Phase::Pre));
+114|                    }
+115|                }
+116|                Phase::Post => {
+117|                    debug_assert!(!plain);
+118|                    self.format_node(node, false)?;
+119|                }
+120|            }
+121|        }
+122|
+123|        Ok(())
+124|    }
+125|
+126|    fn indent(&mut self) -> fmt::Result {
+127|        for _ in 0..(cmp::min(self.indent, MAX_INDENT)) {
+128|            self.output.write_str(" ")?;
+129|        }
+130|        Ok(())
+131|    }
+132|
+133|    fn format_node(&mut self, node: Node<'_>, entering: bool) -> fmt::Result {
+134|        if !self.options.render.escaped_char_spans && node_matches!(node, NodeValue::Escaped) {
+135|            return Ok(());
+136|        }
+137|
+138|        if entering {
+139|            self.indent()?;
+140|
+141|            let ast = node.data();
+142|
+143|            write!(self.output, "<{}", ast.value.xml_node_name())?;
+144|
+145|            if self.options.render.sourcepos && ast.sourcepos.start.line != 0 {
+146|                write!(self.output, " sourcepos=\"{}\"", ast.sourcepos)?;
+147|            }
+148|
+149|            let mut was_literal = false;
+150|
+151|            match ast.value {
+152|                NodeValue::Document => self
+153|                    .output
+154|                    .write_str(" xmlns=\"http://commonmark.org/xml/1.0\"")?,
+155|                NodeValue::Text(ref literal) => {
+156|                    self.output.write_str(" xml:space=\"preserve\">")?;
+157|                    self.escape(literal)?;
+158|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+159|                    was_literal = true;
+160|                }
+161|                NodeValue::Code(NodeCode { ref literal, .. })
+162|                | NodeValue::HtmlBlock(NodeHtmlBlock { ref literal, .. })
+163|                | NodeValue::HtmlInline(ref literal)
+164|                | NodeValue::Raw(ref literal) => {
+165|                    self.output.write_str(" xml:space=\"preserve\">")?;
+166|                    self.escape(literal)?;
+167|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+168|                    was_literal = true;
+169|                }
+170|                #[cfg(feature = "phoenix_heex")]
+171|                NodeValue::HeexBlock(ref nhb) => {
+172|                    self.output.write_str(" xml:space=\"preserve\">")?;
+173|                    self.escape(&nhb.literal)?;
+174|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+175|                    was_literal = true;
+176|                }
+177|                #[cfg(feature = "phoenix_heex")]
+178|                NodeValue::HeexInline(ref literal) => {
+179|                    self.output.write_str(" xml:space=\"preserve\">")?;
+180|                    self.escape(literal)?;
+181|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+182|                    was_literal = true;
+183|                }
+184|                NodeValue::List(ref nl) => {
+185|                    match nl.list_type {
+186|                        ListType::Bullet => {
+187|                            self.output.write_str(" type=\"bullet\"")?;
+188|                        }
+189|                        ListType::Ordered => {
+190|                            write!(
+191|                                self.output,
+192|                                " type=\"ordered\" start=\"{}\" delim=\"{}\"",
+193|                                nl.start,
+194|                                nl.delimiter.xml_name()
+195|                            )?;
+196|                        }
+197|                    }
+198|                    if nl.is_task_list {
+199|                        self.output.write_str(" tasklist=\"true\"")?;
+200|                    }
+201|                    write!(self.output, " tight=\"{}\"", nl.tight)?;
+202|                }
+203|                NodeValue::FrontMatter(_) => (),
+204|                NodeValue::BlockQuote => {}
+205|                NodeValue::MultilineBlockQuote(..) => {}
+206|                NodeValue::Item(..) => {}
+207|                NodeValue::DescriptionList => {}
+208|                NodeValue::DescriptionItem(..) => (),
+209|                NodeValue::DescriptionTerm => {}
+210|                NodeValue::DescriptionDetails => {}
+211|                NodeValue::Heading(ref nh) => {
+212|                    write!(self.output, " level=\"{}\"", nh.level)?;
+213|                }
+214|                NodeValue::CodeBlock(ref ncb) => {
+215|                    if !ncb.info.is_empty() {
+216|                        self.output.write_str(" info=\"")?;
+217|                        self.output.write_str(&ncb.info)?;
+218|                        self.output.write_str("\"")?;
+219|
+220|                        if ncb.info.eq("math") {
+221|                            self.output.write_str(" math_style=\"display\"")?;
+222|                        }
+223|                    }
+224|                    self.output.write_str(" xml:space=\"preserve\">")?;
+225|                    self.escape(&ncb.literal)?;
+226|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+227|                    was_literal = true;
+228|                }
+229|                NodeValue::ThematicBreak => {}
+230|                NodeValue::Paragraph => {}
+231|                NodeValue::LineBreak => {}
+232|                NodeValue::SoftBreak => {}
+233|                NodeValue::Strong => {}
+234|                NodeValue::Emph => {}
+235|                NodeValue::Strikethrough => {}
+236|                NodeValue::Highlight => {}
+237|                NodeValue::Superscript => {}
+238|                NodeValue::Link(ref nl) | NodeValue::Image(ref nl) => {
+239|                    self.output.write_str(" destination=\"")?;
+240|                    self.escape(&nl.url)?;
+241|                    self.output.write_str("\" title=\"")?;
+242|                    self.escape(&nl.title)?;
+243|                    self.output.write_str("\"")?;
+244|                }
+245|                NodeValue::Table(..) => {
+246|                    // noop
+247|                }
+248|                NodeValue::TableRow(..) => {
+249|                    // noop
+250|                }
+251|                NodeValue::TableCell => {
+252|                    let mut ancestors = node.ancestors().skip(1);
+253|
+254|                    let header_row = &ancestors.next().unwrap().data().value;
+255|                    let table = &ancestors.next().unwrap().data().value;
+256|
+257|                    if let (NodeValue::TableRow(true), NodeValue::Table(nt)) = (header_row, table) {
+258|                        let ix = node.preceding_siblings().count() - 1;
+259|                        if let Some(xml_align) = nt.alignments[ix].xml_name() {
+260|                            write!(self.output, " align=\"{}\"", xml_align)?;
+261|                        }
+262|                    }
+263|                }
+264|                NodeValue::FootnoteDefinition(ref fd) => {
+265|                    self.output.write_str(" label=\"")?;
+266|                    self.escape(&fd.name)?;
+267|                    self.output.write_str("\"")?;
+268|                }
+269|                NodeValue::FootnoteReference(ref nfr) => {
+270|                    self.output.write_str(" label=\"")?;
+271|                    self.escape(&nfr.name)?;
+272|                    self.output.write_str("\"")?;
+273|                }
+274|                NodeValue::TaskItem(ref nti) => {
+275|                    if nti.symbol.is_some() {
+276|                        self.output.write_str(" completed=\"true\"")?;
+277|                    } else {
+278|                        self.output.write_str(" completed=\"false\"")?;
+279|                    }
+280|                }
+281|                #[cfg(feature = "shortcodes")]
+282|                NodeValue::ShortCode(ref nsc) => {
+283|                    self.output.write_str(" id=\"")?;
+284|                    self.escape(&nsc.code)?;
+285|                    self.output.write_str("\"")?;
+286|                }
+287|                NodeValue::Escaped => {
+288|                    // noop
+289|                }
+290|                NodeValue::Math(ref math, ..) => {
+291|                    if math.display_math {
+292|                        self.output.write_str(" math_style=\"display\"")?;
+293|                    } else {
+294|                        self.output.write_str(" math_style=\"inline\"")?;
+295|                    }
+296|                    self.output.write_str(" xml:space=\"preserve\">")?;
+297|                    self.escape(&math.literal)?;
+298|                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+299|                    was_literal = true;
+300|                }
+301|                NodeValue::WikiLink(ref nl) => {
+302|                    self.output.write_str(" destination=\"")?;
+303|                    self.escape(&nl.url)?;
+304|                    self.output.write_str("\"")?;
+305|                }
+306|                NodeValue::Underline => {}
+307|                NodeValue::Subscript => {}
+308|                NodeValue::SpoileredText => {}
+309|                NodeValue::EscapedTag(data) => {
+310|                    self.output.write_str(data)?;
+311|                }
+312|                NodeValue::Alert(ref alert) => {
+313|                    self.output.write_str(" type=\"")?;
+314|                    self.output
+315|                        .write_str(&alert.alert_type.default_title().to_lowercase())?;
+316|                    self.output.write_str("\"")?;
+317|                    if let Some(title) = &alert.title {
+318|                        self.output.write_str(" title=\"")?;
+319|                        self.escape(title)?;
+320|                        self.output.write_str("\"")?;
+321|                    }
+322|
+323|                    if alert.multiline {
+324|                        self.output.write_str(" multiline=\"true\"")?;
+325|                    }
+326|                }
+327|                NodeValue::Subtext => {}
+328|            }
+329|
+330|            if node.first_child().is_some() {
+331|                self.indent += 2;
+332|            } else if !was_literal {
+333|                self.output.write_str(" /")?;
+334|            }
+335|            self.output.write_str(">\n")?;
+336|        } else if node.first_child().is_some() {
+337|            self.indent -= 2;
+338|            self.indent()?;
+339|            writeln!(self.output, "</{}>", node.data().value.xml_node_name())?;
+340|        }
+341|        Ok(())
+342|    }
+343|}

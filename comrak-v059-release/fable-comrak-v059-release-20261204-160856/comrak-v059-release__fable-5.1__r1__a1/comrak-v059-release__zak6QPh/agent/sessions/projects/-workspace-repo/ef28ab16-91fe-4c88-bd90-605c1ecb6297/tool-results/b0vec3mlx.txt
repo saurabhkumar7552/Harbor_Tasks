@@ -1,0 +1,1181 @@
+use std::cmp;
+use std::fmt::{self, Write};
+
+use crate::character_set::character_set;
+use crate::node_matches;
+use crate::nodes::{ListType, NodeCode, NodeMath, NodeValue};
+use crate::nodes::{Node, NodeHtmlBlock};
+use crate::parser::options::{Options, Plugins};
+
+const MAX_INDENT: u32 = 40;
+
+/// Formats an AST as HTML, modified by the given options.
+pub fn format_document(root: Node<'_>, options: &Options, output: &mut dyn Write) -> fmt::Result {
+    format_document_with_plugins(root, options, output, &Plugins::default())
+}
+
+/// Formats an AST as HTML, modified by the given options. Accepts custom plugins.
+pub fn format_document_with_plugins(
+    root: Node<'_>,
+    options: &Options,
+    output: &mut dyn Write,
+    plugins: &Plugins,
+) -> fmt::Result {
+    output.write_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+    output.write_str("<!DOCTYPE document SYSTEM \"CommonMark.dtd\">\n")?;
+
+    XmlFormatter::new(options, output, plugins).format(root, false)
+}
+
+struct XmlFormatter<'o, 'c> {
+    output: &'o mut dyn Write,
+    options: &'o Options<'c>,
+    _plugins: &'o Plugins<'o>,
+    indent: u32,
+}
+
+impl<'o, 'c> XmlFormatter<'o, 'c> {
+    fn new(options: &'o Options<'c>, output: &'o mut dyn Write, plugins: &'o Plugins) -> Self {
+        XmlFormatter {
+            options,
+            output,
+            _plugins: plugins,
+            indent: 0,
+        }
+    }
+
+    fn escape(&mut self, buffer: &str) -> fmt::Result {
+        let bytes = buffer.as_bytes();
+        const XML_UNSAFE: [bool; 256] = character_set!(b"&<>\"\0");
+
+        let mut offset = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if XML_UNSAFE[byte as usize] {
+                let esc: &str = match byte {
+                    b'"' => "&quot;",
+                    b'&' => "&amp;",
+                    b'<' => "&lt;",
+                    b'>' => "&gt;",
+                    b'\0' => "\u{fffd}",
+                    _ => unreachable!(),
+                };
+                self.output.write_str(&buffer[offset..i])?;
+                self.output.write_str(esc)?;
+                offset = i + 1;
+            }
+        }
+        self.output.write_str(&buffer[offset..])?;
+        Ok(())
+    }
+
+    fn format(&mut self, node: Node<'_>, plain: bool) -> fmt::Result {
+        // Traverse the AST iteratively using a work stack, with pre- and
+        // post-child-traversal phases. During pre-order traversal render the
+        // opening tags, then push the node back onto the stack for the
+        // post-order traversal phase, then push the children in reverse order
+        // onto the stack and begin rendering first child.
+
+        enum Phase {
+            Pre,
+            Post,
+        }
+        let mut stack = vec![(node, plain, Phase::Pre)];
+
+        while let Some((node, plain, phase)) = stack.pop() {
+            match phase {
+                Phase::Pre => {
+                    let new_plain = if plain {
+                        match node.data().value {
+                            NodeValue::Text(ref literal) => {
+                                self.escape(literal)?;
+                            }
+                            NodeValue::Code(NodeCode { ref literal, .. })
+                            | NodeValue::HtmlInline(ref literal)
+                            | NodeValue::Raw(ref literal) => {
+                                self.escape(literal)?;
+                            }
+                            NodeValue::LineBreak | NodeValue::SoftBreak => {
+                                self.output.write_str(" ")?;
+                            }
+                            NodeValue::Math(NodeMath { ref literal, .. }) => {
+                                self.escape(literal)?;
+                            }
+                            _ => (),
+                        }
+                        plain
+                    } else {
+                        stack.push((node, false, Phase::Post));
+                        self.format_node(node, true)?;
+                        false
+                    };
+
+                    for ch in node.reverse_children() {
+                        stack.push((ch, new_plain, Phase::Pre));
+                    }
+                }
+                Phase::Post => {
+                    debug_assert!(!plain);
+                    self.format_node(node, false)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn indent(&mut self) -> fmt::Result {
+        for _ in 0..(cmp::min(self.indent, MAX_INDENT)) {
+            self.output.write_str(" ")?;
+        }
+        Ok(())
+    }
+
+    fn format_node(&mut self, node: Node<'_>, entering: bool) -> fmt::Result {
+        if !self.options.render.escaped_char_spans && node_matches!(node, NodeValue::Escaped) {
+            return Ok(());
+        }
+
+        if entering {
+            self.indent()?;
+
+            let ast = node.data();
+
+            write!(self.output, "<{}", ast.value.xml_node_name())?;
+
+            if self.options.render.sourcepos && ast.sourcepos.start.line != 0 {
+                write!(self.output, " sourcepos=\"{}\"", ast.sourcepos)?;
+            }
+
+            let mut was_literal = false;
+
+            match ast.value {
+                NodeValue::Document => self
+                    .output
+                    .write_str(" xmlns=\"http://commonmark.org/xml/1.0\"")?,
+                NodeValue::Text(ref literal) => {
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                NodeValue::Code(NodeCode { ref literal, .. })
+                | NodeValue::HtmlBlock(NodeHtmlBlock { ref literal, .. })
+                | NodeValue::HtmlInline(ref literal)
+                | NodeValue::Raw(ref literal) => {
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                #[cfg(feature = "phoenix_heex")]
+                NodeValue::HeexBlock(ref nhb) => {
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(&nhb.literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                #[cfg(feature = "phoenix_heex")]
+                NodeValue::HeexInline(ref literal) => {
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                NodeValue::List(ref nl) => {
+                    match nl.list_type {
+                        ListType::Bullet => {
+                            self.output.write_str(" type=\"bullet\"")?;
+                        }
+                        ListType::Ordered => {
+                            write!(
+                                self.output,
+                                " type=\"ordered\" start=\"{}\" delim=\"{}\"",
+                                nl.start,
+                                nl.delimiter.xml_name()
+                            )?;
+                        }
+                    }
+                    if nl.is_task_list {
+                        self.output.write_str(" tasklist=\"true\"")?;
+                    }
+                    write!(self.output, " tight=\"{}\"", nl.tight)?;
+                }
+                NodeValue::FrontMatter(_) => (),
+                NodeValue::BlockQuote => {}
+                NodeValue::MultilineBlockQuote(..) => {}
+                NodeValue::Item(..) => {}
+                NodeValue::DescriptionList => {}
+                NodeValue::DescriptionItem(..) => (),
+                NodeValue::DescriptionTerm => {}
+                NodeValue::DescriptionDetails => {}
+                NodeValue::Heading(ref nh) => {
+                    write!(self.output, " level=\"{}\"", nh.level)?;
+                }
+                NodeValue::CodeBlock(ref ncb) => {
+                    if !ncb.info.is_empty() {
+                        self.output.write_str(" info=\"")?;
+                        self.output.write_str(&ncb.info)?;
+                        self.output.write_str("\"")?;
+
+                        if ncb.info.eq("math") {
+                            self.output.write_str(" math_style=\"display\"")?;
+                        }
+                    }
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(&ncb.literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                NodeValue::ThematicBreak => {}
+                NodeValue::Paragraph => {}
+                NodeValue::LineBreak => {}
+                NodeValue::SoftBreak => {}
+                NodeValue::Strong => {}
+                NodeValue::Emph => {}
+                NodeValue::Strikethrough => {}
+                NodeValue::Highlight => {}
+                NodeValue::Superscript => {}
+                NodeValue::Link(ref nl) | NodeValue::Image(ref nl) => {
+                    self.output.write_str(" destination=\"")?;
+                    self.escape(&nl.url)?;
+                    self.output.write_str("\" title=\"")?;
+                    self.escape(&nl.title)?;
+                    self.output.write_str("\"")?;
+                }
+                NodeValue::Table(..) => {
+                    // noop
+                }
+                NodeValue::TableRow(..) => {
+                    // noop
+                }
+                NodeValue::TableCell => {
+                    let mut ancestors = node.ancestors().skip(1);
+
+                    let header_row = &ancestors.next().unwrap().data().value;
+                    let table = &ancestors.next().unwrap().data().value;
+
+                    if let (NodeValue::TableRow(true), NodeValue::Table(nt)) = (header_row, table) {
+                        let ix = node.preceding_siblings().count() - 1;
+                        if let Some(xml_align) = nt.alignments[ix].xml_name() {
+                            write!(self.output, " align=\"{}\"", xml_align)?;
+                        }
+                    }
+                }
+                NodeValue::FootnoteDefinition(ref fd) => {
+                    self.output.write_str(" label=\"")?;
+                    self.escape(&fd.name)?;
+                    self.output.write_str("\"")?;
+                }
+                NodeValue::FootnoteReference(ref nfr) => {
+                    self.output.write_str(" label=\"")?;
+                    self.escape(&nfr.name)?;
+                    self.output.write_str("\"")?;
+                }
+                NodeValue::TaskItem(ref nti) => {
+                    if nti.symbol.is_some() {
+                        self.output.write_str(" completed=\"true\"")?;
+                    } else {
+                        self.output.write_str(" completed=\"false\"")?;
+                    }
+                }
+                #[cfg(feature = "shortcodes")]
+                NodeValue::ShortCode(ref nsc) => {
+                    self.output.write_str(" id=\"")?;
+                    self.escape(&nsc.code)?;
+                    self.output.write_str("\"")?;
+                }
+                NodeValue::Escaped => {
+                    // noop
+                }
+                NodeValue::Math(ref math, ..) => {
+                    if math.display_math {
+                        self.output.write_str(" math_style=\"display\"")?;
+                    } else {
+                        self.output.write_str(" math_style=\"inline\"")?;
+                    }
+                    self.output.write_str(" xml:space=\"preserve\">")?;
+                    self.escape(&math.literal)?;
+                    write!(self.output, "</{}", ast.value.xml_node_name())?;
+                    was_literal = true;
+                }
+                NodeValue::WikiLink(ref nl) => {
+                    self.output.write_str(" destination=\"")?;
+                    self.escape(&nl.url)?;
+                    self.output.write_str("\"")?;
+                }
+                NodeValue::Underline => {}
+                NodeValue::Subscript => {}
+                NodeValue::SpoileredText => {}
+                NodeValue::EscapedTag(data) => {
+                    self.output.write_str(data)?;
+                }
+                NodeValue::Alert(ref alert) => {
+                    self.output.write_str(" type=\"")?;
+                    self.output
+                        .write_str(&alert.alert_type.default_title().to_lowercase())?;
+                    self.output.write_str("\"")?;
+                    if let Some(title) = &alert.title {
+                        self.output.write_str(" title=\"")?;
+                        self.escape(title)?;
+                        self.output.write_str("\"")?;
+                    }
+
+                    if alert.multiline {
+                        self.output.write_str(" multiline=\"true\"")?;
+                    }
+                }
+                NodeValue::Subtext => {}
+            }
+
+            if node.first_child().is_some() {
+                self.indent += 2;
+            } else if !was_literal {
+                self.output.write_str(" /")?;
+            }
+            self.output.write_str(">\n")?;
+        } else if node.first_child().is_some() {
+            self.indent -= 2;
+            self.indent()?;
+            writeln!(self.output, "</{}>", node.data().value.xml_node_name())?;
+        }
+        Ok(())
+    }
+}
+use std::borrow::Cow;
+use std::cmp::min;
+use std::mem;
+
+use crate::nodes::{Ast, LineColumn, Node, NodeTable, NodeValue, TableAlignment};
+use crate::parser::Parser;
+use crate::scanners;
+use crate::strings::{count_newlines, is_line_end_char, newlines_of, trim_cow};
+
+// Limit to prevent a malicious input from causing a denial of service.
+// See get_num_autocompleted_cells.
+const MAX_AUTOCOMPLETED_CELLS: usize = 500_000;
+
+pub fn try_opening_block<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    let aligns = match &container.data().value {
+        NodeValue::Paragraph => None,
+        NodeValue::Table(nt) => Some(nt.alignments.clone()),
+        _ => return None,
+    };
+
+    match aligns {
+        None => try_opening_header(parser, container, line),
+        Some(ref aligns) => try_opening_row(parser, container, aligns, line),
+    }
+}
+
+fn try_opening_header<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    if container.data().table_visited {
+        return Some((container, false, false));
+    }
+
+    if scanners::table_start(&line[parser.first_nonspace..]).is_none() {
+        return Some((container, false, false));
+    }
+
+    let spoiler = parser.options.extension.spoiler;
+
+    let delimiter_row = match row(&line[parser.first_nonspace..], spoiler) {
+        Some(delimiter_row) => delimiter_row,
+        None => return Some((container, false, true)),
+    };
+
+    let mut container_content = mem::take(&mut container.data_mut().content);
+    let mut header_row = match row(&container_content, spoiler) {
+        Some(header_row) => header_row,
+        None => {
+            mem::swap(&mut container.data_mut().content, &mut container_content);
+            return Some((container, false, true));
+        }
+    };
+
+    if header_row.cells.len() != delimiter_row.cells.len() {
+        mem::swap(&mut container.data_mut().content, &mut container_content);
+        return Some((container, false, true));
+    }
+
+    if header_row.paragraph_offset > 0 {
+        try_inserting_table_header_paragraph(
+            parser,
+            container,
+            &container_content,
+            header_row.paragraph_offset,
+        );
+    }
+
+    let mut alignments = vec![];
+    for cell in delimiter_row.cells {
+        let cell_content = cell.content.as_bytes();
+        let left = !cell_content.is_empty() && cell_content[0] == b':';
+        let right = !cell_content.is_empty() && cell_content[cell_content.len() - 1] == b':';
+        alignments.push(if left && right {
+            TableAlignment::Center
+        } else if left {
+            TableAlignment::Left
+        } else if right {
+            TableAlignment::Right
+        } else {
+            TableAlignment::None
+        });
+    }
+
+    let start = container.data().sourcepos.start;
+    let child = Ast::new(
+        NodeValue::Table(Box::new(NodeTable {
+            alignments,
+            num_columns: header_row.cells.len(),
+            num_rows: 0,
+            num_nonempty_cells: 0,
+        })),
+        start,
+    );
+    let table = parser.arena.alloc(child.into());
+    container.append(table);
+
+    let header = parser.add_child(table, NodeValue::TableRow(true), start.column);
+    {
+        let header_ast = &mut header.data_mut();
+        header_ast.sourcepos.start.line = start.line;
+        header_ast.sourcepos.end = start.column_add(
+            (container_content.len()
+                - newlines_of(&container_content)
+                - 1
+                - header_row.paragraph_offset) as isize,
+        );
+    }
+
+    let mut i = 0;
+
+    while i < header_row.cells.len() {
+        let cell = &mut header_row.cells[i];
+        let ast_cell = parser.add_child(
+            header,
+            NodeValue::TableCell,
+            start.column + cell.start_offset - header_row.paragraph_offset,
+        );
+        let ast = &mut ast_cell.data_mut();
+        ast.sourcepos.start.line = start.line;
+        ast.sourcepos.end =
+            start.column_add((cell.end_offset - header_row.paragraph_offset) as isize);
+        mem::swap(&mut ast.content, cell.content.to_mut());
+        ast.line_offsets.push(
+            start.column + cell.start_offset - 1 + cell.internal_offset
+                - header_row.paragraph_offset,
+        );
+
+        i += 1;
+    }
+
+    mem::swap(&mut container.data_mut().content, &mut container_content);
+
+    let offset = line.len() - newlines_of(line) - parser.offset;
+    parser.advance_offset(line, offset, false);
+
+    adjust_table_counters(table, i, (parser.line_number, offset).into());
+
+    Some((table, true, false))
+}
+
+fn try_opening_row<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    alignments: &[TableAlignment],
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    if parser.blank {
+        return None;
+    }
+
+    if get_num_autocompleted_cells(container) > MAX_AUTOCOMPLETED_CELLS {
+        return None;
+    }
+
+    let sourcepos = container.data().sourcepos;
+    let spoiler = parser.options.extension.spoiler;
+    let mut this_row = row(&line[parser.first_nonspace..], spoiler)?;
+
+    let new_row = parser.add_child(
+        container,
+        NodeValue::TableRow(false),
+        sourcepos.start.column,
+    );
+    new_row.data_mut().sourcepos.end.column = parser.curline_end_col;
+
+    let mut i = 0;
+    let mut last_column = sourcepos.start.column;
+
+    while i < min(alignments.len(), this_row.cells.len()) {
+        let cell = &mut this_row.cells[i];
+        let cell_node = parser.add_child(
+            new_row,
+            NodeValue::TableCell,
+            sourcepos.start.column + cell.start_offset,
+        );
+        let cell_ast = &mut cell_node.data_mut();
+        cell_ast.sourcepos.end.column = sourcepos.start.column + cell.end_offset;
+        mem::swap(&mut cell_ast.content, cell.content.to_mut());
+        cell_ast
+            .line_offsets
+            .push(sourcepos.start.column + cell.start_offset - 1 + cell.internal_offset);
+
+        last_column = cell_ast.sourcepos.end.column;
+
+        i += 1;
+    }
+
+    while i < alignments.len() {
+        parser.add_child(new_row, NodeValue::TableCell, last_column);
+        i += 1;
+    }
+
+    let offset = line.len() - parser.offset - newlines_of(line);
+    parser.advance_offset(line, offset, false);
+
+    adjust_table_counters(container, i, (parser.line_number, offset).into());
+
+    Some((new_row, false, false))
+}
+
+struct Row<'t> {
+    paragraph_offset: usize,
+    cells: Vec<Cell<'t>>,
+}
+
+struct Cell<'t> {
+    start_offset: usize,
+    end_offset: usize,
+    internal_offset: usize,
+    content: Cow<'t, str>,
+}
+
+fn row(string: &str, spoiler: bool) -> Option<Row<'_>> {
+    let bytes = string.as_bytes();
+    let len = string.len();
+    let mut cells: Vec<Cell> = vec![];
+
+    let mut offset = scanners::table_cell_end(string).unwrap_or(0);
+
+    let mut paragraph_offset = 0;
+
+    while offset < len {
+        let cell_matched = scanners::table_cell(&string[offset..], spoiler).unwrap_or(0);
+        let pipe_matched = scanners::table_cell_end(&string[offset + cell_matched..]).unwrap_or(0);
+
+        if cell_matched > 0 || pipe_matched > 0 {
+            let mut cell = unescape_pipes(&string[offset..offset + cell_matched]);
+            trim_cow(&mut cell);
+
+            let mut start_offset = offset;
+            let mut internal_offset = 0;
+
+            while start_offset > paragraph_offset && bytes[start_offset - 1] != b'|' {
+                start_offset -= 1;
+                internal_offset += 1;
+            }
+
+            if cells.len() == u16::MAX as usize {
+                return None;
+            }
+
+            cells.push(Cell {
+                start_offset,
+                end_offset: offset + cell_matched - 1,
+                internal_offset,
+                content: cell,
+            });
+        }
+
+        offset += cell_matched + pipe_matched;
+
+        if pipe_matched == 0 {
+            let row_end_offset = scanners::table_row_end(&string[offset..]).unwrap_or(0);
+            offset += row_end_offset;
+
+            if row_end_offset == 0 || offset == len {
+                break;
+            }
+
+            paragraph_offset = offset;
+            cells.clear();
+            offset += scanners::table_cell_end(&string[offset..]).unwrap_or(0);
+        }
+    }
+
+    if offset != len || cells.is_empty() {
+        None
+    } else {
+        Some(Row {
+            paragraph_offset,
+            cells,
+        })
+    }
+}
+
+fn try_inserting_table_header_paragraph<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    container_content: &str,
+    paragraph_offset: usize,
+) {
+    if container
+        .parent()
+        .is_some_and(|p| !p.can_contain_type(&NodeValue::Paragraph))
+    {
+        return;
+    }
+
+    let preface = &container_content[..paragraph_offset];
+    let mut paragraph_content = unescape_pipes(preface);
+    let (newlines, _since_newline) = count_newlines(&paragraph_content);
+    trim_cow(&mut paragraph_content);
+    let paragraph_content = paragraph_content.to_string();
+
+    let container_ast = &mut container.data_mut();
+    let start = container_ast.sourcepos.start;
+
+    let mut paragraph = Ast::new(NodeValue::Paragraph, start);
+    paragraph.sourcepos.end.line = start.line + newlines - 1;
+
+    for n in 0..newlines {
+        paragraph.line_offsets.push(container_ast.line_offsets[n]);
+    }
+
+    let last_line_offset = *paragraph.line_offsets.last().unwrap_or(&0);
+    paragraph.sourcepos.end.column = last_line_offset
+        + preface
+            .as_bytes()
+            .iter()
+            .rev()
+            .skip(1)
+            .take_while(|&&c| !is_line_end_char(c))
+            .count();
+
+    container_ast.sourcepos.start.line += newlines;
+    container_ast.sourcepos.start.column = container_ast.line_offsets[newlines] + 1;
+
+    paragraph.content = paragraph_content;
+    let node = parser.arena.alloc(paragraph.into());
+    container.insert_before(node);
+}
+
+fn unescape_pipes(string: &str) -> Cow<'_, str> {
+    let mut v = String::new();
+    let mut offset = 0;
+    let mut last_was_backslash = false;
+
+    for (i, c) in string.char_indices() {
+        if last_was_backslash {
+            if c == '|' {
+                v.push_str(&string[offset..i - 1]);
+                offset = i;
+            }
+            last_was_backslash = false;
+        } else if c == '\\' {
+            last_was_backslash = true;
+        }
+    }
+
+    if offset == 0 {
+        string.into()
+    } else {
+        v.push_str(&string[offset..]);
+        v.into()
+    }
+}
+
+// Increment the number of rows in the table. Also update num_nonempty_cells,
+// which keeps track of the number of cells which were parsed from the
+// input file. (If one of the rows is too short, then the trailing cells are
+// autocompleted. Autocompleted cells are not counted in num_nonempty_cells.)
+// The purpose of this is to prevent a malicious input from generating a very
+// large number of autocompleted cells, which could cause a denial of service
+// vulnerability.
+fn adjust_table_counters(container: Node<'_>, i: usize, end: LineColumn) {
+    let mut ast = container.data_mut();
+    let NodeValue::Table(ref mut nt) = ast.value else {
+        unreachable!();
+    };
+    nt.num_rows += 1;
+    nt.num_nonempty_cells += i;
+    ast.sourcepos.end = end;
+}
+
+// Calculate the number of autocompleted cells.
+fn get_num_autocompleted_cells(container: Node<'_>) -> usize {
+    return match container.data().value {
+        NodeValue::Table(ref node_table) => {
+            let num_cells = node_table.num_columns * node_table.num_rows;
+
+            if num_cells < node_table.num_nonempty_cells {
+                0
+            } else {
+                (node_table.num_columns * node_table.num_rows) - node_table.num_nonempty_cells
+            }
+        }
+        _ => 0,
+    };
+}
+
+pub fn matches(line: &str, spoiler: bool) -> bool {
+    row(line, spoiler).is_some()
+}
+use std::borrow::Cow;
+use std::str;
+use unicode_categories::UnicodeCategories;
+
+use crate::Arena;
+use crate::character_set::character_set;
+use crate::ctype::{isalnum, isalpha, isspace};
+use crate::nodes::{Node, NodeLink, NodeValue, Sourcepos};
+use crate::parser::Spx;
+use crate::parser::inlines::{Subject, make_inline};
+
+pub(crate) fn process_email_autolinks<'a>(
+    arena: &'a Arena<'a>,
+    node: Node<'a>,
+    contents: &mut Cow<'static, str>,
+    relaxed_autolinks: bool,
+    sourcepos: &mut Sourcepos,
+    spx: &mut Spx,
+) {
+    let bytes = contents.as_bytes();
+    let len = contents.len();
+    let mut i = 0;
+
+    while i < len {
+        let mut post_org = None;
+        let mut bracket_opening = 0;
+
+        // cmark-gfm ignores links inside brackets, such as `[[http://example.com]`
+        while i < len {
+            if !relaxed_autolinks {
+                match bytes[i] {
+                    b'[' => {
+                        bracket_opening += 1;
+                    }
+                    b']' => {
+                        bracket_opening -= 1;
+                    }
+                    _ => (),
+                }
+
+                if bracket_opening > 0 {
+                    i += 1;
+                    continue;
+                }
+            }
+
+            if bytes[i] == b'@' {
+                post_org = email_match(arena, contents, i, relaxed_autolinks);
+                if post_org.is_some() {
+                    break;
+                }
+            }
+            i += 1;
+        }
+
+        if let Some((post, reverse, skip)) = post_org {
+            i -= reverse;
+            node.insert_after(post);
+
+            let remain = if i + skip < len {
+                let remain = &contents[i + skip..];
+                assert!(!remain.is_empty());
+                Some(remain.to_string())
+            } else {
+                None
+            };
+            let initial_end_col = sourcepos.end.column;
+
+            sourcepos.end.column = spx.consume(i);
+
+            let nsp_end_col = spx.consume(skip);
+
+            contents.to_mut().truncate(i);
+
+            let nsp: Sourcepos = (
+                sourcepos.end.line,
+                sourcepos.end.column + 1,
+                sourcepos.end.line,
+                nsp_end_col,
+            )
+                .into();
+            post.data_mut().sourcepos = nsp;
+            // Inner text gets same sourcepos as link, since there's nothing but
+            // the text.
+            post.first_child().unwrap().data_mut().sourcepos = nsp;
+
+            if let Some(remain) = remain {
+                let mut asp: Sourcepos = (
+                    sourcepos.end.line,
+                    nsp.end.column + 1,
+                    sourcepos.end.line,
+                    initial_end_col,
+                )
+                    .into();
+                let after = make_inline(arena, NodeValue::Text(remain.into()), asp);
+                post.insert_after(after);
+
+                let after_ast = &mut after.data_mut();
+                let NodeValue::Text(ref mut text) = after_ast.value else {
+                    unreachable!();
+                };
+                process_email_autolinks(arena, after, text, relaxed_autolinks, &mut asp, spx);
+                after_ast.sourcepos = asp;
+            }
+
+            return;
+        }
+    }
+}
+
+fn email_match<'a>(
+    arena: &'a Arena<'a>,
+    contents: &str,
+    i: usize,
+    relaxed_autolinks: bool,
+) -> Option<(Node<'a>, usize, usize)> {
+    const EMAIL_OK_SET: [bool; 256] = character_set!(b".+-_");
+
+    let size = contents.len();
+    let bytes = contents.as_bytes();
+
+    let mut auto_mailto = true;
+    let mut is_xmpp = false;
+    let mut rewind = 0;
+
+    while rewind < i {
+        let c = bytes[i - rewind - 1];
+
+        if isalnum(c) || EMAIL_OK_SET[c as usize] {
+            rewind += 1;
+            continue;
+        }
+
+        if c == b':' {
+            if validate_protocol("mailto", contents, i - rewind - 1) {
+                auto_mailto = false;
+                rewind += 1;
+                continue;
+            }
+
+            if validate_protocol("xmpp", contents, i - rewind - 1) {
+                is_xmpp = true;
+                auto_mailto = false;
+                rewind += 1;
+                continue;
+            }
+        }
+
+        break;
+    }
+
+    if rewind == 0 {
+        return None;
+    }
+
+    let mut link_end = 1;
+    let mut np = 0;
+
+    while link_end < size - i {
+        let c = bytes[i + link_end];
+
+        if isalnum(c) {
+            // empty
+        } else if c == b'@' {
+            return None;
+        } else if c == b'.' && link_end < size - i - 1 && isalnum(bytes[i + link_end + 1]) {
+            np += 1;
+        } else if c == b'/' && is_xmpp {
+            // xmpp allows a `/` in the url
+        } else if c != b'-' && c != b'_' {
+            break;
+        }
+
+        link_end += 1;
+    }
+
+    if link_end < 2
+        || np == 0
+        || (!isalpha(bytes[i + link_end - 1]) && bytes[i + link_end - 1] != b'.')
+    {
+        return None;
+    }
+
+    link_end = autolink_delim(&contents[i..], link_end, relaxed_autolinks);
+    if link_end == 0 {
+        return None;
+    }
+
+    let text = &contents[i - rewind..link_end + i];
+    let url = if auto_mailto {
+        format!("mailto:{text}")
+    } else {
+        text.to_string()
+    };
+
+    let inl = make_inline(
+        arena,
+        NodeValue::Link(Box::new(NodeLink {
+            url,
+            title: String::new(),
+        })),
+        (0, 1, 0, 1).into(),
+    );
+
+    inl.append(make_inline(
+        arena,
+        NodeValue::Text(text.to_string().into()),
+        (0, 1, 0, 1).into(),
+    ));
+    Some((inl, rewind, rewind + link_end))
+}
+
+fn validate_protocol(protocol: &str, contents: &str, cursor: usize) -> bool {
+    let size = contents.len();
+    let bytes = contents.as_bytes();
+    let mut rewind = 0;
+
+    while rewind < cursor && isalpha(bytes[cursor - rewind - 1]) {
+        rewind += 1;
+    }
+
+    size - cursor + rewind >= protocol.len() && &contents[cursor - rewind..cursor] == protocol
+}
+
+pub fn www_match<'a>(
+    subject: &mut Subject<'a, '_, '_, '_, '_, '_>,
+) -> Option<(Node<'a>, usize, usize)> {
+    const WWW_DELIMS: [bool; 256] = character_set!(b"*_~([");
+    let i = subject.scanner.pos;
+    let relaxed_autolinks = subject.options.parse.relaxed_autolinks;
+    let bytes = subject.input.as_bytes();
+
+    if i > 0 && !isspace(bytes[i - 1]) && !WWW_DELIMS[bytes[i - 1] as usize] {
+        return None;
+    }
+
+    if !subject.input[i..].starts_with("www.") {
+        return None;
+    }
+
+    // Skip over "www." for domain validation, but account for its length in the overall link
+    let mut link_end = check_domain(&subject.input[i + 4..], relaxed_autolinks)? + 4;
+
+    while i + link_end < subject.input.len() && !isspace(bytes[i + link_end]) {
+        // basic test to detect whether we're in a normal markdown link - not exhaustive
+        if relaxed_autolinks && bytes[i + link_end - 1] == b']' && bytes[i + link_end] == b'(' {
+            return None;
+        }
+        link_end += 1;
+    }
+
+    link_end = autolink_delim(&subject.input[i..], link_end, relaxed_autolinks);
+
+    let mut url = "http://".to_string();
+    url.push_str(&subject.input[i..link_end + i]);
+
+    let inl = make_inline(
+        subject.arena,
+        NodeValue::Link(Box::new(NodeLink {
+            url,
+            title: String::new(),
+        })),
+        (0, 1, 0, 1).into(),
+    );
+
+    inl.append(make_inline(
+        subject.arena,
+        NodeValue::Text(subject.input[i..link_end + i].to_string().into()),
+        (0, 1, 0, 1).into(),
+    ));
+    Some((inl, 0, link_end))
+}
+
+fn check_domain(data: &str, allow_short: bool) -> Option<usize> {
+    let mut np = 0;
+    let mut uscore1 = 0;
+    let mut uscore2 = 0;
+
+    for (i, c) in data.char_indices() {
+        if c == '\\' && i < data.len() - 1 {
+            // Ignore escaped characters per https://github.com/github/cmark-gfm/pull/292.
+            // Not sure I love this, but it tracks upstream ..
+        } else if c == '_' {
+            uscore2 += 1;
+        } else if c == '.' {
+            uscore1 = uscore2;
+            uscore2 = 0;
+            np += 1;
+        } else if !is_valid_hostchar(c) && c != '-' {
+            if uscore1 == 0 && uscore2 == 0 && (allow_short || np > 0) {
+                return Some(i);
+            }
+            return None;
+        }
+    }
+
+    if (uscore1 > 0 || uscore2 > 0) && np <= 10 {
+        None
+    } else if allow_short || np > 0 {
+        Some(data.len())
+    } else {
+        None
+    }
+}
+
+fn is_valid_hostchar(ch: char) -> bool {
+    !(ch.is_whitespace() || ch.is_punctuation() || ch.is_symbol())
+}
+
+fn autolink_delim(data: &str, mut link_end: usize, relaxed_autolinks: bool) -> usize {
+    const LINK_END_ASSORTMENT: [bool; 256] = character_set!(b"?!.,:*_~'\"");
+    // \u{2069} (Pop Directional Isolate)
+    const LINK_END_UNICODE: [u8; 3] = [0xe2, 0x81, 0xa9];
+
+    let bytes = data.as_bytes();
+    for (i, &b) in bytes.iter().enumerate().take(link_end) {
+        if b == b'<' {
+            link_end = i;
+            break;
+        }
+    }
+
+    while link_end > 0 {
+        let cclose = bytes[link_end - 1];
+
+        // Allow any number of matching parentheses (as recognised in copen/cclose)
+        // at the end of the URL.  If there is a greater number of closing
+        // parentheses than opening ones, we remove one character from the end of
+        // the link.
+        let mut copen = if cclose == b')' { Some(b'(') } else { None };
+
+        if relaxed_autolinks && copen.is_none() {
+            // allow balancing of `[]` and `{}` just like `()`
+            copen = if cclose == b']' {
+                Some(b'[')
+            } else if cclose == b'}' {
+                Some(b'{')
+            } else {
+                None
+            };
+        }
+
+        if LINK_END_ASSORTMENT[cclose as usize] {
+            link_end -= 1;
+        } else if cclose == b';' {
+            let mut new_end = link_end - 2;
+
+            while new_end > 0 && isalpha(bytes[new_end]) {
+                new_end -= 1;
+            }
+
+            if new_end < link_end - 2 && bytes[new_end] == b'&' {
+                link_end = new_end;
+            } else {
+                link_end -= 1;
+            }
+        } else if let Some(copen) = copen {
+            let mut opening = 0;
+            let mut closing = 0;
+            for &b in bytes.iter().take(link_end) {
+                if b == copen {
+                    opening += 1;
+                } else if b == cclose {
+                    closing += 1;
+                }
+            }
+
+            if closing <= opening {
+                break;
+            }
+
+            link_end -= 1;
+        } else if cclose == LINK_END_UNICODE[2] {
+            let slice = &bytes[link_end - LINK_END_UNICODE.len()..link_end];
+
+            if slice == LINK_END_UNICODE {
+                link_end -= LINK_END_UNICODE.len();
+                break;
+            }
+
+            break;
+        } else {
+            break;
+        }
+    }
+
+    link_end
+}
+
+pub fn url_match<'a>(
+    subject: &mut Subject<'a, '_, '_, '_, '_, '_>,
+) -> Option<(Node<'a>, usize, usize)> {
+    const SCHEMES: [&str; 3] = ["http", "https", "ftp"];
+
+    let i = subject.scanner.pos;
+    let relaxed_autolinks = subject.options.parse.relaxed_autolinks;
+    let bytes = subject.input.as_bytes();
+    let size = subject.input.len();
+
+    if size - i < 4 || bytes[i + 1] != b'/' || bytes[i + 2] != b'/' {
+        return None;
+    }
+
+    let mut rewind = 0;
+    while rewind < i && isalpha(bytes[i - rewind - 1]) {
+        rewind += 1;
+    }
+
+    if !relaxed_autolinks {
+        let scheme = &subject.input[i - rewind..i];
+        let cond = |s: &&str| size - i + rewind >= s.len() && &scheme == s;
+        if !SCHEMES.iter().any(cond) {
+            return None;
+        }
+    }
+
+    let mut link_end = check_domain(&subject.input[i + 3..], relaxed_autolinks)? + 3;
+
+    while link_end < size - i && !isspace(bytes[i + link_end]) {
+        // basic test to detect whether we're in a normal markdown link - not exhaustive
+        if relaxed_autolinks
+            && link_end > 0
+            && bytes[i + link_end - 1] == b']'
+            && bytes[i + link_end] == b'('
+        {
+            return None;
+        }
+        link_end += 1;
+    }
+
+    link_end = autolink_delim(&subject.input[i..], link_end, relaxed_autolinks);
+
+    let url = &subject.input[i - rewind..i + link_end];
+    let inl = make_inline(
+        subject.arena,
+        NodeValue::Link(Box::new(NodeLink {
+            url: url.to_string(),
+            title: String::new(),
+        })),
+        (0, 1, 0, 1).into(),
+    );
+
+    inl.append(make_inline(
+        subject.arena,
+        NodeValue::Text(url.to_string().into()),
+        (0, 1, 0, 1).into(),
+    ));
+    Some((inl, rewind, rewind + link_end))
+}

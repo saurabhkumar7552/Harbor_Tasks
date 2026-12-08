@@ -1,0 +1,343 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(1199 line(s) above)
+1200|    }
+1201|
+1202|    fn handle_thematic_break(
+1203|        &mut self,
+1204|        container: &mut Node<'a>,
+1205|        line: &str,
+1206|        all_matched: bool,
+1207|    ) -> bool {
+1208|        let Some(_matched) = self.detect_thematic_break(container, line, all_matched) else {
+1209|            return false;
+1210|        };
+1211|
+1212|        *container = self.add_child(container, NodeValue::ThematicBreak, self.first_nonspace + 1);
+1213|
+1214|        let adv = line.len() - strings::newlines_of(line) - self.offset;
+1215|        container.data_mut().sourcepos.end = (self.line_number, adv).into();
+1216|        self.advance_offset(line, adv, false);
+1217|
+1218|        true
+1219|    }
+1220|
+1221|    fn detect_thematic_break(
+1222|        &mut self,
+1223|        container: Node<'a>,
+1224|        line: &str,
+1225|        all_matched: bool,
+1226|    ) -> Option<usize> {
+1227|        if !matches!(
+1228|            (&container.data().value, all_matched),
+1229|            (&NodeValue::Paragraph, false)
+1230|        ) && self.thematic_break_kill_pos <= self.first_nonspace
+1231|        {
+1232|            let (offset, found) = self.scan_thematic_break_inner(line);
+1233|            if !found {
+1234|                self.thematic_break_kill_pos = offset;
+1235|                None
+1236|            } else {
+1237|                Some(offset)
+1238|            }
+1239|        } else {
+1240|            None
+1241|        }
+1242|    }
+1243|
+1244|    fn scan_thematic_break_inner(&self, line: &str) -> (usize, bool) {
+1245|        let mut i = self.first_nonspace;
+1246|
+1247|        if i >= line.len() {
+1248|            return (i, false);
+1249|        }
+1250|
+1251|        let bytes = line.as_bytes();
+1252|        let b = bytes[i];
+1253|        if b != b'*' && b != b'_' && b != b'-' {
+1254|            return (i, false);
+1255|        }
+1256|
+1257|        let mut count = 1;
+1258|        let mut nextb;
+1259|        loop {
+1260|            i += 1;
+1261|            if i >= line.len() {
+1262|                nextb = 255;
+1263|                break;
+1264|            }
+1265|            nextb = bytes[i];
+1266|
+1267|            if nextb == b {
+1268|                count += 1;
+1269|            } else if nextb != b' ' && nextb != b'\t' {
+1270|                break;
+1271|            }
+1272|        }
+1273|
+1274|        if count >= 3 && (nextb == 255 || nextb == b'\r' || nextb == b'\n') {
+1275|            ((i - self.first_nonspace) + 1, true)
+1276|        } else {
+1277|            (i, false)
+1278|        }
+1279|    }
+1280|
+1281|    fn handle_footnote(&mut self, container: &mut Node<'a>, line: &str, depth: usize) -> bool {
+1282|        let Some(matched) = self.detect_footnote(line, depth) else {
+1283|            return false;
+1284|        };
+1285|
+1286|        let mut c = &line[self.first_nonspace + 2..self.first_nonspace + matched];
+1287|        c = c.split(']').next().unwrap();
+1288|        let offset = self.first_nonspace + matched - self.offset;
+1289|        self.advance_offset(line, offset, false);
+1290|        *container = self.add_child(
+1291|            container,
+1292|            NodeValue::FootnoteDefinition(NodeFootnoteDefinition {
+1293|                name: c.to_string(),
+1294|                total_references: 0,
+1295|            }),
+1296|            self.first_nonspace + 1,
+1297|        );
+1298|
+1299|        true
+1300|    }
+1301|
+1302|    fn detect_footnote(&self, line: &str, depth: usize) -> Option<usize> {
+1303|        if self.options.extension.footnotes && depth < MAX_LIST_DEPTH {
+1304|            scanners::footnote_definition(&line[self.first_nonspace..])
+1305|        } else {
+1306|            None
+1307|        }
+1308|    }
+1309|
+1310|    fn handle_description_list(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+1311|        let Some(matched) = self.detect_description_list(container, line) else {
+1312|            return false;
+1313|        };
+1314|
+1315|        let offset = self.first_nonspace + matched - self.offset;
+1316|        self.advance_offset(line, offset, false);
+1317|        if byte_matches(line.as_bytes(), self.offset, strings::is_space_or_tab) {
+1318|            self.advance_offset(line, 1, true);
+1319|        }
+1320|
+1321|        true
+1322|    }
+1323|
+1324|    fn detect_description_list(&mut self, container: &mut Node<'a>, line: &str) -> Option<usize> {
+1325|        if self.options.extension.description_lists {
+1326|            if let Some(matched) = scanners::description_item_start(&line[self.first_nonspace..]) {
+1327|                if self.parse_desc_list_details(container, matched) {
+1328|                    return Some(matched);
+1329|                }
+1330|            }
+1331|        }
+1332|        None
+1333|    }
+1334|
+1335|    fn parse_desc_list_details(&mut self, container: &mut Node<'a>, matched: usize) -> bool {
+1336|        let mut tight = false;
+1337|        let last_child = match container.last_child() {
+1338|            Some(lc) => lc,
+1339|            None => {
+1340|                // Happens when the detail line is directly after the term,
+1341|                // without a blank line between.
+1342|                if !node_matches!(container, NodeValue::Paragraph) {
+1343|                    // If the container is not a paragraph, then this can't
+1344|                    // be a description list item.
+1345|                    return false;
+1346|                }
+1347|
+1348|                let Some(parent) = container.parent() else {
+1349|                    return false;
+1350|                };
+1351|
+1352|                tight = true;
+1353|                *container = parent;
+1354|                container.last_child().unwrap()
+1355|            }
+1356|        };
+1357|
+1358|        if node_matches!(last_child, NodeValue::Paragraph) {
+1359|            // We have found the details after the paragraph for the term.
+1360|            //
+1361|            // This paragraph is moved as a child of a new DescriptionTerm node.
+1362|            //
+1363|            // If the node before the paragraph is a description list, the item
+1364|            // is added to it. If not, create a new list.
+1365|
+1366|            last_child.detach();
+1367|            let last_child_sourcepos = last_child.data().sourcepos;
+1368|
+1369|            let list = match container.last_child() {
+1370|                Some(lc) if node_matches!(lc, NodeValue::DescriptionList) => {
+1371|                    reopen_ast_nodes(lc);
+1372|                    lc
+1373|                }
+1374|                _ => {
+1375|                    let list = self.add_child(
+1376|                        container,
+1377|                        NodeValue::DescriptionList,
+1378|                        self.first_nonspace + 1,
+1379|                    );
+1380|                    list.data_mut().sourcepos.start = last_child_sourcepos.start;
+1381|                    list
+1382|                }
+1383|            };
+1384|
+1385|            let metadata = NodeDescriptionItem {
+1386|                marker_offset: self.indent,
+1387|                padding: matched,
+1388|                tight,
+1389|            };
+1390|
+1391|            let item = self.add_child(
+1392|                list,
+1393|                NodeValue::DescriptionItem(metadata),
+1394|                self.first_nonspace + 1,
+1395|            );
+1396|            item.data_mut().sourcepos.start = last_child_sourcepos.start;
+1397|            let term = self.add_child(item, NodeValue::DescriptionTerm, self.first_nonspace + 1);
+1398|            let details =
+1399|                self.add_child(item, NodeValue::DescriptionDetails, self.first_nonspace + 1);
+1400|
+1401|            term.data_mut().sourcepos.start = last_child_sourcepos.start;
+1402|
+1403|            term.append(last_child);
+1404|
+1405|            *container = details;
+1406|
+1407|            true
+1408|        } else if node_matches!(last_child, NodeValue::DescriptionItem(..)) {
+1409|            let parent = last_child.parent().unwrap();
+1410|            let tight = match last_child.data().value {
+1411|                NodeValue::DescriptionItem(ref ndi) => ndi.tight,
+1412|                _ => false,
+1413|            };
+1414|
+1415|            let metadata = NodeDescriptionItem {
+1416|                marker_offset: self.indent,
+1417|                padding: matched,
+1418|                tight,
+1419|            };
+1420|
+1421|            let item = self.add_child(
+1422|                parent,
+1423|                NodeValue::DescriptionItem(metadata),
+1424|                self.first_nonspace + 1,
+1425|            );
+1426|
+1427|            let details =
+1428|                self.add_child(item, NodeValue::DescriptionDetails, self.first_nonspace + 1);
+1429|
+1430|            *container = details;
+1431|
+1432|            true
+1433|        } else {
+1434|            false
+1435|        }
+1436|    }
+1437|
+1438|    fn handle_list(
+1439|        &mut self,
+1440|        container: &mut Node<'a>,
+1441|        line: &str,
+1442|        indented: bool,
+1443|        depth: usize,
+1444|    ) -> bool {
+1445|        let Some((matched, mut nl)) = self.detect_list(container, line, indented, depth) else {
+1446|            return false;
+1447|        };
+1448|
+1449|        let offset = self.first_nonspace + matched - self.offset;
+1450|        self.advance_offset(line, offset, false);
+1451|        let (save_partially_consumed_tab, save_offset, save_column) =
+1452|            (self.partially_consumed_tab, self.offset, self.column);
+1453|
+1454|        let bytes = line.as_bytes();
+1455|        while self.column - save_column <= 5
+1456|            && byte_matches(bytes, self.offset, strings::is_space_or_tab)
+1457|        {
+1458|            self.advance_offset(line, 1, true);
+1459|        }
+1460|
+1461|        let i = self.column - save_column;
+1462|        if !(1..5).contains(&i) || byte_matches(bytes, self.offset, strings::is_line_end_char) {
+1463|            nl.padding = matched + 1;
+1464|            self.offset = save_offset;
+1465|            self.column = save_column;
+1466|            self.partially_consumed_tab = save_partially_consumed_tab;
+1467|            if i > 0 {
+1468|                self.advance_offset(line, 1, true);
+1469|            }
+1470|        } else {
+1471|            nl.padding = matched + i;
+1472|        }
+1473|
+1474|        nl.marker_offset = self.indent;
+1475|
+1476|        if match container.data().value {
+1477|            NodeValue::List(ref mnl) => !lists_match(&nl, mnl),
+1478|            _ => true,
+1479|        } {
+1480|            *container = self.add_child(container, NodeValue::List(nl), self.first_nonspace + 1);
+1481|        }
+1482|
+1483|        *container = self.add_child(container, NodeValue::Item(nl), self.first_nonspace + 1);
+1484|
+1485|        true
+1486|    }
+1487|
+1488|    fn detect_list(
+1489|        &self,
+1490|        container: Node<'a>,
+1491|        line: &str,
+1492|        indented: bool,
+1493|        depth: usize,
+1494|    ) -> Option<(usize, NodeList)> {
+1495|        if (!indented || node_matches!(container, NodeValue::List(..)))
+1496|            && self.indent < 4
+1497|            && depth < MAX_LIST_DEPTH
+1498|        {
+1499|            parse_list_marker(
+1500|                line,
+1501|                self.first_nonspace,
+1502|                node_matches!(container, NodeValue::Paragraph),
+1503|            )
+1504|        } else {
+1505|            None
+1506|        }
+1507|    }
+1508|
+1509|    fn handle_code_block(
+1510|        &mut self,
+1511|        container: &mut Node<'a>,
+1512|        line: &str,
+1513|        indented: bool,
+1514|        maybe_lazy: bool,
+1515|    ) -> bool {
+1516|        if !self.detect_code_block(indented, maybe_lazy) {
+1517|            return false;
+1518|        }
+1519|
+1520|        self.advance_offset(line, CODE_INDENT, true);
+1521|        let ncb = NodeCodeBlock {
+1522|            fenced: false,
+1523|            fence_char: 0,
+1524|            fence_length: 0,
+1525|            fence_offset: 0,
+1526|            info: String::new(),
+1527|            literal: String::new(),
+1528|            closed: true,
+1529|        };
+1530|        *container = self.add_child(
+1531|            container,
+1532|            NodeValue::CodeBlock(Box::new(ncb)),
+1533|            self.offset + 1,
+1534|        );
+1535|
+1536|        true
+1537|    }
+1538|
+1539|    fn detect_code_block(&self, indented: bool, maybe_lazy: bool) -> bool {
+(more lines below)

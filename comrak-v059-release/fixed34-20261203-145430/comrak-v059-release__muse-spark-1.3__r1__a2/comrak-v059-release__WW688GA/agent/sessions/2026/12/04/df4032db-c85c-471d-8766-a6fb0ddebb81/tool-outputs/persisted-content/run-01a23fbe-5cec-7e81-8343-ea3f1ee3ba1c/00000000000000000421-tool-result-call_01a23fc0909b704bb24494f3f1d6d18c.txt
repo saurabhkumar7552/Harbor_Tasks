@@ -1,0 +1,244 @@
+Read text file `/workspace/repo/src/html.rs`.
+(1519 line(s) above)
+1520|            }
+1521|        }
+1522|    }
+1523|}
+1524|
+1525|fn put_footnote_backref<T>(
+1526|    context: &mut Context<T>,
+1527|    nfd: &NodeFootnoteDefinition,
+1528|) -> Result<bool, fmt::Error> {
+1529|    if context.written_footnote_ix >= context.footnote_ix {
+1530|        return Ok(false);
+1531|    }
+1532|
+1533|    context.written_footnote_ix = context.footnote_ix;
+1534|
+1535|    let mut ref_suffix = String::new();
+1536|    let mut superscript = String::new();
+1537|
+1538|    for ref_num in 1..=nfd.total_references {
+1539|        if ref_num > 1 {
+1540|            ref_suffix = format!("-{ref_num}");
+1541|            superscript = format!("<sup class=\"footnote-ref\">{ref_num}</sup>");
+1542|            write!(context, " ")?;
+1543|        }
+1544|
+1545|        context.write_str("<a href=\"#fnref-")?;
+1546|        context.escape_href(&nfd.name)?;
+1547|        let fnix = context.footnote_ix;
+1548|        write!(
+1549|            context,
+1550|            "{ref_suffix}\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"{fnix}{ref_suffix}\" aria-label=\"Back to reference {fnix}{ref_suffix}\">↩{superscript}</a>",
+1551|        )?;
+1552|    }
+1553|    Ok(true)
+1554|}
+1555|
+1556|fn tagfilter(literal: &str) -> bool {
+1557|    let bytes = literal.as_bytes();
+1558|
+1559|    static TAGFILTER_BLACKLIST: [&str; 9] = [
+1560|        "title",
+1561|        "textarea",
+1562|        "style",
+1563|        "xmp",
+1564|        "iframe",
+1565|        "noembed",
+1566|        "noframes",
+1567|        "script",
+1568|        "plaintext",
+1569|    ];
+1570|
+1571|    if bytes.len() < 3 || bytes[0] != b'<' {
+1572|        return false;
+1573|    }
+1574|
+1575|    let mut i = 1;
+1576|    if bytes[i] == b'/' {
+1577|        i += 1;
+1578|    }
+1579|
+1580|    let lc = literal[i..].to_lowercase();
+1581|    for t in TAGFILTER_BLACKLIST.iter() {
+1582|        if lc.starts_with(t) {
+1583|            let j = i + t.len();
+1584|            let Some(&b) = bytes.get(j) else {
+1585|                return false;
+1586|            };
+1587|            return isspace(b) || b == b'>' || (b == b'/' && bytes.get(j + 1) == Some(&b'>'));
+1588|        }
+1589|    }
+1590|
+1591|    false
+1592|}
+1593|
+1594|fn tagfilter_block(output: &mut dyn Write, buffer: &str) -> fmt::Result {
+1595|    let bytes = buffer.as_bytes();
+1596|    let matcher = jetscii::bytes!(b'<');
+1597|
+1598|    let mut offset = 0;
+1599|    while let Some(i) = matcher.find(&bytes[offset..]) {
+1600|        output.write_str(&buffer[offset..offset + i])?;
+1601|        if tagfilter(&buffer[offset + i..]) {
+1602|            output.write_str("&lt;")?;
+1603|        } else {
+1604|            output.write_str("<")?;
+1605|        }
+1606|        offset += i + 1;
+1607|    }
+1608|    output.write_str(&buffer[offset..])?;
+1609|    Ok(())
+1610|}
+1611|
+1612|/// Check if the input would be considered a dangerous url
+1613|pub fn dangerous_url(input: &str) -> bool {
+1614|    scanners::dangerous_url(input).is_some()
+1615|}
+1616|
+1617|/// Writes buffer to output, escaping anything that could be interpreted as an
+1618|/// HTML tag.
+1619|///
+1620|/// Namely:
+1621|///
+1622|/// * U+0022 QUOTATION MARK " is rendered as &quot;
+1623|/// * U+0026 AMPERSAND & is rendered as &amp;
+1624|/// * U+003C LESS-THAN SIGN < is rendered as &lt;
+1625|/// * U+003E GREATER-THAN SIGN > is rendered as &gt;
+1626|/// * Everything else is passed through unchanged.
+1627|///
+1628|/// Note that this is appropriate and sufficient for free text, but not for
+1629|/// URLs in attributes.  See escape_href.
+1630|pub fn escape(output: &mut dyn Write, buffer: &str) -> fmt::Result {
+1631|    let bytes = buffer.as_bytes();
+1632|    let matcher = jetscii::bytes!(b'"', b'&', b'<', b'>', b'\0');
+1633|
+1634|    let mut offset = 0;
+1635|    while let Some(i) = matcher.find(&bytes[offset..]) {
+1636|        let esc: &str = match bytes[offset + i] {
+1637|            b'"' => "&quot;",
+1638|            b'&' => "&amp;",
+1639|            b'<' => "&lt;",
+1640|            b'>' => "&gt;",
+1641|            b'\0' => "\u{fffd}",
+1642|            _ => unreachable!(),
+1643|        };
+1644|        output.write_str(&buffer[offset..offset + i])?;
+1645|        output.write_str(esc)?;
+1646|        offset += i + 1;
+1647|    }
+1648|    output.write_str(&buffer[offset..])?;
+1649|    Ok(())
+1650|}
+1651|
+1652|/// Writes buffer to output, escaping in a manner appropriate for URLs in HTML
+1653|/// attributes.
+1654|///
+1655|/// Namely:
+1656|///
+1657|/// * U+0026 AMPERSAND & is rendered as &amp;
+1658|/// * U+0027 APOSTROPHE ' is rendered as &#x27;
+1659|/// * Alphanumeric and a range of non-URL safe characters.
+1660|///
+1661|/// Note that we leave "%" alone if it is followed by two hexdigits.
+1662|/// See:
+1663|///
+1664|/// <https://github.com/github/cmark-gfm/blob/c32ef78bae851cb83b7ad52d0fbff880acdcd44a/src/houdini_href_e.c#L7-L31>
+1665|///
+1666|/// In other words, if a CommonMark user enters:
+1667|///
+1668|/// ```markdown
+1669|/// [hi](https://ddg.gg/?q=a%20b)
+1670|/// ```
+1671|///
+1672|/// We assume they actually want the query string "?q=a%20b", a search for
+1673|/// the string "a b", rather than "?q=a%2520b", a search for the literal
+1674|/// string "a%20b".
+1675|///
+1676|/// We take some care with the square bracket characters `[` and `]`. We permit
+1677|/// them to be unescaped in the output iff they surround what reasonably appears
+1678|/// to be an IPv6 address in the host part of a URI.  If `relaxed_ipv6` is
+1679|/// `true`, any scheme is permitted for such an address.  Otherwise, only `http`
+1680|/// or `https` are permitted.
+1681|pub fn escape_href(output: &mut dyn Write, buffer: &str, relaxed_ipv6: bool) -> fmt::Result {
+1682|    const HREF_SAFE: [bool; 256] = character_set!(
+1683|        b"-_.+!*(),#@?=;:/,+$~",
+1684|        b"abcdefghijklmnopqrstuvwxyz",
+1685|        b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+1686|    );
+1687|
+1688|    let bytes = buffer.as_bytes();
+1689|    let size = buffer.len();
+1690|    let mut i = 0;
+1691|
+1692|    let possible_ipv6_url_end = if relaxed_ipv6 {
+1693|        scanners::ipv6_relaxed_url_start(buffer)
+1694|    } else {
+1695|        scanners::ipv6_url_start(buffer)
+1696|    };
+1697|    if let Some(ipv6_url_end) = possible_ipv6_url_end {
+1698|        output.write_str(&buffer[0..ipv6_url_end])?;
+1699|        i = ipv6_url_end;
+1700|    }
+1701|
+1702|    while i < size {
+1703|        let org = i;
+1704|        while i < size && HREF_SAFE[bytes[i] as usize] {
+1705|            i += 1;
+1706|        }
+1707|
+1708|        if i > org {
+1709|            output.write_str(&buffer[org..i])?;
+1710|        }
+1711|
+1712|        if i >= size {
+1713|            break;
+1714|        }
+1715|
+1716|        match bytes[i] {
+1717|            b'&' => {
+1718|                output.write_str("&amp;")?;
+1719|            }
+1720|            b'\'' => {
+1721|                output.write_str("&#x27;")?;
+1722|            }
+1723|            b'%' => {
+1724|                if bytes.get(i + 1).is_some_and(|b| b.is_ascii_hexdigit())
+1725|                    && bytes.get(i + 2).is_some_and(|b| b.is_ascii_hexdigit())
+1726|                {
+1727|                    output.write_str(&buffer[i..=i + 2])?;
+1728|                    i += 2;
+1729|                } else {
+1730|                    output.write_str("%25")?;
+1731|                }
+1732|            }
+1733|            0 => {
+1734|                // U+FFFD REPLACEMENT CHARACTER
+1735|                output.write_str("%EF%BF%BD")?;
+1736|            }
+1737|            _ => write!(output, "%{:02X}", bytes[i])?,
+1738|        }
+1739|
+1740|        i += 1;
+1741|    }
+1742|
+1743|    Ok(())
+1744|}
+1745|
+1746|/// Writes an opening HTML tag, using an iterator to enumerate the attributes.
+1747|/// Note that attribute values are automatically escaped.
+1748|pub fn write_opening_tag<K: AsRef<str>, V: AsRef<str>>(
+1749|    output: &mut dyn Write,
+1750|    tag: &str,
+1751|    attributes: impl IntoIterator<Item = (K, V)>,
+1752|) -> fmt::Result {
+1753|    write!(output, "<{tag}")?;
+1754|    for (attr, val) in attributes {
+1755|        write!(output, " {}=\"", attr.as_ref())?;
+1756|        escape(output, val.as_ref())?;
+1757|        output.write_str("\"")?;
+1758|    }
+1759|    output.write_str(">")?;
+1760|    Ok(())
+1761|}

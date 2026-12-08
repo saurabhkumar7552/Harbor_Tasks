@@ -1,0 +1,61 @@
+    }
+
+    fn try_handle_latex_math(&mut self, startpos: usize) -> Option<Node<'a>> {
+        let open = self.peek_byte()?;
+        if open != b'(' && open != b'[' { return None; }
+        let display = open == b'[';
+        let close_first = if display { b']' } else { b')' };
+        let content_start = self.scanner.pos + 1;
+        let bytes = self.input.as_bytes();
+        let mut i = content_start;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'\\' {
+                if bytes[i+1] == close_first {
+                    if i == content_start { return None; }
+                    let literal = self.input[content_start..i].to_string();
+                    self.scanner.pos = i + 2;
+                    let node = self.make_inline(NodeValue::Math(NodeMath { dollar_math: true, display_math: display, literal }), startpos, i + 1);
+                    return Some(node);
+                } else if bytes[i+1] == b')' || bytes[i+1] == b']' {
+                    return None;
+                } else {
+                    i += 2; continue;
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn handle_entity(&mut self) -> Node<'a> {
+        self.scanner.pos += 1;
+
+        match entity::unescape(&self.input[self.scanner.pos..]) {
+            None => self.make_inline(
+                NodeValue::Text("&".into()),
+                self.scanner.pos - 1,
+                self.scanner.pos - 1,
+            ),
+            Some((entity, len)) => {
+                self.scanner.pos += len;
+                self.make_inline(
+                    NodeValue::Text(entity),
+                    self.scanner.pos - 1 - len,
+                    self.scanner.pos - 1,
+                )
+            }
+        }
+    }
+
+    fn handle_pointy_brace(&mut self, parent_line_offsets: &[usize]) -> Node<'a> {
+        self.scanner.pos += 1;
+
+        #[cfg(feature = "phoenix_heex")]
+        if self.options.extension.phoenix_heex {
+            let scanners = [
+                scanners::phoenix_directive,
+                strings::phoenix_inline_tag,
+                scanners::phoenix_closing_tag,
+            ];
+
+            for scanner in scanners {

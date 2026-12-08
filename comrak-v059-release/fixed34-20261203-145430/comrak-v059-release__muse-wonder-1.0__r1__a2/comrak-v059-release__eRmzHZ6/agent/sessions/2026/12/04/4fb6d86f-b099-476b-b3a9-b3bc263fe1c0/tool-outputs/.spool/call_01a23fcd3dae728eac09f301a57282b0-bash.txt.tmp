@@ -1,0 +1,200 @@
+use std::borrow::Cow;
+use std::cmp::min;
+use std::mem;
+
+use crate::nodes::{Ast, LineColumn, Node, NodeTable, NodeValue, TableAlignment};
+use crate::parser::Parser;
+use crate::scanners;
+use crate::strings::{count_newlines, is_line_end_char, newlines_of, trim_cow};
+
+// Limit to prevent a malicious input from causing a denial of service.
+// See get_num_autocompleted_cells.
+const MAX_AUTOCOMPLETED_CELLS: usize = 500_000;
+
+pub fn try_opening_block<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    let aligns = match &container.data().value {
+        NodeValue::Paragraph => None,
+        NodeValue::Table(nt) => Some(nt.alignments.clone()),
+        _ => return None,
+    };
+
+    match aligns {
+        None => try_opening_header(parser, container, line),
+        Some(ref aligns) => try_opening_row(parser, container, aligns, line),
+    }
+}
+
+fn try_opening_header<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    if container.data().table_visited {
+        return Some((container, false, false));
+    }
+
+    if scanners::table_start(&line[parser.first_nonspace..]).is_none() {
+        return Some((container, false, false));
+    }
+
+    let spoiler = parser.options.extension.spoiler;
+
+    let delimiter_row = match row(&line[parser.first_nonspace..], spoiler) {
+        Some(delimiter_row) => delimiter_row,
+        None => return Some((container, false, true)),
+    };
+
+    let mut container_content = mem::take(&mut container.data_mut().content);
+    let mut header_row = match row(&container_content, spoiler) {
+        Some(header_row) => header_row,
+        None => {
+            mem::swap(&mut container.data_mut().content, &mut container_content);
+            return Some((container, false, true));
+        }
+    };
+
+    if header_row.cells.len() != delimiter_row.cells.len() {
+        mem::swap(&mut container.data_mut().content, &mut container_content);
+        return Some((container, false, true));
+    }
+
+    if header_row.paragraph_offset > 0 {
+        try_inserting_table_header_paragraph(
+            parser,
+            container,
+            &container_content,
+            header_row.paragraph_offset,
+        );
+    }
+
+    let mut alignments = vec![];
+    for cell in delimiter_row.cells {
+        let cell_content = cell.content.as_bytes();
+        let left = !cell_content.is_empty() && cell_content[0] == b':';
+        let right = !cell_content.is_empty() && cell_content[cell_content.len() - 1] == b':';
+        alignments.push(if left && right {
+            TableAlignment::Center
+        } else if left {
+            TableAlignment::Left
+        } else if right {
+            TableAlignment::Right
+        } else {
+            TableAlignment::None
+        });
+    }
+
+    let start = container.data().sourcepos.start;
+    let child = Ast::new(
+        NodeValue::Table(Box::new(NodeTable {
+            alignments,
+            num_columns: header_row.cells.len(),
+            num_rows: 0,
+            num_nonempty_cells: 0,
+        })),
+        start,
+    );
+    let table = parser.arena.alloc(child.into());
+    container.append(table);
+
+    let header = parser.add_child(table, NodeValue::TableRow(true), start.column);
+    {
+        let header_ast = &mut header.data_mut();
+        header_ast.sourcepos.start.line = start.line;
+        header_ast.sourcepos.end = start.column_add(
+            (container_content.len()
+                - newlines_of(&container_content)
+                - 1
+                - header_row.paragraph_offset) as isize,
+        );
+    }
+
+    let mut i = 0;
+
+    while i < header_row.cells.len() {
+        let cell = &mut header_row.cells[i];
+        let ast_cell = parser.add_child(
+            header,
+            NodeValue::TableCell,
+            start.column + cell.start_offset - header_row.paragraph_offset,
+        );
+        let ast = &mut ast_cell.data_mut();
+        ast.sourcepos.start.line = start.line;
+        ast.sourcepos.end =
+            start.column_add((cell.end_offset - header_row.paragraph_offset) as isize);
+        mem::swap(&mut ast.content, cell.content.to_mut());
+        ast.line_offsets.push(
+            start.column + cell.start_offset - 1 + cell.internal_offset
+                - header_row.paragraph_offset,
+        );
+
+        i += 1;
+    }
+
+    mem::swap(&mut container.data_mut().content, &mut container_content);
+
+    let offset = line.len() - newlines_of(line) - parser.offset;
+    parser.advance_offset(line, offset, false);
+
+    adjust_table_counters(table, i, (parser.line_number, offset).into());
+
+    Some((table, true, false))
+}
+
+fn try_opening_row<'a>(
+    parser: &mut Parser<'a, '_, '_>,
+    container: Node<'a>,
+    alignments: &[TableAlignment],
+    line: &str,
+) -> Option<(Node<'a>, bool, bool)> {
+    if parser.blank {
+        return None;
+    }
+
+    if get_num_autocompleted_cells(container) > MAX_AUTOCOMPLETED_CELLS {
+        return None;
+    }
+
+    let sourcepos = container.data().sourcepos;
+    let spoiler = parser.options.extension.spoiler;
+    let mut this_row = row(&line[parser.first_nonspace..], spoiler)?;
+
+    let new_row = parser.add_child(
+        container,
+        NodeValue::TableRow(false),
+        sourcepos.start.column,
+    );
+    new_row.data_mut().sourcepos.end.column = parser.curline_end_col;
+
+    let mut i = 0;
+    let mut last_column = sourcepos.start.column;
+
+    while i < min(alignments.len(), this_row.cells.len()) {
+        let cell = &mut this_row.cells[i];
+        let cell_node = parser.add_child(
+            new_row,
+            NodeValue::TableCell,
+            sourcepos.start.column + cell.start_offset,
+        );
+        let cell_ast = &mut cell_node.data_mut();
+        cell_ast.sourcepos.end.column = sourcepos.start.column + cell.end_offset;
+        mem::swap(&mut cell_ast.content, cell.content.to_mut());
+        cell_ast
+            .line_offsets
+            .push(sourcepos.start.column + cell.start_offset - 1 + cell.internal_offset);
+
+        last_column = cell_ast.sourcepos.end.column;
+
+        i += 1;
+    }
+
+    while i < alignments.len() {
+        parser.add_child(new_row, NodeValue::TableCell, last_column);
+        i += 1;
+    }
+
+    let offset = line.len() - parser.offset - newlines_of(line);
+    parser.advance_offset(line, offset, false);

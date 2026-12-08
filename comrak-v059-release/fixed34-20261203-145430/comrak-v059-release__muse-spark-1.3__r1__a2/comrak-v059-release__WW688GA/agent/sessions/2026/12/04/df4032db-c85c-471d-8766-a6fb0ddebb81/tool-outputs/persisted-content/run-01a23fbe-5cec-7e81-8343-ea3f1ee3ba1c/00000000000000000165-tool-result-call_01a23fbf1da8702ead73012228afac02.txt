@@ -1,0 +1,502 @@
+Read text file `/workspace/repo/src/parser/options.rs`.
+1|//! Configuration for the parser and renderer.  Extensions affect both.
+2|
+3|#[cfg(feature = "bon")]
+4|use bon::Builder;
+5|use std::fmt::{self, Debug, Formatter};
+6|use std::panic::RefUnwindSafe;
+7|use std::str;
+8|use std::sync::Arc;
+9|
+10|use crate::adapters::{HeadingAdapter, SyntaxHighlighterAdapter};
+11|use crate::parser::ResolvedReference;
+12|
+13|#[derive(Default, Debug, Clone)]
+14|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+15|/// Umbrella options struct.
+16|pub struct Options<'c> {
+17|    /// Enable CommonMark extensions.
+18|    pub extension: Extension<'c>,
+19|
+20|    /// Configure parse-time options.
+21|    pub parse: Parse<'c>,
+22|
+23|    /// Configure render-time options.
+24|    pub render: Render,
+25|}
+26|
+27|#[derive(Default, Debug, Clone)]
+28|#[cfg_attr(feature = "bon", derive(Builder))]
+29|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+30|/// Options to select extensions.
+31|pub struct Extension<'c> {
+32|    /// Enables the
+33|    /// [strikethrough extension](https://github.github.com/gfm/#strikethrough-extension-)
+34|    /// from the GFM spec.
+35|    ///
+36|    /// ```rust
+37|    /// # use comrak::{markdown_to_html, Options};
+38|    /// let mut options = Options::default();
+39|    /// options.extension.strikethrough = true;
+40|    /// assert_eq!(markdown_to_html("Hello ~world~ there.\n", &options),
+41|    ///            "<p>Hello <del>world</del> there.</p>\n");
+42|    /// ```
+43|    #[cfg_attr(feature = "bon", builder(default))]
+44|    pub strikethrough: bool,
+45|
+46|    /// Enables the
+47|    /// [tagfilter extension](https://github.github.com/gfm/#disallowed-raw-html-extension-)
+48|    /// from the GFM spec.
+49|    ///
+50|    /// ```rust
+51|    /// # use comrak::{markdown_to_html, Options};
+52|    /// let mut options = Options::default();
+53|    /// options.extension.tagfilter = true;
+54|    /// options.render.r#unsafe = true;
+55|    /// assert_eq!(markdown_to_html("Hello <xmp>.\n\n<xmp>", &options),
+56|    ///            "<p>Hello &lt;xmp>.</p>\n&lt;xmp>\n");
+57|    /// ```
+58|    #[cfg_attr(feature = "bon", builder(default))]
+59|    pub tagfilter: bool,
+60|
+61|    /// Enables the [table extension](https://github.github.com/gfm/#tables-extension-)
+62|    /// from the GFM spec.
+63|    ///
+64|    /// ```rust
+65|    /// # use comrak::{markdown_to_html, Options};
+66|    /// let mut options = Options::default();
+67|    /// options.extension.table = true;
+68|    /// assert_eq!(markdown_to_html("| a | b |\n|---|---|\n| c | d |\n", &options),
+69|    ///            "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n\
+70|    ///             <tbody>\n<tr>\n<td>c</td>\n<td>d</td>\n</tr>\n</tbody>\n</table>\n");
+71|    /// ```
+72|    #[cfg_attr(feature = "bon", builder(default))]
+73|    pub table: bool,
+74|
+75|    /// Enables the [autolink extension](https://github.github.com/gfm/#autolinks-extension-)
+76|    /// from the GFM spec.
+77|    ///
+78|    /// ```rust
+79|    /// # use comrak::{markdown_to_html, Options};
+80|    /// let mut options = Options::default();
+81|    /// options.extension.autolink = true;
+82|    /// assert_eq!(markdown_to_html("Hello www.github.com.\n", &options),
+83|    ///            "<p>Hello <a href=\"http://www.github.com\">www.github.com</a>.</p>\n");
+84|    /// ```
+85|    #[cfg_attr(feature = "bon", builder(default))]
+86|    pub autolink: bool,
+87|
+88|    /// Enables the
+89|    /// [task list items extension](https://github.github.com/gfm/#task-list-items-extension-)
+90|    /// from the GFM spec.
+91|    ///
+92|    /// Note that the spec does not define the precise output, so only the bare essentials are
+93|    /// rendered.
+94|    ///
+95|    /// ```rust
+96|    /// # use comrak::{markdown_to_html, Options};
+97|    /// let mut options = Options::default();
+98|    /// options.extension.tasklist = true;
+99|    /// options.render.r#unsafe = true;
+100|    /// assert_eq!(markdown_to_html("* [x] Done\n* [ ] Not done\n", &options),
+101|    ///            "<ul>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> Done</li>\n\
+102|    ///            <li><input type=\"checkbox\" disabled=\"\" /> Not done</li>\n</ul>\n");
+103|    /// ```
+104|    #[cfg_attr(feature = "bon", builder(default))]
+105|    pub tasklist: bool,
+106|
+107|    /// Enables the superscript Comrak extension.
+108|    ///
+109|    /// ```rust
+110|    /// # use comrak::{markdown_to_html, Options};
+111|    /// let mut options = Options::default();
+112|    /// options.extension.superscript = true;
+113|    /// assert_eq!(markdown_to_html("e = mc^2^.\n", &options),
+114|    ///            "<p>e = mc<sup>2</sup>.</p>\n");
+115|    /// ```
+116|    #[cfg_attr(feature = "bon", builder(default))]
+117|    pub superscript: bool,
+118|
+119|    /// Enables the header IDs Comrak extension.
+120|    ///
+121|    /// ```rust
+122|    /// # use comrak::{markdown_to_html, Options};
+123|    /// let mut options = Options::default();
+124|    /// options.extension.header_ids = Some("user-content-".to_string());
+125|    /// assert_eq!(markdown_to_html("# README\n", &options),
+126|    ///            "<h1><a href=\"#readme\" aria-hidden=\"true\" class=\"anchor\" id=\"user-content-readme\"></a>README</h1>\n");
+127|    /// ```
+128|    pub header_ids: Option<String>,
+129|
+130|    /// Enables the footnotes extension per `cmark-gfm`.
+131|    ///
+132|    /// For usage, see `src/tests.rs`.  The extension is modelled after
+133|    /// [Kramdown](https://kramdown.gettalong.org/syntax.html#footnotes).
+134|    ///
+135|    /// ```rust
+136|    /// # use comrak::{markdown_to_html, Options};
+137|    /// let mut options = Options::default();
+138|    /// options.extension.footnotes = true;
+139|    /// assert_eq!(markdown_to_html("Hi[^x].\n\n[^x]: A greeting.\n", &options),
+140|    ///            "<p>Hi<sup class=\"footnote-ref\"><a href=\"#fn-x\" id=\"fnref-x\" data-footnote-ref>1</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-x\">\n<p>A greeting. <a href=\"#fnref-x\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n");
+141|    /// ```
+142|    #[cfg_attr(feature = "bon", builder(default))]
+143|    pub footnotes: bool,
+144|
+145|    /// Enables the inline footnotes extension.
+146|    ///
+147|    /// Allows inline footnote syntax `^[content]` where the content can include
+148|    /// inline markup. Inline footnotes are automatically converted to regular
+149|    /// footnotes with auto-generated names and share the same numbering sequence.
+150|    ///
+151|    /// Requires `footnotes` to be enabled as well.
+152|    ///
+153|    /// ```rust
+154|    /// # use comrak::{markdown_to_html, Options};
+155|    /// let mut options = Options::default();
+156|    /// options.extension.footnotes = true;
+157|    /// options.extension.inline_footnotes = true;
+158|    /// assert_eq!(markdown_to_html("Hi^[An inline note].\n", &options),
+159|    ///            "<p>Hi<sup class=\"footnote-ref\"><a href=\"#fn-__inline_1\" id=\"fnref-__inline_1\" data-footnote-ref>1</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-__inline_1\">\n<p>An inline note <a href=\"#fnref-__inline_1\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n");
+160|    /// ```
+161|    #[cfg_attr(feature = "bon", builder(default))]
+162|    pub inline_footnotes: bool,
+163|
+164|    /// Enables the description lists extension.
+165|    ///
+166|    /// Each term must be defined in one paragraph, followed by a blank line,
+167|    /// and then by the details.  Details begins with a colon.
+168|    ///
+169|    /// Not (yet) compatible with render.sourcepos.
+170|    ///
+171|    /// ```markdown
+172|    /// First term
+173|    ///
+174|    /// : Details for the **first term**
+175|    ///
+176|    /// Second term
+177|    ///
+178|    /// : Details for the **second term**
+179|    ///
+180|    ///     More details in second paragraph.
+181|    /// ```
+182|    ///
+183|    /// ```rust
+184|    /// # use comrak::{markdown_to_html, Options};
+185|    /// let mut options = Options::default();
+186|    /// options.extension.description_lists = true;
+187|    /// assert_eq!(markdown_to_html("Term\n\n: Definition", &options),
+188|    ///            "<dl>\n<dt>Term</dt>\n<dd>\n<p>Definition</p>\n</dd>\n</dl>\n");
+189|    /// ```
+190|    #[cfg_attr(feature = "bon", builder(default))]
+191|    pub description_lists: bool,
+192|
+193|    /// Enables the front matter extension.
+194|    ///
+195|    /// Front matter, which begins with the delimiter string at the beginning of the file and ends
+196|    /// at the end of the next line that contains only the delimiter, is passed through unchanged
+197|    /// in markdown output and omitted from HTML output.
+198|    ///
+199|    /// ```markdown
+200|    /// ---
+201|    /// layout: post
+202|    /// title: Formatting Markdown with Comrak
+203|    /// ---
+204|    ///
+205|    /// # Shorter Title
+206|    ///
+207|    /// etc.
+208|    /// ```
+209|    ///
+210|    /// ```rust
+211|    /// # use comrak::{markdown_to_html, Options};
+212|    /// let mut options = Options::default();
+213|    /// options.extension.front_matter_delimiter = Some("---".to_owned());
+214|    /// assert_eq!(
+215|    ///     markdown_to_html("---\nlayout: post\n---\nText\n", &options),
+216|    ///     markdown_to_html("Text\n", &Options::default()));
+217|    /// ```
+218|    ///
+219|    /// ```rust
+220|    /// # use comrak::{format_commonmark, Arena, Options};
+221|    /// use comrak::parse_document;
+222|    /// let mut options = Options::default();
+223|    /// options.extension.front_matter_delimiter = Some("---".to_owned());
+224|    /// let arena = Arena::new();
+225|    /// let input = "---\nlayout: post\n---\nText\n";
+226|    /// let root = parse_document(&arena, input, &options);
+227|    /// let mut buf = String::new();
+228|    /// format_commonmark(&root, &options, &mut buf);
+229|    /// assert_eq!(buf, input);
+230|    /// ```
+231|    pub front_matter_delimiter: Option<String>,
+232|
+233|    /// Enables the multiline block quote extension.
+234|    ///
+235|    /// Place `>>>` before and after text to make it into
+236|    /// a block quote.
+237|    ///
+238|    /// ```markdown
+239|    /// Paragraph one
+240|    ///
+241|    /// >>>
+242|    /// Paragraph two
+243|    ///
+244|    /// - one
+245|    /// - two
+246|    /// >>>
+247|    /// ```
+248|    ///
+249|    /// ```rust
+250|    /// # use comrak::{markdown_to_html, Options};
+251|    /// let mut options = Options::default();
+252|    /// options.extension.multiline_block_quotes = true;
+253|    /// assert_eq!(markdown_to_html(">>>\nparagraph\n>>>", &options),
+254|    ///            "<blockquote>\n<p>paragraph</p>\n</blockquote>\n");
+255|    /// ```
+256|    #[cfg_attr(feature = "bon", builder(default))]
+257|    pub multiline_block_quotes: bool,
+258|
+259|    /// Enables GitHub style alerts
+260|    ///
+261|    /// ```md
+262|    /// > [!note]
+263|    /// > Something of note
+264|    /// ```
+265|    ///
+266|    /// ```rust
+267|    /// # use comrak::{markdown_to_html, Options};
+268|    /// let mut options = Options::default();
+269|    /// options.extension.alerts = true;
+270|    /// assert_eq!(markdown_to_html("> [!note]\n> Something of note", &options),
+271|    ///            "<div class=\"markdown-alert markdown-alert-note\">\n<p class=\"markdown-alert-title\">Note</p>\n<p>Something of note</p>\n</div>\n");
+272|    /// ```
+273|    #[cfg_attr(feature = "bon", builder(default))]
+274|    pub alerts: bool,
+275|
+276|    /// Enables math using dollar syntax.
+277|    ///
+278|    /// ```markdown
+279|    /// Inline math $1 + 2$ and display math $$x + y$$
+280|    ///
+281|    /// $$
+282|    /// x^2
+283|    /// $$
+284|    /// ```
+285|    ///
+286|    /// ```rust
+287|    /// # use comrak::{markdown_to_html, Options};
+288|    /// let mut options = Options::default();
+289|    /// options.extension.math_dollars = true;
+290|    /// assert_eq!(markdown_to_html("$1 + 2$ and $$x = y$$", &options),
+291|    ///            "<p><span data-math-style=\"inline\">1 + 2</span> and <span data-math-style=\"display\">x = y</span></p>\n");
+292|    /// assert_eq!(markdown_to_html("$$\nx^2\n$$\n", &options),
+293|    ///            "<p><span data-math-style=\"display\">\nx^2\n</span></p>\n");
+294|    /// ```
+295|    #[cfg_attr(feature = "bon", builder(default))]
+296|    pub math_dollars: bool,
+297|
+298|    /// Enables math using code syntax.
+299|    ///
+300|    /// ````markdown
+301|    /// Inline math $`1 + 2`$
+302|    ///
+303|    /// ```math
+304|    /// x^2
+305|    /// ```
+306|    /// ````
+307|    ///
+308|    /// ```rust
+309|    /// # use comrak::{markdown_to_html, Options};
+310|    /// let mut options = Options::default();
+311|    /// options.extension.math_code = true;
+312|    /// assert_eq!(markdown_to_html("$`1 + 2`$", &options),
+313|    ///            "<p><code data-math-style=\"inline\">1 + 2</code></p>\n");
+314|    /// assert_eq!(markdown_to_html("```math\nx^2\n```\n", &options),
+315|    ///            "<pre><code class=\"language-math\" data-math-style=\"display\">x^2\n</code></pre>\n");
+316|    /// ```
+317|    #[cfg_attr(feature = "bon", builder(default))]
+318|    pub math_code: bool,
+319|
+320|    #[cfg(feature = "shortcodes")]
+321|    #[cfg_attr(docsrs, doc(cfg(feature = "shortcodes")))]
+322|    /// Phrases wrapped inside of ':' blocks will be replaced with emojis.
+323|    ///
+324|    /// ```rust
+325|    /// # use comrak::{markdown_to_html, Options};
+326|    /// let mut options = Options::default();
+327|    /// assert_eq!(markdown_to_html("Happy Friday! :smile:", &options),
+328|    ///            "<p>Happy Friday! :smile:</p>\n");
+329|    ///
+330|    /// options.extension.shortcodes = true;
+331|    /// assert_eq!(markdown_to_html("Happy Friday! :smile:", &options),
+332|    ///            "<p>Happy Friday! 😄</p>\n");
+333|    /// ```
+334|    #[cfg_attr(feature = "bon", builder(default))]
+335|    pub shortcodes: bool,
+336|
+337|    /// Enables wikilinks using title after pipe syntax
+338|    ///
+339|    /// ````markdown
+340|    /// [[url|link label]]
+341|    /// ````
+342|    ///
+343|    /// When both this option and [`wikilinks_title_before_pipe`][0] are enabled, this option takes
+344|    /// precedence.
+345|    ///
+346|    /// [0]: Self::wikilinks_title_before_pipe
+347|    ///
+348|    /// ```rust
+349|    /// # use comrak::{markdown_to_html, Options};
+350|    /// let mut options = Options::default();
+351|    /// options.extension.wikilinks_title_after_pipe = true;
+352|    /// assert_eq!(markdown_to_html("[[url|link label]]", &options),
+353|    ///            "<p><a href=\"url\" data-wikilink=\"true\">link label</a></p>\n");
+354|    /// ```
+355|    #[cfg_attr(feature = "bon", builder(default))]
+356|    pub wikilinks_title_after_pipe: bool,
+357|
+358|    /// Enables wikilinks using title before pipe syntax
+359|    ///
+360|    /// ````markdown
+361|    /// [[link label|url]]
+362|    /// ````
+363|    /// When both this option and [`wikilinks_title_after_pipe`][0] are enabled,
+364|    /// [`wikilinks_title_after_pipe`][0] takes precedence.
+365|    ///
+366|    /// [0]: Self::wikilinks_title_after_pipe
+367|    ///
+368|    /// ```rust
+369|    /// # use comrak::{markdown_to_html, Options};
+370|    /// let mut options = Options::default();
+371|    /// options.extension.wikilinks_title_before_pipe = true;
+372|    /// assert_eq!(markdown_to_html("[[link label|url]]", &options),
+373|    ///            "<p><a href=\"url\" data-wikilink=\"true\">link label</a></p>\n");
+374|    /// ```
+375|    #[cfg_attr(feature = "bon", builder(default))]
+376|    pub wikilinks_title_before_pipe: bool,
+377|
+378|    /// Enables underlines using double underscores
+379|    ///
+380|    /// ```md
+381|    /// __underlined text__
+382|    /// ```
+383|    ///
+384|    /// ```rust
+385|    /// # use comrak::{markdown_to_html, Options};
+386|    /// let mut options = Options::default();
+387|    /// options.extension.underline = true;
+388|    ///
+389|    /// assert_eq!(markdown_to_html("__underlined text__", &options),
+390|    ///            "<p><u>underlined text</u></p>\n");
+391|    /// ```
+392|    #[cfg_attr(feature = "bon", builder(default))]
+393|    pub underline: bool,
+394|
+395|    /// Enables subscript text using single tildes.
+396|    ///
+397|    /// If the strikethrough option is also enabled, this overrides the single
+398|    /// tilde case to output subscript text.
+399|    ///
+400|    /// ```md
+401|    /// H~2~O
+402|    /// ```
+403|    ///
+404|    /// ```rust
+405|    /// # use comrak::{markdown_to_html, Options};
+406|    /// let mut options = Options::default();
+407|    /// options.extension.subscript = true;
+408|    ///
+409|    /// assert_eq!(markdown_to_html("H~2~O", &options),
+410|    ///            "<p>H<sub>2</sub>O</p>\n");
+411|    /// ```
+412|    #[cfg_attr(feature = "bon", builder(default))]
+413|    pub subscript: bool,
+414|
+415|    /// Enables spoilers using double vertical bars
+416|    ///
+417|    /// ```md
+418|    /// Darth Vader is ||Luke's father||
+419|    /// ```
+420|    ///
+421|    /// ```rust
+422|    /// # use comrak::{markdown_to_html, Options};
+423|    /// let mut options = Options::default();
+424|    /// options.extension.spoiler = true;
+425|    ///
+426|    /// assert_eq!(markdown_to_html("Darth Vader is ||Luke's father||", &options),
+427|    ///            "<p>Darth Vader is <span class=\"spoiler\">Luke's father</span></p>\n");
+428|    /// ```
+429|    #[cfg_attr(feature = "bon", builder(default))]
+430|    pub spoiler: bool,
+431|
+432|    /// Requires at least one space after a `>` character to generate a blockquote,
+433|    /// and restarts blockquote nesting across unique lines of input
+434|    ///
+435|    /// ```md
+436|    /// >implying implications
+437|    ///
+438|    /// > one
+439|    /// > > two
+440|    /// > three
+441|    /// ```
+442|    ///
+443|    /// ```rust
+444|    /// # use comrak::{markdown_to_html, Options};
+445|    /// let mut options = Options::default();
+446|    /// options.extension.greentext = true;
+447|    ///
+448|    /// assert_eq!(markdown_to_html(">implying implications", &options),
+449|    ///            "<p>&gt;implying implications</p>\n");
+450|    ///
+451|    /// assert_eq!(markdown_to_html("> one\n> > two\n> three", &options),
+452|    ///            concat!(
+453|    ///             "<blockquote>\n",
+454|    ///             "<p>one</p>\n",
+455|    ///             "<blockquote>\n<p>two</p>\n</blockquote>\n",
+456|    ///             "<p>three</p>\n",
+457|    ///             "</blockquote>\n"));
+458|    /// ```
+459|    #[cfg_attr(feature = "bon", builder(default))]
+460|    pub greentext: bool,
+461|
+462|    /// Wraps embedded image URLs using a function or custom trait object.
+463|    ///
+464|    /// ```rust
+465|    /// # use std::sync::Arc;
+466|    /// # use comrak::{markdown_to_html, Options};
+467|    /// let mut options = Options::default();
+468|    ///
+469|    /// options.extension.image_url_rewriter = Some(Arc::new(
+470|    ///     |url: &str| format!("https://safe.example.com?url={}", url)
+471|    /// ));
+472|    ///
+473|    /// assert_eq!(markdown_to_html("![](http://unsafe.example.com/bad.png)", &options),
+474|    ///            "<p><img src=\"https://safe.example.com?url=http://unsafe.example.com/bad.png\" alt=\"\" /></p>\n");
+475|    /// ```
+476|    #[cfg_attr(feature = "arbitrary", arbitrary(value = None))]
+477|    pub image_url_rewriter: Option<Arc<dyn URLRewriter + 'c>>,
+478|
+479|    /// Wraps link URLs using a function or custom trait object.
+480|    ///
+481|    /// ```rust
+482|    /// # use std::sync::Arc;
+483|    /// # use comrak::{markdown_to_html, Options};
+484|    /// let mut options = Options::default();
+485|    ///
+486|    /// options.extension.link_url_rewriter = Some(Arc::new(
+487|    ///     |url: &str| format!("https://safe.example.com/norefer?url={}", url)
+488|    /// ));
+489|    ///
+490|    /// assert_eq!(markdown_to_html("[my link](http://unsafe.example.com/bad)", &options),
+491|    ///            "<p><a href=\"https://safe.example.com/norefer?url=http://unsafe.example.com/bad\">my link</a></p>\n");
+492|    /// ```
+493|    #[cfg_attr(feature = "arbitrary", arbitrary(value = None))]
+494|    pub link_url_rewriter: Option<Arc<dyn URLRewriter + 'c>>,
+495|
+496|    /// Recognizes many emphasis that appear in CJK contexts but are not recognized by plain CommonMark.
+497|    ///
+498|    /// ```md
+499|    /// **この文は重要です。**但这句话并不重要。
+500|    /// ```
+(more lines below)

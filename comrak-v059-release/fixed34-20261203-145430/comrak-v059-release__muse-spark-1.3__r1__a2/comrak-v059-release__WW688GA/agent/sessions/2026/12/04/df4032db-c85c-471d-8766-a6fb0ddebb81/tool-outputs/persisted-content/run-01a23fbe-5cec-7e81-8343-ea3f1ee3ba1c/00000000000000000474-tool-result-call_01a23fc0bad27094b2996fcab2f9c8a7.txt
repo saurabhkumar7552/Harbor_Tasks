@@ -1,0 +1,333 @@
+Read text file `/workspace/repo/src/parser/inlines.rs`.
+(63 line(s) above)
+64|impl<'a, 'r, 'o, 'd, 'c, 'p> Subject<'a, 'r, 'o, 'd, 'c, 'p> {
+65|    pub fn new(
+66|        arena: &'a Arena<'a>,
+67|        options: &'o Options<'c>,
+68|        input: String,
+69|        line: usize,
+70|        refmap: &'r mut RefMap,
+71|        footnote_defs: &'p mut FootnoteDefs<'a>,
+72|        delimiter_arena: &'d typed_arena::Arena<Delimiter<'a, 'd>>,
+73|        inline_footnote_depth: usize,
+74|    ) -> Self {
+75|        let mut s = Subject {
+76|            arena,
+77|            options,
+78|            input,
+79|            line,
+80|            scanner: Scanner::new(),
+81|            column_offset: 0,
+82|            line_offset: 0,
+83|            inline_footnote_depth,
+84|            flags: HtmlSkipFlags::default(),
+85|            refmap,
+86|            footnote_defs,
+87|            delimiter_arena,
+88|            last_delimiter: None,
+89|            brackets: SmallVec::new(),
+90|            within_brackets: false,
+91|            backticks: [0; MAXBACKTICKS + 1],
+92|            scanned_for_backticks: false,
+93|            no_link_openers: true,
+94|            special_char_bytes: [false; 256],
+95|            skip_char_bytes: [false; 256],
+96|            emph_delim_bytes: [false; 256],
+97|        };
+98|        for &b in b"\n\r_*\"`\\&<[]!$" {
+99|            s.special_char_bytes[b as usize] = true;
+100|        }
+101|        if options.parse.smart {
+102|            for &b in b"\"'.-" {
+103|                s.special_char_bytes[b as usize] = true;
+104|            }
+105|        }
+106|        if options.extension.autolink {
+107|            s.special_char_bytes[b':' as usize] = true;
+108|            s.special_char_bytes[b'w' as usize] = true;
+109|        }
+110|        if options.extension.strikethrough || options.extension.subscript {
+111|            s.special_char_bytes[b'~' as usize] = true;
+112|            s.skip_char_bytes[b'~' as usize] = true;
+113|            s.emph_delim_bytes[b'~' as usize] = true;
+114|        }
+115|        if options.extension.highlight {
+116|            s.special_char_bytes[b'=' as usize] = true;
+117|            s.skip_char_bytes[b'=' as usize] = true;
+118|            s.emph_delim_bytes[b'=' as usize] = true;
+119|        }
+120|        if options.extension.superscript || options.extension.inline_footnotes {
+121|            s.special_char_bytes[b'^' as usize] = true;
+122|        }
+123|        if options.extension.superscript {
+124|            s.emph_delim_bytes[b'^' as usize] = true;
+125|        }
+126|        #[cfg(feature = "shortcodes")]
+127|        if options.extension.shortcodes {
+128|            s.special_char_bytes[b':' as usize] = true;
+129|        }
+130|        if options.extension.underline {
+131|            s.special_char_bytes[b'_' as usize] = true;
+132|        }
+133|        if options.extension.spoiler {
+134|            s.special_char_bytes[b'|' as usize] = true;
+135|            s.emph_delim_bytes[b'|' as usize] = true;
+136|        }
+137|        #[cfg(feature = "phoenix_heex")]
+138|        if options.extension.phoenix_heex {
+139|            s.special_char_bytes[b'{' as usize] = true;
+140|            s.special_char_bytes[b'<' as usize] = true;
+141|        }
+142|        for &b in b"*_" {
+143|            s.emph_delim_bytes[b as usize] = true;
+144|        }
+145|        s
+146|    }
+147|
+148|    //////////////////
+149|    // Constructors //
+150|    //////////////////
+151|
+152|    fn make_inline(&self, value: NodeValue, start_column: usize, end_column: usize) -> Node<'a> {
+153|        let start_column =
+154|            start_column as isize + 1 + self.column_offset + self.line_offset as isize;
+155|        let end_column = end_column as isize + 1 + self.column_offset + self.line_offset as isize;
+156|
+157|        let ast = Ast {
+158|            value,
+159|            content: String::new(),
+160|            sourcepos: (
+161|                self.line,
+162|                usize::try_from(start_column).unwrap(),
+163|                self.line,
+164|                usize::try_from(end_column).unwrap(),
+165|            )
+166|                .into(),
+167|            open: false,
+168|            last_line_blank: false,
+169|            table_visited: false,
+170|            line_offsets: Vec::new(),
+171|        };
+172|        self.arena.alloc(ast.into())
+173|    }
+174|
+175|    fn make_autolink(
+176|        &self,
+177|        url: &str,
+178|        kind: AutolinkType,
+179|        start_column: usize,
+180|        end_column: usize,
+181|    ) -> Node<'a> {
+182|        let inl = self.make_inline(
+183|            NodeValue::Link(Box::new(NodeLink {
+184|                url: strings::clean_autolink(url, kind).into(),
+185|                title: String::new(),
+186|            })),
+187|            start_column,
+188|            end_column,
+189|        );
+190|        inl.append(self.make_inline(
+191|            NodeValue::Text(entity::unescape_html(url).into_owned().into()),
+192|            start_column + 1,
+193|            end_column - 1,
+194|        ));
+195|        inl
+196|    }
+197|
+198|    /////////////
+199|    // Parsers //
+200|    /////////////
+201|
+202|    pub fn parse_inline(&mut self, node: Node<'a>, ast: &mut Ast) -> bool {
+203|        let Some(b) = self.peek_byte() else {
+204|            return false;
+205|        };
+206|
+207|        let adjusted_line = self.line - ast.sourcepos.start.line;
+208|        self.line_offset = ast.line_offsets[adjusted_line];
+209|
+210|        let new_inl: Option<Node<'a>> = match b {
+211|            b'\r' | b'\n' => Some(self.handle_newline()),
+212|            b'`' => Some(self.handle_backticks(&ast.line_offsets)),
+213|            b'=' if self.options.extension.highlight => Some(self.handle_delim(b'=')),
+214|            b'\\' => Some(self.handle_backslash()),
+215|            b'&' => Some(self.handle_entity()),
+216|            b'<' => Some(self.handle_pointy_brace(&ast.line_offsets)),
+217|            #[cfg(feature = "phoenix_heex")]
+218|            b'{' => {
+219|                let mut res = None;
+220|
+221|                if self.options.extension.phoenix_heex {
+222|                    res = self.handle_heex_inline_expression(&ast.line_offsets);
+223|                }
+224|
+225|                if res.is_none() {
+226|                    self.scanner.pos += 1;
+227|                    res = Some(self.make_inline(
+228|                        NodeValue::Text("{".into()),
+229|                        self.scanner.pos - 1,
+230|                        self.scanner.pos - 1,
+231|                    ));
+232|                }
+233|
+234|                res
+235|            }
+236|            b':' => {
+237|                let mut res = None;
+238|
+239|                if self.options.extension.autolink {
+240|                    res = self.handle_autolink_with(node, autolink::url_match);
+241|                }
+242|
+243|                #[cfg(feature = "shortcodes")]
+244|                if res.is_none() && self.options.extension.shortcodes {
+245|                    res = self.handle_shortcodes_colon();
+246|                }
+247|
+248|                if res.is_none() {
+249|                    self.scanner.pos += 1;
+250|                    res = Some(self.make_inline(
+251|                        NodeValue::Text(":".into()),
+252|                        self.scanner.pos - 1,
+253|                        self.scanner.pos - 1,
+254|                    ));
+255|                }
+256|
+257|                res
+258|            }
+259|            b'w' if self.options.extension.autolink => {
+260|                match self.handle_autolink_with(node, autolink::www_match) {
+261|                    Some(inl) => Some(inl),
+262|                    None => {
+263|                        self.scanner.pos += 1;
+264|                        Some(self.make_inline(
+265|                            NodeValue::Text("w".into()),
+266|                            self.scanner.pos - 1,
+267|                            self.scanner.pos - 1,
+268|                        ))
+269|                    }
+270|                }
+271|            }
+272|            b'*' | b'_' | b'\'' | b'"' => Some(self.handle_delim(b)),
+273|            b'-' => Some(self.handle_hyphen()),
+274|            b'.' => Some(self.handle_period()),
+275|            b'[' => {
+276|                self.scanner.pos += 1;
+277|
+278|                let mut wikilink_inl = None;
+279|
+280|                if self.options.extension.wikilinks().is_some()
+281|                    && !self.within_brackets
+282|                    && self.peek_byte() == Some(b'[')
+283|                {
+284|                    wikilink_inl = self.handle_wikilink();
+285|                }
+286|
+287|                if wikilink_inl.is_none() {
+288|                    let inl = self.make_inline(
+289|                        NodeValue::Text("[".into()),
+290|                        self.scanner.pos - 1,
+291|                        self.scanner.pos - 1,
+292|                    );
+293|                    self.push_bracket(false, inl);
+294|                    self.within_brackets = true;
+295|
+296|                    Some(inl)
+297|                } else {
+298|                    wikilink_inl
+299|                }
+300|            }
+301|            b']' => {
+302|                self.within_brackets = false;
+303|                self.handle_close_bracket()
+304|            }
+305|            b'!' => {
+306|                self.scanner.pos += 1;
+307|                if self.peek_byte() == Some(b'[') && self.peek_byte_n(1) != Some(b'^') {
+308|                    self.scanner.pos += 1;
+309|                    let inl = self.make_inline(
+310|                        NodeValue::Text("![".into()),
+311|                        self.scanner.pos - 2,
+312|                        self.scanner.pos - 1,
+313|                    );
+314|                    self.push_bracket(true, inl);
+315|                    self.within_brackets = true;
+316|                    Some(inl)
+317|                } else {
+318|                    Some(self.make_inline(
+319|                        NodeValue::Text("!".into()),
+320|                        self.scanner.pos - 1,
+321|                        self.scanner.pos - 1,
+322|                    ))
+323|                }
+324|            }
+325|            b'~' if self.options.extension.strikethrough || self.options.extension.subscript => {
+326|                Some(self.handle_delim(b'~'))
+327|            }
+328|            b'^' => {
+329|                // Check for inline footnote first
+330|                if self.options.extension.footnotes
+331|                    && self.options.extension.inline_footnotes
+332|                    && self.inline_footnote_depth < MAX_INLINE_FOOTNOTE_DEPTH
+333|                    && self.peek_byte_n(1) == Some(b'[')
+334|                {
+335|                    self.handle_inline_footnote()
+336|                } else if self.options.extension.superscript && !self.within_brackets {
+337|                    Some(self.handle_delim(b'^'))
+338|                } else {
+339|                    // Just regular text
+340|                    self.scanner.pos += 1;
+341|                    Some(self.make_inline(
+342|                        NodeValue::Text("^".into()),
+343|                        self.scanner.pos - 1,
+344|                        self.scanner.pos - 1,
+345|                    ))
+346|                }
+347|            }
+348|            b'$' => Some(self.handle_dollars(&ast.line_offsets)),
+349|            b'|' if self.options.extension.spoiler => Some(self.handle_delim(b'|')),
+350|            _ => {
+351|                let mut endpos = self.find_special_char();
+352|                let startpos = self.scanner.pos;
+353|                self.scanner.pos = endpos;
+354|
+355|                let mut contents: Cow<str> = if endpos == self.input.len() {
+356|                    let mut contents = mem::take(&mut self.input);
+357|                    strings::remove_from_start(&mut contents, startpos);
+358|                    contents.into()
+359|                } else {
+360|                    self.input[startpos..endpos].into()
+361|                };
+362|
+363|                if self.peek_byte().is_some_and(strings::is_line_end_char) {
+364|                    let size_before = contents.len();
+365|                    strings::rtrim_cow(&mut contents);
+366|                    endpos -= size_before - contents.len();
+367|                }
+368|
+369|                // Don't create empty text nodes - this can happen after trimming trailing
+370|                // whitespace, is useless, and would cause sourcepos underflow in endpos - 1.
+371|                if !contents.is_empty() {
+372|                    Some(self.make_inline(
+373|                        NodeValue::Text(contents.into_owned().into()),
+374|                        startpos,
+375|                        endpos - 1,
+376|                    ))
+377|                } else {
+378|                    None
+379|                }
+380|            }
+381|        };
+382|
+383|        if let Some(inl) = new_inl {
+384|            node.append(inl);
+385|        }
+386|
+387|        true
+388|    }
+389|
+390|    fn handle_newline(&mut self) -> Node<'a> {
+391|        let nlpos = self.scanner.pos;
+392|        if self.peek_byte() == Some(b'\r') {
+393|            self.scanner.pos += 1;
+(more lines below)

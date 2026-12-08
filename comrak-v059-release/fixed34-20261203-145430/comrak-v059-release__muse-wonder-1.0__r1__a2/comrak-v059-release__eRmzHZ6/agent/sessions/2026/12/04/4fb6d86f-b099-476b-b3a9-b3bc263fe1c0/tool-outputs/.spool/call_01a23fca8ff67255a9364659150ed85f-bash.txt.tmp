@@ -1,0 +1,127 @@
+        }
+    }
+
+    fn parse_code_block_prefix(
+        &mut self,
+        line: &str,
+        container: Node<'a>,
+        ast: &mut Ast,
+    ) -> Option<bool> {
+        let (fenced, fence_char, fence_length, fence_offset) = match ast.value {
+            NodeValue::CodeBlock(ref ncb) => (
+                ncb.fenced,
+                ncb.fence_char,
+                ncb.fence_length,
+                ncb.fence_offset,
+            ),
+            _ => unreachable!(),
+        };
+
+        if !fenced {
+            if self.indent >= CODE_INDENT {
+                self.advance_offset(line, CODE_INDENT, true);
+                return Some(true);
+            } else if self.blank {
+                let offset = self.first_nonspace - self.offset;
+                self.advance_offset(line, offset, false);
+                return Some(true);
+            }
+            return Some(false);
+        }
+
+        let bytes = line.as_bytes();
+        let matched = if self.indent <= 3 && bytes.get(self.first_nonspace) == Some(&fence_char) {
+            scanners::close_code_fence(&line[self.first_nonspace..]).unwrap_or(0)
+        } else {
+            0
+        };
+
+        if matched >= fence_length {
+            let NodeValue::CodeBlock(ref mut ncb) = ast.value else {
+                unreachable!();
+            };
+            ncb.closed = true;
+            self.advance_offset(line, matched, false);
+            self.current = self.finalize_borrowed(container, ast).unwrap();
+            return None;
+        }
+
+        let mut i = fence_offset;
+        while i > 0 && byte_matches(bytes, self.offset, strings::is_space_or_tab) {
+            self.advance_offset(line, 1, true);
+            i -= 1;
+        }
+        Some(true)
+    }
+
+    fn parse_html_block_prefix(&self, t: u8) -> bool {
+        match t {
+            1..=5 => true,
+            6 | 7 => !self.blank,
+            _ => unreachable!(),
+        }
+    }
+
+    fn parse_footnote_definition_block_prefix(&mut self, line: &str) -> bool {
+        if self.indent >= 4 {
+            self.advance_offset(line, 4, true);
+            true
+        } else {
+            line == "\n" || line == "\r\n"
+        }
+        let mut title = entity::unescape_html(&line[title_startpos..]);
+        strings::trim_cow(&mut title);
+        let mut title = title.into_owned();
+        strings::unescape(&mut title);
+
+        let na = NodeAlert {
+            alert_type,
+            multiline: fence_length >= 3,
+            fence_length,
+            fence_offset: self.first_nonspace - self.offset,
+            title: if title.is_empty() { None } else { Some(title) },
+        };
+
+        let offset = self.curline_len - self.offset - strings::newlines_of(line);
+        self.advance_offset(line, offset, false);
+
+        *container = self.add_child(
+            container,
+            NodeValue::Alert(Box::new(na)),
+            alert_startpos + 1,
+        );
+
+        true
+    }
+
+    fn detect_alert(&self, line: &str) -> Option<AlertType> {
+        if self.options.extension.alerts && line.as_bytes().get(self.first_nonspace) == Some(&b'>')
+        {
+            scanners::alert_start(&line[self.first_nonspace..])
+        } else {
+            None
+        }
+    }
+
+    fn handle_multiline_blockquote(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+        let Some(matched) = self.detect_multiline_blockquote(line) else {
+            return false;
+        };
+
+        let first_nonspace = self.first_nonspace;
+        let offset = self.offset;
+        let nmbc = NodeMultilineBlockQuote {
+            fence_length: matched,
+            fence_offset: first_nonspace - offset,
+        };
+
+        *container = self.add_child(
+            container,
+            NodeValue::MultilineBlockQuote(nmbc),
+            self.first_nonspace + 1,
+        );
+
+        self.advance_offset(line, first_nonspace + matched - offset, false);
+
+        true
+    }

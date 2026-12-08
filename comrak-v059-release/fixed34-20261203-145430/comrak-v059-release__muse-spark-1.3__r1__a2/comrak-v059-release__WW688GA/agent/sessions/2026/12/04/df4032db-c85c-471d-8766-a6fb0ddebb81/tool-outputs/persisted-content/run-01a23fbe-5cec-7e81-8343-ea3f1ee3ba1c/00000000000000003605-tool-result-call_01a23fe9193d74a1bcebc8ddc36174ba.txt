@@ -1,0 +1,221 @@
+edited
+changed lines: lines 13-128
+--- original
++++ updated
+@@
+-pub(crate) fn process_email_autolinks<'a>(
+-    arena: &'a Arena<'a>,
+-    mut node: Node<'a>,
+-    contents: &mut Cow<'static, str>,
+-    relaxed_autolinks: bool,
+-    sourcepos: &mut Sourcepos,
+-    spx: &mut Spx,
+-) {
+-    // Iterative rather than recursive: inputs with many addresses would
+-    // otherwise overflow the stack. The current text is carried in the owned
+-    // `text`, taken out of (and written back into) arena nodes round by
+-    // round, so no borrow is ever held across rounds.
+-    let mut text: Cow<'static, str> = mem::replace(contents, Cow::Borrowed(""));
+-    loop {
+-        let len = text.len();
+-        let mut i = 0;
+-        let mut post_org = None;
+-        let mut bracket_opening = 0;
+-        let bytes = text.as_bytes();
+-
+-        // cmark-gfm ignores links inside brackets, such as `[[http://example.com]`
+-        while i < len {
+-            if !relaxed_autolinks {
+-                match bytes[i] {
+-                    b'[' => {
+-                        bracket_opening += 1;
+-                    }
+-                    b']' => {
+-                        bracket_opening -= 1;
+-                    }
+-                    _ => (),
+-                }
+-
+-                if bracket_opening > 0 {
+-                    i += 1;
+-                    continue;
+-                }
+-            }
+-
+-            if bytes[i] == b'@' {
+-                post_org = email_match(arena, &text, i, relaxed_autolinks);
+-                if post_org.is_some() {
+-                    break;
+-                }
+-            }
+-            i += 1;
+-        }
+-
+-        let Some((post, reverse, skip)) = post_org else {
+-            node.data_mut()
+-                .value
+-                .text_mut()
+-                .unwrap()
+-                .to_mut()
+-                .push_str(&text);
+-            *contents = text;
+-            return;
+-        };
+-        i -= reverse;
+-        node.insert_after(post);
+-
+-        let remain = if i + skip < len {
+-            let remain = &text[i + skip..];
+-            assert!(!remain.is_empty());
+-            Some(remain.to_string())
+-        } else {
+-            None
+-        };
+-        let initial_end_col = sourcepos.end.column;
+-
+-        sourcepos.end.column = spx.consume(i);
+-
+-        let nsp_end_col = spx.consume(skip);
+-
+-        text.to_mut().truncate(i);
+-        node.data_mut()
+-            .value
+-            .text_mut()
+-            .unwrap()
+-            .to_mut()
+-            .push_str(&text);
+-
+-        let nsp: Sourcepos = (
+-            sourcepos.end.line,
+-            sourcepos.end.column + 1,
+-            sourcepos.end.line,
+-            nsp_end_col,
+-        )
+-            .into();
+-        post.data_mut().sourcepos = nsp;
+-        // Inner text gets same sourcepos as link, since there's nothing but
+-        // the text.
+-        post.first_child().unwrap().data_mut().sourcepos = nsp;
+-
+-        let Some(remain) = remain else {
+-            *contents = text;
+-            return;
+-        };
+-        let asp: Sourcepos = (
+-            sourcepos.end.line,
+-            nsp.end.column + 1,
+-            sourcepos.end.line,
+-            initial_end_col,
+-        )
+-            .into();
+-        let after = make_inline(arena, NodeValue::Text(remain.into()), asp);
+-        post.insert_after(after);
+-
+-        node = after;
+-        *sourcepos = asp;
+-        text = mem::replace(
+-            after.data_mut().value.text_mut().unwrap(),
+-            Cow::Borrowed(""),
+-        );
+-    }
+-}
++pub(crate) fn process_email_autolinks<'a>(
++    arena: &'a Arena<'a>,
++    mut node: Node<'a>,
++    contents: &mut Cow<'static, str>,
++    relaxed_autolinks: bool,
++    sourcepos: &mut Sourcepos,
++    spx: &mut Spx,
++) {
++    // Iterative rather than recursive: inputs with many addresses would
++    // otherwise overflow the stack. `contents` always borrows the current
++    // node's text; the RefCell guard behind it is held in `guard` from the
++    // second round on (the first round borrows the caller's guard).
++    let mut guard: Option<std::cell::RefMut<'a, crate::nodes::Ast>> = None;
++    loop {
++        let len = contents.len();
++        let mut i = 0;
++        let mut post_org = None;
++        let mut bracket_opening = 0;
++        let bytes = contents.as_bytes();
++
++        // cmark-gfm ignores links inside brackets, such as `[[http://example.com]`
++        while i < len {
++            if !relaxed_autolinks {
++                match bytes[i] {
++                    b'[' => {
++                        bracket_opening += 1;
++                    }
++                    b']' => {
++                        bracket_opening -= 1;
++                    }
++                    _ => (),
++                }
++
++                if bracket_opening > 0 {
++                    i += 1;
++                    continue;
++                }
++            }
++
++            if bytes[i] == b'@' {
++                post_org = email_match(arena, contents, i, relaxed_autolinks);
++                if post_org.is_some() {
++                    break;
++                }
++            }
++            i += 1;
++        }
++
++        let Some((post, reverse, skip)) = post_org else {
++            return;
++        };
++        i -= reverse;
++        node.insert_after(post);
++
++        let remain = if i + skip < len {
++            let remain = &contents[i + skip..];
++            assert!(!remain.is_empty());
++            Some(remain.to_string())
++        } else {
++            None
++        };
++        let initial_end_col = sourcepos.end.column;
++
++        sourcepos.end.column = spx.consume(i);
++
++        let nsp_end_col = spx.consume(skip);
++
++        contents.to_mut().truncate(i);
++
++        let nsp: Sourcepos = (
++            sourcepos.end.line,
++            sourcepos.end.column + 1,
++            sourcepos.end.line,
++            nsp_end_col,
++        )
++            .into();
++        post.data_mut().sourcepos = nsp;
++        // Inner text gets same sourcepos as link, since there's nothing but
++        // the text.
++        post.first_child().unwrap().data_mut().sourcepos = nsp;
++
++        let Some(remain) = remain else {
++            return;
++        };
++        let asp: Sourcepos = (
++            sourcepos.end.line,
++            nsp.end.column + 1,
++            sourcepos.end.line,
++            initial_end_col,
++        )
++            .into();
++        let after = make_inline(arena, NodeValue::Text(remain.into()), asp);
++        post.insert_after(after);
++
++        node = after;
++        *sourcepos = asp;
++        guard = Some(after.data_mut());
++        contents = guard.as_mut().unwrap().value.text_mut().unwrap();
++    }
++}

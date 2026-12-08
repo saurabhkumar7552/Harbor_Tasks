@@ -1,0 +1,563 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(639 line(s) above)
+640|        ) && !{
+641|            #[cfg(feature = "phoenix_heex")]
+642|            {
+643|                node_matches!(container, NodeValue::HeexBlock(..))
+644|            }
+645|            #[cfg(not(feature = "phoenix_heex"))]
+646|            {
+647|                false
+648|            }
+649|        } {
+650|            depth += 1;
+651|            self.find_first_nonspace(line);
+652|            let indented = self.indent >= CODE_INDENT;
+653|
+654|            if !((!indented
+655|                && (self.handle_alert(container, line)
+656|                    || self.handle_multiline_blockquote(container, line)
+657|                    || self.handle_blockquote(container, line)
+658|                    || self.handle_atx_heading(container, line)
+659|                    || self.handle_atx_subtext(container, line)
+660|                    || self.handle_code_fence(container, line)
+661|                    || self.handle_heex_directive_block(container, line)
+662|                    || self.handle_heex_expression_block(container, line)
+663|                    || self.handle_heex_block(container, line)
+664|                    || self.handle_html_block(container, line)
+665|                    || self.handle_setext_heading(container, line)
+666|                    || self.handle_thematic_break(container, line, all_matched)
+667|                    || self.handle_footnote(container, line, depth)
+668|                    || self.handle_description_list(container, line)))
+669|                || self.handle_list(container, line, indented, depth)
+670|                || self.handle_code_block(container, line, indented, maybe_lazy)
+671|                || self.handle_table(container, line, indented))
+672|            {
+673|                break;
+674|            }
+675|
+676|            if container.data().value.accepts_lines() {
+677|                break;
+678|            }
+679|
+680|            maybe_lazy = false;
+681|        }
+682|    }
+683|
+684|    fn handle_alert(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+685|        let Some(alert_type) = self.detect_alert(line) else {
+686|            return false;
+687|        };
+688|
+689|        let alert_startpos = self.first_nonspace;
+690|        let mut title_startpos = self.first_nonspace;
+691|        let mut fence_length = 0;
+692|
+693|        let bytes = line.as_bytes();
+694|        // The checks made here co-operate with the alert_start scanner for soundness.
+695|        while bytes[title_startpos] != b']' {
+696|            if bytes[title_startpos] == b'>' {
+697|                fence_length += 1
+698|            }
+699|            title_startpos += 1;
+700|        }
+701|        title_startpos += 1;
+702|
+703|        if fence_length == 2
+704|            || (fence_length >= 3 && !self.options.extension.multiline_block_quotes)
+705|        {
+706|            return false;
+707|        }
+708|
+709|        // anything remaining on this line is considered an alert title
+710|        let mut title = entity::unescape_html(&line[title_startpos..]);
+711|        strings::trim_cow(&mut title);
+712|        let mut title = title.into_owned();
+713|        strings::unescape(&mut title);
+714|
+715|        let na = NodeAlert {
+716|            alert_type,
+717|            multiline: fence_length >= 3,
+718|            fence_length,
+719|            fence_offset: self.first_nonspace - self.offset,
+720|            title: if title.is_empty() { None } else { Some(title) },
+721|        };
+722|
+723|        let offset = self.curline_len - self.offset - strings::newlines_of(line);
+724|        self.advance_offset(line, offset, false);
+725|
+726|        *container = self.add_child(
+727|            container,
+728|            NodeValue::Alert(Box::new(na)),
+729|            alert_startpos + 1,
+730|        );
+731|
+732|        true
+733|    }
+734|
+735|    fn detect_alert(&self, line: &str) -> Option<AlertType> {
+736|        if self.options.extension.alerts && line.as_bytes().get(self.first_nonspace) == Some(&b'>')
+737|        {
+738|            scanners::alert_start(&line[self.first_nonspace..])
+739|        } else {
+740|            None
+741|        }
+742|    }
+743|
+744|    fn handle_multiline_blockquote(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+745|        let Some(matched) = self.detect_multiline_blockquote(line) else {
+746|            return false;
+747|        };
+748|
+749|        let first_nonspace = self.first_nonspace;
+750|        let offset = self.offset;
+751|        let nmbc = NodeMultilineBlockQuote {
+752|            fence_length: matched,
+753|            fence_offset: first_nonspace - offset,
+754|        };
+755|
+756|        *container = self.add_child(
+757|            container,
+758|            NodeValue::MultilineBlockQuote(nmbc),
+759|            self.first_nonspace + 1,
+760|        );
+761|
+762|        self.advance_offset(line, first_nonspace + matched - offset, false);
+763|
+764|        true
+765|    }
+766|
+767|    fn detect_multiline_blockquote(&self, line: &str) -> Option<usize> {
+768|        if self.options.extension.multiline_block_quotes {
+769|            scanners::open_multiline_block_quote_fence(&line[self.first_nonspace..])
+770|        } else {
+771|            None
+772|        }
+773|    }
+774|
+775|    fn handle_blockquote(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+776|        if !self.detect_blockquote(line) {
+777|            return false;
+778|        }
+779|
+780|        let blockquote_startpos = self.first_nonspace;
+781|
+782|        let offset = self.first_nonspace + 1 - self.offset;
+783|        self.advance_offset(line, offset, false);
+784|        if byte_matches(line.as_bytes(), self.offset, strings::is_space_or_tab) {
+785|            self.advance_offset(line, 1, true);
+786|        }
+787|        *container = self.add_child(container, NodeValue::BlockQuote, blockquote_startpos + 1);
+788|
+789|        true
+790|    }
+791|
+792|    fn detect_blockquote(&self, line: &str) -> bool {
+793|        line.as_bytes().get(self.first_nonspace) == Some(&b'>') && !self.is_greentext(line)
+794|    }
+795|
+796|    fn handle_atx_heading(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+797|        let Some(matched) = self.detect_atx_heading(line) else {
+798|            return false;
+799|        };
+800|
+801|        let heading_startpos = self.first_nonspace;
+802|        let offset = self.offset;
+803|        self.advance_offset(line, heading_startpos + matched - offset, false);
+804|        *container = self.add_child(
+805|            container,
+806|            NodeValue::Heading(NodeHeading::default()),
+807|            heading_startpos + 1,
+808|        );
+809|
+810|        let bytes = line.as_bytes();
+811|        let mut hashpos = bytes[self.first_nonspace..]
+812|            .iter()
+813|            .position(|&c| c == b'#')
+814|            .unwrap()
+815|            + self.first_nonspace;
+816|        let mut level = 0;
+817|        while hashpos < bytes.len() && bytes[hashpos] == b'#' {
+818|            level += 1;
+819|            hashpos += 1;
+820|        }
+821|
+822|        let container_ast = &mut container.data_mut();
+823|        container_ast.value = NodeValue::Heading(NodeHeading {
+824|            level,
+825|            setext: false,
+826|            closed: false,
+827|        });
+828|
+829|        true
+830|    }
+831|
+832|    fn detect_atx_heading(&self, line: &str) -> Option<usize> {
+833|        scanners::atx_heading_start(&line[self.first_nonspace..])
+834|    }
+835|
+836|    fn handle_atx_subtext(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+837|        let Some(matched) = self.detect_atx_subtext(line) else {
+838|            return false;
+839|        };
+840|
+841|        let heading_startpos = self.first_nonspace;
+842|        let offset = self.offset;
+843|        self.advance_offset(line, heading_startpos + matched - offset, false);
+844|        *container = self.add_child(container, NodeValue::Subtext, heading_startpos + 1);
+845|
+846|        let container_ast = &mut container.data_mut();
+847|        container_ast.value = NodeValue::Subtext;
+848|
+849|        true
+850|    }
+851|
+852|    fn detect_atx_subtext(&self, line: &str) -> Option<usize> {
+853|        if self.options.extension.subtext {
+854|            scanners::atx_subtext_start(&line[self.first_nonspace..])
+855|        } else {
+856|            None
+857|        }
+858|    }
+859|
+860|    fn handle_code_fence(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+861|        let Some(matched) = self.detect_code_fence(line) else {
+862|            return false;
+863|        };
+864|
+865|        let first_nonspace = self.first_nonspace;
+866|        let offset = self.offset;
+867|        let ncb = NodeCodeBlock {
+868|            fenced: true,
+869|            fence_char: line.as_bytes()[first_nonspace],
+870|            fence_length: matched,
+871|            fence_offset: first_nonspace - offset,
+872|            info: String::new(),
+873|            literal: String::new(),
+874|            closed: false,
+875|        };
+876|        *container = self.add_child(
+877|            container,
+878|            NodeValue::CodeBlock(Box::new(ncb)),
+879|            self.first_nonspace + 1,
+880|        );
+881|        self.advance_offset(line, first_nonspace + matched - offset, false);
+882|
+883|        true
+884|    }
+885|
+886|    fn detect_code_fence(&self, line: &str) -> Option<usize> {
+887|        scanners::open_code_fence(&line[self.first_nonspace..])
+888|    }
+889|
+890|    fn handle_html_block(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+891|        let Some(matched) = self.detect_html_block(container, line) else {
+892|            return false;
+893|        };
+894|
+895|        let nhb = NodeHtmlBlock {
+896|            block_type: matched as u8,
+897|            literal: String::new(),
+898|        };
+899|
+900|        *container = self.add_child(
+901|            container,
+902|            NodeValue::HtmlBlock(nhb),
+903|            self.first_nonspace + 1,
+904|        );
+905|
+906|        true
+907|    }
+908|
+909|    fn detect_html_block(&self, container: Node<'a>, line: &str) -> Option<usize> {
+910|        scanners::html_block_start(&line[self.first_nonspace..]).or_else(|| {
+911|            if !node_matches!(container, NodeValue::Paragraph) {
+912|                scanners::html_block_start_7(&line[self.first_nonspace..])
+913|            } else {
+914|                None
+915|            }
+916|        })
+917|    }
+918|
+919|    #[cfg(feature = "phoenix_heex")]
+920|    fn handle_heex_block(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+921|        let Some(tag_name_len) = self.detect_heex_block(line) else {
+922|            return false;
+923|        };
+924|
+925|        let tag_name =
+926|            line[self.first_nonspace + 1..=self.first_nonspace + tag_name_len].to_string();
+927|
+928|        let nhb = phoenix_heex::NodeHeexBlock {
+929|            literal: String::new(),
+930|            node: phoenix_heex::HeexNode::Tag(tag_name),
+931|        };
+932|
+933|        *container = self.add_child(
+934|            container,
+935|            NodeValue::HeexBlock(Box::new(nhb)),
+936|            self.first_nonspace + 1,
+937|        );
+938|
+939|        true
+940|    }
+941|
+942|    #[cfg(not(feature = "phoenix_heex"))]
+943|    fn handle_heex_block(&mut self, _container: &mut Node<'a>, _line: &str) -> bool {
+944|        false
+945|    }
+946|
+947|    #[cfg(feature = "phoenix_heex")]
+948|    fn detect_heex_block(&self, line: &str) -> Option<usize> {
+949|        if !self.options.extension.phoenix_heex {
+950|            return None;
+951|        }
+952|
+953|        let tag_name_len = scanners::phoenix_opening_tag(&line[self.first_nonspace..])?;
+954|        let tag_name = &line[self.first_nonspace + 1..=self.first_nonspace + tag_name_len];
+955|
+956|        if let Some(end_pos) =
+957|            scanners::phoenix_closing_tag_end(&line[self.first_nonspace..], tag_name)
+958|        {
+959|            let after_closing = &line[self.first_nonspace + end_pos..];
+960|            if !after_closing.trim().is_empty() {
+961|                return None;
+962|            }
+963|        }
+964|
+965|        if let Some(end_pos) = scanners::phoenix_self_closing_tag_end(&line[self.first_nonspace..])
+966|        {
+967|            let after_closing = &line[self.first_nonspace + end_pos..];
+968|            if !after_closing.trim().is_empty() {
+969|                return None;
+970|            }
+971|        }
+972|
+973|        Some(tag_name_len)
+974|    }
+975|
+976|    #[cfg(feature = "phoenix_heex")]
+977|    fn is_heex_opening_self_closing_tag(&self, line: &str, expected_tag_name: &str) -> bool {
+978|        let Some(tag_name_len) = scanners::phoenix_opening_tag(&line[self.first_nonspace..]) else {
+979|            return false;
+980|        };
+981|
+982|        let line_tag_name = &line[self.first_nonspace + 1..=self.first_nonspace + tag_name_len];
+983|
+984|        if line_tag_name != expected_tag_name {
+985|            return false;
+986|        }
+987|
+988|        let bytes = &line.as_bytes()[self.first_nonspace..];
+989|        let mut end = bytes.len();
+990|        while end > 0 && strings::is_line_end_char(bytes[end - 1]) {
+991|            end -= 1;
+992|        }
+993|
+994|        end >= 2 && bytes[end - 2] == b'/' && bytes[end - 1] == b'>'
+995|    }
+996|
+997|    #[cfg(feature = "phoenix_heex")]
+998|    fn handle_heex_directive_block(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+999|        if !self.detect_heex_directive_block(container, line) {
+1000|            return false;
+1001|        }
+1002|
+1003|        let bytes = &line.as_bytes()[self.first_nonspace..];
+1004|        let node = if bytes.len() >= 4 && bytes[2] == b'!' && bytes[3] == b'-' {
+1005|            phoenix_heex::HeexNode::MultilineComment
+1006|        } else if bytes.len() >= 3 && bytes[2] == b'#' {
+1007|            phoenix_heex::HeexNode::Comment
+1008|        } else {
+1009|            phoenix_heex::HeexNode::Directive
+1010|        };
+1011|
+1012|        let nhb = phoenix_heex::NodeHeexBlock {
+1013|            literal: String::new(),
+1014|            node,
+1015|        };
+1016|
+1017|        *container = self.add_child(
+1018|            container,
+1019|            NodeValue::HeexBlock(Box::new(nhb)),
+1020|            self.first_nonspace + 1,
+1021|        );
+1022|
+1023|        true
+1024|    }
+1025|
+1026|    #[cfg(not(feature = "phoenix_heex"))]
+1027|    fn handle_heex_directive_block(&mut self, _container: &mut Node<'a>, _line: &str) -> bool {
+1028|        false
+1029|    }
+1030|
+1031|    #[cfg(feature = "phoenix_heex")]
+1032|    fn detect_heex_directive_block(&self, container: Node<'a>, line: &str) -> bool {
+1033|        if !self.options.extension.phoenix_heex {
+1034|            return false;
+1035|        }
+1036|
+1037|        if node_matches!(container, NodeValue::HeexBlock(..)) {
+1038|            return false;
+1039|        }
+1040|
+1041|        if self.first_nonspace > 0 {
+1042|            let before = &line.as_bytes()[..self.first_nonspace];
+1043|            if before
+1044|                .iter()
+1045|                .any(|&b| !strings::is_space_or_tab(b) && !strings::is_line_end_char(b))
+1046|            {
+1047|                return false;
+1048|            }
+1049|        }
+1050|
+1051|        if scanners::phoenix_block_directive_start(&line[self.first_nonspace..]).is_none() {
+1052|            return false;
+1053|        }
+1054|
+1055|        if node_matches!(container, NodeValue::Paragraph) {
+1056|            !scanners::phoenix_block_directive_end(&line[self.first_nonspace..])
+1057|        } else {
+1058|            true
+1059|        }
+1060|    }
+1061|
+1062|    #[cfg(feature = "phoenix_heex")]
+1063|    fn handle_heex_expression_block(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+1064|        if !self.detect_heex_expression_block(container, line) {
+1065|            return false;
+1066|        }
+1067|
+1068|        let nhb = phoenix_heex::NodeHeexBlock {
+1069|            literal: String::new(),
+1070|            node: phoenix_heex::HeexNode::Expression,
+1071|        };
+1072|
+1073|        *container = self.add_child(
+1074|            container,
+1075|            NodeValue::HeexBlock(Box::new(nhb)),
+1076|            self.first_nonspace + 1,
+1077|        );
+1078|
+1079|        true
+1080|    }
+1081|
+1082|    #[cfg(not(feature = "phoenix_heex"))]
+1083|    fn handle_heex_expression_block(&mut self, _container: &mut Node<'a>, _line: &str) -> bool {
+1084|        false
+1085|    }
+1086|
+1087|    #[cfg(feature = "phoenix_heex")]
+1088|    fn has_unclosed_heex_directive(&self, node: Node<'a>) -> bool {
+1089|        let content = &node.data().content;
+1090|
+1091|        if !content.as_bytes().contains(&b'<') {
+1092|            return false;
+1093|        }
+1094|
+1095|        let bytes = content.as_bytes();
+1096|        let len = bytes.len();
+1097|
+1098|        let mut i = 0;
+1099|        let mut in_directive = false;
+1100|        let mut in_comment = false;
+1101|
+1102|        while i < len {
+1103|            if i + 1 < len && bytes[i] == b'<' && bytes[i + 1] == b'%' {
+1104|                in_directive = true;
+1105|                if (i + 2 < len && bytes[i + 2] == b'#')
+1106|                    || (i + 3 < len && bytes[i + 2] == b'!' && bytes[i + 3] == b'-')
+1107|                {
+1108|                    in_comment = true;
+1109|                }
+1110|                i += 2;
+1111|            } else if in_directive && i + 1 < len && bytes[i] == b'%' && bytes[i + 1] == b'>' {
+1112|                in_directive = false;
+1113|                in_comment = false;
+1114|                i += 2;
+1115|            } else if in_directive
+1116|                && in_comment
+1117|                && i + 3 < len
+1118|                && bytes[i] == b'-'
+1119|                && bytes[i + 1] == b'-'
+1120|                && bytes[i + 2] == b'%'
+1121|                && bytes[i + 3] == b'>'
+1122|            {
+1123|                in_directive = false;
+1124|                in_comment = false;
+1125|                i += 4;
+1126|            } else {
+1127|                i += 1;
+1128|            }
+1129|        }
+1130|
+1131|        in_directive
+1132|    }
+1133|
+1134|    #[cfg(feature = "phoenix_heex")]
+1135|    fn detect_heex_expression_block(&self, container: Node<'a>, line: &str) -> bool {
+1136|        if !self.options.extension.phoenix_heex {
+1137|            return false;
+1138|        }
+1139|
+1140|        if node_matches!(container, NodeValue::HeexBlock(..)) {
+1141|            return false;
+1142|        }
+1143|
+1144|        if self.first_nonspace > 0 {
+1145|            let before = &line.as_bytes()[..self.first_nonspace];
+1146|            if before
+1147|                .iter()
+1148|                .any(|&b| !strings::is_space_or_tab(b) && !strings::is_line_end_char(b))
+1149|            {
+1150|                return false;
+1151|            }
+1152|        }
+1153|
+1154|        if scanners::phoenix_block_expression_start(&line[self.first_nonspace..]).is_none() {
+1155|            return false;
+1156|        }
+1157|
+1158|        if node_matches!(container, NodeValue::Paragraph) {
+1159|            !scanners::phoenix_block_expression_end(&line[self.first_nonspace..])
+1160|        } else {
+1161|            true
+1162|        }
+1163|    }
+1164|
+1165|    fn handle_setext_heading(&mut self, container: &mut Node<'a>, line: &str) -> bool {
+1166|        let Some(sc) = self.detect_setext_heading(container, line) else {
+1167|            return false;
+1168|        };
+1169|
+1170|        let has_content = {
+1171|            let mut ast = container.data_mut();
+1172|            self.resolve_reference_link_definitions(&mut ast.content)
+1173|        };
+1174|        if has_content {
+1175|            container.data_mut().value = NodeValue::Heading(NodeHeading {
+1176|                level: match sc {
+1177|                    scanners::SetextChar::Equals => 1,
+1178|                    scanners::SetextChar::Hyphen => 2,
+1179|                },
+1180|                setext: true,
+1181|                closed: false,
+1182|            });
+1183|            let adv = line.len() - strings::newlines_of(line) - self.offset;
+1184|            self.advance_offset(line, adv, false);
+1185|        }
+1186|
+1187|        true
+1188|    }
+1189|
+1190|    fn detect_setext_heading(
+1191|        &self,
+1192|        container: Node<'a>,
+1193|        line: &str,
+1194|    ) -> Option<scanners::SetextChar> {
+1195|        if node_matches!(container, NodeValue::Paragraph) && !self.options.parse.ignore_setext {
+1196|            scanners::setext_heading_line(&line[self.first_nonspace..])
+1197|        } else {
+1198|            None
+1199|        }
+(more lines below)

@@ -1,0 +1,483 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(2269 line(s) above)
+2270|                node.insert_before(escaped_text);
+2271|                node.detach();
+2272|
+2273|                let mut target = escaped_text;
+2274|
+2275|                // We only need look one left and one right, as all adjacent
+2276|                // Text nodes are coalesced already.
+2277|                if let Some(before) = target.previous_sibling() {
+2278|                    let mut before_mut = before.data_mut();
+2279|                    if let Some(before_text) = before_mut.value.text_mut() {
+2280|                        let target_data = target.data();
+2281|                        let target_text = target_data.value.text().unwrap();
+2282|                        before_text.to_mut().push_str(target_text);
+2283|                        before_mut.sourcepos.end = target_data.sourcepos.end;
+2284|                        target.detach();
+2285|
+2286|                        target = before;
+2287|                    }
+2288|                }
+2289|
+2290|                if let Some(after) = target.next_sibling() {
+2291|                    if let Some(after_text) = after.data().value.text() {
+2292|                        let mut target_mut = target.data_mut();
+2293|                        target_mut
+2294|                            .value
+2295|                            .text_mut()
+2296|                            .unwrap()
+2297|                            .to_mut()
+2298|                            .push_str(after_text);
+2299|                        target_mut.sourcepos.end = after.data().sourcepos.end;
+2300|                        after.detach();
+2301|                    }
+2302|                }
+2303|            }
+2304|
+2305|            // Push children onto work stack in reverse order so they are
+2306|            // traversed in order
+2307|            stack.extend(children.drain(..).rev());
+2308|        }
+2309|    }
+2310|
+2311|    fn postprocess_text_node_with_context(
+2312|        &mut self,
+2313|        node: Node<'a>,
+2314|        mut sourcepos: Sourcepos,
+2315|        root: &mut Cow<'static, str>,
+2316|        in_bracket_context: bool,
+2317|    ) -> Sourcepos {
+2318|        // Join adjacent text nodes together, then post-process.
+2319|        // Record the original list of sourcepos and bytecounts
+2320|        // for the post-processing step.
+2321|
+2322|        let mut spxv = VecDeque::new();
+2323|        spxv.push_back((sourcepos, root.len()));
+2324|        while let Some(ns) = node.next_sibling() {
+2325|            match ns.data().value {
+2326|                NodeValue::Text(ref adj) => {
+2327|                    root.to_mut().push_str(adj);
+2328|                    let sp = ns.data().sourcepos;
+2329|                    spxv.push_back((sp, adj.len()));
+2330|                    sourcepos.end.column = sp.end.column;
+2331|                    ns.detach();
+2332|                }
+2333|                _ => break,
+2334|            }
+2335|        }
+2336|
+2337|        self.postprocess_text_node_with_context_inner(
+2338|            node,
+2339|            root,
+2340|            &mut sourcepos,
+2341|            spxv,
+2342|            in_bracket_context,
+2343|        );
+2344|
+2345|        sourcepos
+2346|    }
+2347|
+2348|    fn postprocess_text_node_with_context_inner(
+2349|        &mut self,
+2350|        node: Node<'a>,
+2351|        text: &mut Cow<'static, str>,
+2352|        sourcepos: &mut Sourcepos,
+2353|        spxv: VecDeque<(Sourcepos, usize)>,
+2354|        in_bracket_context: bool,
+2355|    ) {
+2356|        let mut spx = Spx(spxv);
+2357|        if self.options.extension.tasklist {
+2358|            self.process_tasklist(node, text, sourcepos, &mut spx);
+2359|        }
+2360|
+2361|        if self.options.extension.autolink && !in_bracket_context {
+2362|            autolink::process_email_autolinks(
+2363|                self.arena,
+2364|                node,
+2365|                text,
+2366|                self.options.parse.relaxed_autolinks,
+2367|                sourcepos,
+2368|                &mut spx,
+2369|            );
+2370|        }
+2371|    }
+2372|
+2373|    // Processes tasklist items in a text node.  This function
+2374|    // must not detach `node`, as we iterate through siblings in
+2375|    // `postprocess_text_nodes_with_context` and may end up relying on it
+2376|    // remaining in place.
+2377|    //
+2378|    // `text` is the mutably borrowed textual content of `node`.  If it is empty
+2379|    // after the call to `process_tasklist`, it will be properly cleaned up.
+2380|    fn process_tasklist(
+2381|        &mut self,
+2382|        node: Node<'a>,
+2383|        text: &mut Cow<'static, str>,
+2384|        sourcepos: &mut Sourcepos,
+2385|        spx: &mut Spx,
+2386|    ) {
+2387|        let (end, matched, symbol_range) = match scanners::tasklist(text) {
+2388|            Some(p) => p,
+2389|            None => return,
+2390|        };
+2391|
+2392|        let mut chars = matched.chars();
+2393|        let Some(symbol) = chars.next() else {
+2394|            return;
+2395|        };
+2396|
+2397|        // There must be at most one `char`'s worth of content in `matched`,
+2398|        // otherwise we ignore it.
+2399|        if chars.next().is_some() {
+2400|            return;
+2401|        }
+2402|
+2403|        if !self.options.parse.relaxed_tasklist_matching && !matches!(symbol, ' ' | 'x' | 'X') {
+2404|            return;
+2405|        }
+2406|
+2407|        let symbol_sourcepos: Sourcepos = (
+2408|            sourcepos.start.column_add(symbol_range.start as isize),
+2409|            // `- 1`: symbol_range is end-exclusive, but sourcepos are inclusive.
+2410|            sourcepos.start.column_add(symbol_range.end as isize - 1),
+2411|        )
+2412|            .into();
+2413|
+2414|        let parent = node.parent().unwrap();
+2415|
+2416|        if node_matches!(parent, NodeValue::TableCell) {
+2417|            if !self.options.parse.tasklist_in_table {
+2418|                return;
+2419|            }
+2420|
+2421|            if node.previous_sibling().is_some() || node.next_sibling().is_some() {
+2422|                return;
+2423|            }
+2424|
+2425|            // For now, require the task item is the only content of the table cell.
+2426|            // If we want to relax this later, we can.
+2427|            if end != text.len() {
+2428|                return;
+2429|            }
+2430|
+2431|            strings::remove_from_start(text.to_mut(), end);
+2432|            parent.prepend(
+2433|                self.arena.alloc(
+2434|                    Ast::new_with_sourcepos(
+2435|                        NodeValue::TaskItem(NodeTaskItem {
+2436|                            symbol: if symbol == ' ' { None } else { Some(symbol) },
+2437|                            symbol_sourcepos,
+2438|                        }),
+2439|                        *sourcepos,
+2440|                    )
+2441|                    .into(),
+2442|                ),
+2443|            );
+2444|        } else if node_matches!(parent, NodeValue::Paragraph) {
+2445|            if node.previous_sibling().is_some() || parent.previous_sibling().is_some() {
+2446|                return;
+2447|            }
+2448|
+2449|            let grandparent = parent.parent().unwrap();
+2450|            if !node_matches!(grandparent, NodeValue::Item(..)) {
+2451|                return;
+2452|            }
+2453|
+2454|            let great_grandparent = grandparent.parent().unwrap();
+2455|            if !node_matches!(great_grandparent, NodeValue::List(..)) {
+2456|                return;
+2457|            }
+2458|
+2459|            // These are sound only because the exact text that we've matched and
+2460|            // the count thereof (i.e. "end") will precisely map to characters in
+2461|            // the source document.
+2462|            strings::remove_from_start(text.to_mut(), end);
+2463|
+2464|            let adjust = spx.consume(end) + 1;
+2465|            assert_eq!(sourcepos.start.column, parent.data().sourcepos.start.column);
+2466|
+2467|            // See tests::fuzz::echaw9. The paragraph doesn't exist in the source,
+2468|            // so we remove it.
+2469|            if sourcepos.end.column < adjust && node.next_sibling().is_none() {
+2470|                parent.detach();
+2471|            } else {
+2472|                sourcepos.start.column = adjust;
+2473|                parent.data_mut().sourcepos.start.column = adjust;
+2474|            }
+2475|
+2476|            grandparent.data_mut().value = NodeValue::TaskItem(NodeTaskItem {
+2477|                symbol: if symbol == ' ' { None } else { Some(symbol) },
+2478|                symbol_sourcepos,
+2479|            });
+2480|
+2481|            if let NodeValue::List(list) = &mut great_grandparent.data_mut().value {
+2482|                list.is_task_list = true;
+2483|            }
+2484|        }
+2485|    }
+2486|
+2487|    fn parse_reference_inline(
+2488|        &self,
+2489|        content: &str,
+2490|    ) -> Option<(usize, Option<(String, ResolvedReference)>)> {
+2491|        let mut scanner = inlines::Scanner::new();
+2492|
+2493|        let mut lab: String = match scanner.link_label(content) {
+2494|            Some(lab) if !lab.is_empty() => lab.to_string(),
+2495|            _ => return None,
+2496|        };
+2497|
+2498|        if scanner.peek_byte(content) != Some(b':') {
+2499|            return None;
+2500|        }
+2501|
+2502|        scanner.pos += 1;
+2503|        scanner.spnl(content);
+2504|        let (url, matchlen) = match inlines::manual_scan_link_url(&content[scanner.pos..]) {
+2505|            Some((url, matchlen)) => (url.to_string(), matchlen),
+2506|            None => return None,
+2507|        };
+2508|        scanner.pos += matchlen;
+2509|
+2510|        let beforetitle = scanner.pos;
+2511|        scanner.spnl(content);
+2512|        let title_search = if scanner.pos == beforetitle {
+2513|            None
+2514|        } else {
+2515|            scanners::link_title(&content[scanner.pos..])
+2516|        };
+2517|        let title = match title_search {
+2518|            Some(matchlen) => {
+2519|                let t = &content[scanner.pos..scanner.pos + matchlen];
+2520|                scanner.pos += matchlen;
+2521|                t
+2522|            }
+2523|            _ => {
+2524|                scanner.pos = beforetitle;
+2525|                ""
+2526|            }
+2527|        };
+2528|
+2529|        scanner.skip_spaces(content);
+2530|        if !scanner.skip_line_end(content) {
+2531|            if !title.is_empty() {
+2532|                scanner.pos = beforetitle;
+2533|                scanner.skip_spaces(content);
+2534|                if !scanner.skip_line_end(content) {
+2535|                    return None;
+2536|                }
+2537|            } else {
+2538|                return None;
+2539|            }
+2540|        }
+2541|
+2542|        lab = strings::normalize_label(&lab, Case::Fold);
+2543|        let mut rr = None;
+2544|        if !lab.is_empty() && !self.refmap.map.contains_key(&lab) {
+2545|            rr = Some((
+2546|                lab,
+2547|                ResolvedReference {
+2548|                    url: strings::clean_url(&url).into(),
+2549|                    title: strings::clean_title(title).into(),
+2550|                },
+2551|            ));
+2552|        }
+2553|        Some((scanner.pos, rr))
+2554|    }
+2555|}
+2556|
+2557|enum AddTextResult {
+2558|    LiteralText,
+2559|    HtmlBlock(u8),
+2560|    #[cfg(feature = "phoenix_heex")]
+2561|    HeexBlock(Box<phoenix_heex::NodeHeexBlock>),
+2562|    Otherwise,
+2563|}
+2564|
+2565|fn parse_list_marker(
+2566|    line: &str,
+2567|    mut pos: usize,
+2568|    interrupts_paragraph: bool,
+2569|) -> Option<(usize, NodeList)> {
+2570|    let bytes = line.as_bytes();
+2571|    if pos >= line.len() {
+2572|        return None;
+2573|    }
+2574|    let mut c = bytes[pos];
+2575|    let startpos = pos;
+2576|
+2577|    if c == b'*' || c == b'-' || c == b'+' {
+2578|        pos += 1;
+2579|        if !bytes.get(pos).is_none_or(|&b| isspace(b)) {
+2580|            return None;
+2581|        }
+2582|
+2583|        if interrupts_paragraph {
+2584|            // "However, an empty list item cannot interrupt a paragraph:"
+2585|            let mut i = pos;
+2586|            if i == bytes.len() {
+2587|                return None;
+2588|            }
+2589|
+2590|            while strings::is_space_or_tab(bytes[i]) {
+2591|                i += 1;
+2592|                if i == bytes.len() {
+2593|                    return None;
+2594|                }
+2595|            }
+2596|            if strings::is_line_end_char(bytes[i]) {
+2597|                return None;
+2598|            }
+2599|        }
+2600|
+2601|        return Some((
+2602|            pos - startpos,
+2603|            NodeList {
+2604|                list_type: ListType::Bullet,
+2605|                marker_offset: 0,
+2606|                padding: 0,
+2607|                start: 1,
+2608|                delimiter: ListDelimType::Period,
+2609|                bullet_char: c,
+2610|                tight: false,
+2611|                is_task_list: false,
+2612|            },
+2613|        ));
+2614|    } else if isdigit(c) {
+2615|        let mut start: usize = 0;
+2616|        let mut digits = 0;
+2617|
+2618|        loop {
+2619|            start = (10 * start) + (bytes[pos] - b'0') as usize;
+2620|            pos += 1;
+2621|            digits += 1;
+2622|
+2623|            if pos == bytes.len() {
+2624|                return None;
+2625|            }
+2626|
+2627|            if !(digits < 9 && isdigit(bytes[pos])) {
+2628|                break;
+2629|            }
+2630|        }
+2631|
+2632|        if interrupts_paragraph && start != 1 {
+2633|            return None;
+2634|        }
+2635|
+2636|        c = bytes[pos];
+2637|        if c != b'.' && c != b')' {
+2638|            return None;
+2639|        }
+2640|
+2641|        pos += 1;
+2642|
+2643|        if pos == bytes.len() || !isspace(bytes[pos]) {
+2644|            return None;
+2645|        }
+2646|
+2647|        if interrupts_paragraph {
+2648|            let mut i = pos;
+2649|            while strings::is_space_or_tab(bytes[i]) {
+2650|                i += 1;
+2651|                if i == bytes.len() {
+2652|                    return None;
+2653|                }
+2654|            }
+2655|            if strings::is_line_end_char(bytes[i]) {
+2656|                return None;
+2657|            }
+2658|        }
+2659|
+2660|        return Some((
+2661|            pos - startpos,
+2662|            NodeList {
+2663|                list_type: ListType::Ordered,
+2664|                marker_offset: 0,
+2665|                padding: 0,
+2666|                start,
+2667|                delimiter: if c == b'.' {
+2668|                    ListDelimType::Period
+2669|                } else {
+2670|                    ListDelimType::Paren
+2671|                },
+2672|                bullet_char: 0,
+2673|                tight: false,
+2674|                is_task_list: false,
+2675|            },
+2676|        ));
+2677|    }
+2678|
+2679|    None
+2680|}
+2681|
+2682|fn lists_match(list_data: &NodeList, item_data: &NodeList) -> bool {
+2683|    list_data.list_type == item_data.list_type
+2684|        && list_data.delimiter == item_data.delimiter
+2685|        && list_data.bullet_char == item_data.bullet_char
+2686|}
+2687|
+2688|fn reopen_ast_nodes(mut ast: Node<'_>) {
+2689|    loop {
+2690|        ast.data_mut().open = true;
+2691|        ast = match ast.parent() {
+2692|            Some(p) => p,
+2693|            None => return,
+2694|        }
+2695|    }
+2696|}
+2697|
+2698|#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+2699|pub enum AutolinkType {
+2700|    Uri,
+2701|    Email,
+2702|}
+2703|
+2704|pub(crate) struct Spx(VecDeque<(Sourcepos, usize)>);
+2705|
+2706|impl Spx {
+2707|    // Sourcepos end column `e` of a node determined by advancing through `spx`
+2708|    // until `i` bytes of input are seen.
+2709|    //
+2710|    // For each element `(sp, x)` in `spx`:
+2711|    // - if remaining `i` is greater than the byte count `x`,
+2712|    //     set `i -= x` and continue.
+2713|    // - if remaining `i` is equal to the byte count `x`,
+2714|    //     set `e = sp.end.column` and finish.
+2715|    // - if remaining `i` is less than the byte count `x`,
+2716|    //     assert `sp.end.column - sp.start.column + 1 == x || i == 0` (1),
+2717|    //     set `e = sp.start.column + i - 1` and finish.
+2718|    //
+2719|    // (1) If `x` doesn't equal the range covered between the start and end column,
+2720|    //     there's no way to determine sourcepos within the range. This is a bug if
+2721|    //     it happens; it suggests we've matched an email autolink with some smart
+2722|    //     punctuation in it, or worse.
+2723|    //
+2724|    //     The one exception is if `i == 0`. Given nothing to consume, we can
+2725|    //     happily restore what we popped, returning `sp.start.column - 1` for the
+2726|    //     end column of the original node.
+2727|    pub(crate) fn consume(&mut self, mut rem: usize) -> usize {
+2728|        while let Some((sp, x)) = self.0.pop_front() {
+2729|            match rem.cmp(&x) {
+2730|                Ordering::Greater => rem -= x,
+2731|                Ordering::Equal => return sp.end.column,
+2732|                Ordering::Less => {
+2733|                    assert!((sp.end.column - sp.start.column + 1 == x) || rem == 0);
+2734|                    self.0.push_front((
+2735|                        (
+2736|                            sp.start.line,
+2737|                            sp.start.column + rem,
+2738|                            sp.end.line,
+2739|                            sp.end.column,
+2740|                        )
+2741|                            .into(),
+2742|                        x - rem,
+2743|                    ));
+2744|                    return sp.start.column + rem - 1;
+2745|                }
+2746|            }
+2747|        }
+2748|        unreachable!();
+2749|    }
+2750|}

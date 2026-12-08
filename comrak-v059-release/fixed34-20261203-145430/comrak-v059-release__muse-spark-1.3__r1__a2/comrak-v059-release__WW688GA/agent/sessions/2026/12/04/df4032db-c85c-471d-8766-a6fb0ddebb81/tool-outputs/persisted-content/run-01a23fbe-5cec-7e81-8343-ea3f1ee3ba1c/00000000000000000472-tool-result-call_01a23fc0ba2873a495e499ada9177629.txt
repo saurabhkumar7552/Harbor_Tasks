@@ -1,0 +1,451 @@
+Read text file `/workspace/repo/src/tests.rs`.
+1|use pretty_assertions::assert_eq;
+2|use std::collections::HashMap;
+3|use std::panic;
+4|
+5|use crate::nodes::{Node, NodeValue, Sourcepos};
+6|use crate::options;
+7|use crate::*;
+8|
+9|mod alerts;
+10|mod autolink;
+11|mod cjk_friendly_emphasis;
+12|mod code;
+13|mod commonmark;
+14|mod core;
+15|mod description_lists;
+16|mod empty;
+17|mod escape;
+18|mod escaped_char_spans;
+19|mod footnotes;
+20|mod front_matter;
+21|mod fuzz;
+22|mod greentext;
+23|mod header_ids;
+24|mod highlight;
+25|#[path = "tests/html.rs"]
+26|mod html_;
+27|mod inline_footnotes;
+28|mod math;
+29|mod multiline_block_quotes;
+30|#[path = "tests/options.rs"]
+31|mod options_;
+32|mod pathological;
+33|mod phoenix_heex;
+34|mod plugins;
+35|mod raw;
+36|mod regressions;
+37|mod rewriter;
+38|mod shortcodes;
+39|#[path = "tests/sourcepos.rs"]
+40|mod sourcepos_;
+41|mod spoiler;
+42|mod strikethrough;
+43|mod subscript;
+44|mod subtext;
+45|mod supersubscript;
+46|mod table;
+47|mod tagfilter;
+48|mod tasklist;
+49|mod underline;
+50|mod wikilinks;
+51|mod xml;
+52|
+53|#[track_caller]
+54|fn compare_strs(output: &str, expected: &str, kind: &str, original_input: &str) {
+55|    if output != expected {
+56|        println!("Running {} test", kind);
+57|        println!("Original Input:");
+58|        println!("==============================");
+59|        println!("{}", original_input);
+60|        println!("==============================");
+61|        println!("Got:");
+62|        println!("==============================");
+63|        println!("{}", output);
+64|        println!("==============================");
+65|        println!();
+66|        println!("Expected:");
+67|        println!("==============================");
+68|        println!("{}", expected);
+69|        println!("==============================");
+70|        println!();
+71|    }
+72|    assert_eq!(output, expected);
+73|}
+74|
+75|#[track_caller]
+76|fn commonmark(input: &str, expected: &str, opts: Option<&Options>) {
+77|    let arena = Arena::new();
+78|    let defaults = Options::default();
+79|    let options = opts.unwrap_or(&defaults);
+80|
+81|    let root = parse_document(&arena, input, options);
+82|    let mut output = String::new();
+83|    cm::format_document(root, options, &mut output).unwrap();
+84|    compare_strs(&output, expected, "regular", input);
+85|}
+86|
+87|#[track_caller]
+88|pub fn html(input: &str, expected: &str) {
+89|    html_opts_i(input, expected, true, |_| ());
+90|}
+91|
+92|#[track_caller]
+93|fn html_opts_i<'c, F>(input: &str, expected: &str, roundtrip: bool, opts: F)
+94|where
+95|    F: FnOnce(&mut Options<'c>),
+96|{
+97|    let mut options = Options::default();
+98|    opts(&mut options);
+99|
+100|    html_opts_w(input, expected, roundtrip, &options);
+101|}
+102|
+103|#[track_caller]
+104|fn html_opts_w(input: &str, expected: &str, roundtrip: bool, options: &Options) {
+105|    let arena = Arena::new();
+106|
+107|    let root = parse_document(&arena, input, options);
+108|    let mut output = String::new();
+109|    html::format_document(root, options, &mut output).unwrap();
+110|    compare_strs(&output, expected, "regular", input);
+111|
+112|    if !roundtrip {
+113|        return;
+114|    }
+115|
+116|    let mut md = String::new();
+117|    cm::format_document(root, options, &mut md).unwrap();
+118|
+119|    let root = parse_document(&arena, &md, options);
+120|    let mut output_from_rt = String::new();
+121|    html::format_document(root, options, &mut output_from_rt).unwrap();
+122|
+123|    let expected_no_sourcepos = remove_sourcepos(expected);
+124|    let actual_no_sourcepos = remove_sourcepos(&output_from_rt);
+125|
+126|    compare_strs(
+127|        &actual_no_sourcepos,
+128|        &expected_no_sourcepos,
+129|        "roundtrip",
+130|        &md,
+131|    );
+132|}
+133|
+134|fn remove_sourcepos(i: &str) -> String {
+135|    const S: &str = " data-sourcepos=\"";
+136|
+137|    let mut r = i.to_string();
+138|    while let Some(start_ix) = r.find(S) {
+139|        let end_offset = start_ix + S.len();
+140|        let end_ix = r.get(start_ix + S.len()..).unwrap().find('"').unwrap();
+141|        r.replace_range(start_ix..end_offset + end_ix + 1, "");
+142|    }
+143|
+144|    r
+145|}
+146|
+147|macro_rules! html_opts {
+148|    ([$($optclass:ident.$optname:ident),*], $input:expr_2021, $expected:expr_2021) => {
+149|        html_opts!([$($optclass.$optname),*], $input, $expected,)
+150|    };
+151|    ([$($optclass:ident.$optname:ident = $val:expr_2021),*], $input:expr_2021, $expected:expr_2021) => {
+152|        html_opts!([$($optclass.$optname = $val),*], $input, $expected,)
+153|    };
+154|    ([$($optclass:ident.$optname:ident),*], $input:expr_2021, $expected:expr_2021,) => {
+155|        html_opts!([$($optclass.$optname),*], $input, $expected, roundtrip)
+156|    };
+157|    ([$($optclass:ident.$optname:ident = $val:expr_2021),*], $input:expr_2021, $expected:expr_2021,) => {
+158|        html_opts!([$($optclass.$optname = $val),*], $input, $expected, roundtrip)
+159|    };
+160|    ([$($optclass:ident.$optname:ident),*], $input:expr_2021, $expected:expr_2021, $rt:ident) => {
+161|        html_opts!([$($optclass.$optname),*], $input, $expected, $rt,)
+162|    };
+163|    ([$($optclass:ident.$optname:ident = $val:expr_2021),*], $input:expr_2021, $expected:expr_2021, $rt:ident) => {
+164|        html_opts!([$($optclass.$optname = $val),*], $input, $expected, $rt,)
+165|    };
+166|    ([$($optclass:ident.$optname:ident),*], $input:expr_2021, $expected:expr_2021, roundtrip,) => {
+167|        html_opts!([$($optclass.$optname = true),*], $input, $expected, roundtrip,)
+168|    };
+169|    ([$($optclass:ident.$optname:ident = $val:expr_2021),*], $input:expr_2021, $expected:expr_2021, roundtrip,) => {
+170|        $crate::tests::html_opts_i($input, $expected, true, |opts| {
+171|            $(opts.$optclass.$optname = $val;)*
+172|        });
+173|    };
+174|    ([$($optclass:ident.$optname:ident),*], $input:expr_2021, $expected:expr_2021, no_roundtrip,) => {
+175|        html_opts!([$($optclass.$optname = true),*], $input, $expected, no_roundtrip,)
+176|    };
+177|    ([$($optclass:ident.$optname:ident = $val:expr_2021),*], $input:expr_2021, $expected:expr_2021, no_roundtrip,) => {
+178|        $crate::tests::html_opts_i($input, $expected, false, |opts| {
+179|            $(opts.$optclass.$optname = $val;)*
+180|        });
+181|    };
+182|}
+183|
+184|pub(crate) use html_opts;
+185|
+186|#[track_caller]
+187|fn html_plugins(input: &str, expected: &str, plugins: &options::Plugins) {
+188|    let arena = Arena::new();
+189|    let options = Options::default();
+190|
+191|    let root = parse_document(&arena, input, &options);
+192|    let mut output = String::new();
+193|    html::format_document_with_plugins(root, &options, &mut output, plugins).unwrap();
+194|    compare_strs(&output, expected, "regular", input);
+195|
+196|    let mut md = String::new();
+197|    cm::format_document(root, &options, &mut md).unwrap();
+198|
+199|    let root = parse_document(&arena, &md, &options);
+200|    let mut output_from_rt = String::new();
+201|    html::format_document_with_plugins(root, &options, &mut output_from_rt, plugins).unwrap();
+202|    compare_strs(&output_from_rt, expected, "roundtrip", &md);
+203|}
+204|
+205|#[track_caller]
+206|fn xml(input: &str, expected: &str) {
+207|    xml_opts(input, expected, |_| ());
+208|}
+209|
+210|#[track_caller]
+211|fn xml_opts<F>(input: &str, expected: &str, opts: F)
+212|where
+213|    F: Fn(&mut Options),
+214|{
+215|    let arena = Arena::new();
+216|    let mut options = Options::default();
+217|    opts(&mut options);
+218|
+219|    let root = parse_document(&arena, input, &options);
+220|    let mut output = String::new();
+221|    crate::xml::format_document(root, &options, &mut output).unwrap();
+222|    compare_strs(&output, expected, "regular", input);
+223|
+224|    if options.render.sourcepos {
+225|        return;
+226|    }
+227|
+228|    let mut md = String::new();
+229|    cm::format_document(root, &options, &mut md).unwrap();
+230|
+231|    let root = parse_document(&arena, &md, &options);
+232|    let mut output_from_rt = String::new();
+233|    crate::xml::format_document(root, &options, &mut output_from_rt).unwrap();
+234|    compare_strs(&output_from_rt, expected, "roundtrip", &md);
+235|}
+236|
+237|fn assert_node_eq(node: Node<'_>, location: &[usize], expected: &NodeValue) {
+238|    let node = location
+239|        .iter()
+240|        .fold(node, |node, &n| node.children().nth(n).unwrap());
+241|
+242|    let data = node.data();
+243|    let actual = format!("{:?}", data.value);
+244|    let expected = format!("{:?}", expected);
+245|
+246|    compare_strs(&actual, &expected, "ast comparison", "ast node");
+247|}
+248|
+249|macro_rules! sourcepos {
+250|    (($spsl:literal:$spsc:literal-$spel:literal:$spec:literal)) => {
+251|        $crate::nodes::Sourcepos {
+252|            start: $crate::nodes::LineColumn {
+253|                line: $spsl,
+254|                column: $spsc,
+255|            },
+256|            end: $crate::nodes::LineColumn {
+257|                line: $spel,
+258|                column: $spec,
+259|            },
+260|        }
+261|    };
+262|    ((XXX)) => {
+263|        $crate::tests::sourcepos!((0:1-0:1))
+264|    };
+265|}
+266|
+267|pub(crate) use sourcepos;
+268|
+269|macro_rules! ast {
+270|    (($name:tt $sp:tt $( $content:tt )*)) => {
+271|        AstMatchTree {
+272|            name: stringify!($name).to_string(),
+273|            sourcepos: sourcepos!($sp),
+274|            matches: vec![ $( ast_content!($content), )* ],
+275|        }
+276|    };
+277|}
+278|
+279|macro_rules! ast_content {
+280|    ($text:literal) => {AstMatchContent::Text($text.to_string())};
+281|    ([ $( $children:tt )* ]) => {
+282|        AstMatchContent::Children(vec![ $( ast!($children), )* ])
+283|    };
+284|}
+285|
+286|pub(crate) use ast;
+287|pub(crate) use ast_content;
+288|
+289|#[track_caller]
+290|fn assert_ast_match_i<F>(md: &str, amt: AstMatchTree, opts: F)
+291|where
+292|    F: Fn(&mut Options),
+293|{
+294|    let mut options = Options::default();
+295|    options.render.sourcepos = true;
+296|    opts(&mut options);
+297|
+298|    let result = panic::catch_unwind(|| {
+299|        let arena = Arena::new();
+300|        let root = parse_document(&arena, md, &options);
+301|
+302|        amt.assert_match(root);
+303|    });
+304|
+305|    if let Err(err) = result {
+306|        let arena = Arena::new();
+307|        let root = parse_document(&arena, md, &options);
+308|
+309|        let mut output = String::new();
+310|        // Show escaped nodes in debugging XML where they exist.
+311|        options.render.escaped_char_spans = true;
+312|        format_xml(root, &options, &mut output).unwrap();
+313|        eprintln!("{output}");
+314|
+315|        panic::resume_unwind(err)
+316|    }
+317|}
+318|
+319|macro_rules! assert_ast_match {
+320|    ([ $( $optclass:ident.$optname:ident ),* ], $( $md:literal )+, $amt:tt,) => {
+321|        assert_ast_match!(
+322|            [ $( $optclass.$optname ),* ],
+323|            $( $md )+,
+324|            $amt
+325|        )
+326|    };
+327|    ([ $( $optclass:ident.$optname:ident = $val:expr_2021 ),* ], $( $md:literal )+, $amt:tt) => {
+328|        crate::tests::assert_ast_match_i(
+329|            concat!( $( $md ),+ ),
+330|            ast!($amt),
+331|            |#[allow(unused_variables)] opts| {$(opts.$optclass.$optname = $val;)*},
+332|        );
+333|    };
+334|    ([ $( $optclass:ident.$optname:ident ),* ], $( $md:literal )+, $amt:tt) => {
+335|        assert_ast_match!(
+336|            [ $( $optclass.$optname  = true),* ],
+337|            $( $md )+,
+338|            $amt
+339|        )
+340|    };
+341|}
+342|
+343|pub(crate) use assert_ast_match;
+344|
+345|struct AstMatchTree {
+346|    name: String,
+347|    sourcepos: Sourcepos,
+348|    matches: Vec<AstMatchContent>,
+349|}
+350|
+351|enum AstMatchContent {
+352|    Text(String),
+353|    Children(Vec<AstMatchTree>),
+354|}
+355|
+356|impl AstMatchTree {
+357|    #[track_caller]
+358|    fn assert_match(&self, node: Node<'_>) {
+359|        let ast = node.data();
+360|        assert_eq!(self.name, ast.value.xml_node_name(), "node type matches");
+361|        assert_eq!(self.sourcepos, ast.sourcepos, "sourcepos are equal");
+362|
+363|        let mut asserted_text = false;
+364|        let mut asserted_children = false;
+365|
+366|        for m in &self.matches {
+367|            match m {
+368|                AstMatchContent::Text(text) => match ast.value {
+369|                    NodeValue::Math(ref nm) => {
+370|                        assert_eq!(text, &nm.literal, "Math literal should match");
+371|                        asserted_text = true;
+372|                    }
+373|                    NodeValue::CodeBlock(ref ncb) => {
+374|                        assert_eq!(text, &ncb.literal, "CodeBlock literal should match");
+375|                        asserted_text = true;
+376|                    }
+377|                    NodeValue::HtmlBlock(ref nhb) => {
+378|                        assert_eq!(text, &nhb.literal, "HtmlBlock literal should match");
+379|                        asserted_text = true;
+380|                    }
+381|                    #[cfg(feature = "phoenix_heex")]
+382|                    NodeValue::HeexBlock(ref nhb) => {
+383|                        assert_eq!(text, &nhb.literal, "HeexBlock literal should match");
+384|                        asserted_text = true;
+385|                    }
+386|                    NodeValue::HtmlInline(ref nhi) => {
+387|                        assert_eq!(text, nhi, "HtmlInline content should match");
+388|                        asserted_text = true;
+389|                    }
+390|                    #[cfg(feature = "phoenix_heex")]
+391|                    NodeValue::HeexInline(ref nhi) => {
+392|                        assert_eq!(text, nhi, "HeexInline content should match");
+393|                        asserted_text = true;
+394|                    }
+395|                    NodeValue::Text(ref nt) => {
+396|                        assert_eq!(text, nt, "Text content should match");
+397|                        asserted_text = true;
+398|                    }
+399|                    NodeValue::Link(ref nl) => {
+400|                        assert_eq!(text, &nl.url, "Link destination should match");
+401|                        asserted_text = true;
+402|                    }
+403|                    NodeValue::Image(ref ni) => {
+404|                        assert_eq!(text, &ni.url, "Image source should match");
+405|                        asserted_text = true;
+406|                    }
+407|                    NodeValue::FrontMatter(ref nfm) => {
+408|                        assert_eq!(text, nfm, "Front matter content should match");
+409|                        asserted_text = true;
+410|                    }
+411|                    _ => panic!(
+412|                        "no text content matcher for this node type: {:?}",
+413|                        ast.value
+414|                    ),
+415|                },
+416|                AstMatchContent::Children(children) => {
+417|                    assert_eq!(
+418|                        children.len(),
+419|                        node.children().count(),
+420|                        "children count should match"
+421|                    );
+422|                    for (e, a) in children.iter().zip(node.children()) {
+423|                        e.assert_match(a);
+424|                    }
+425|                    asserted_children = true;
+426|                }
+427|            }
+428|        }
+429|
+430|        assert!(
+431|            asserted_children || node.children().count() == 0,
+432|            "children were not asserted"
+433|        );
+434|        assert!(
+435|            asserted_text
+436|                || !matches!(
+437|                    ast.value,
+438|                    NodeValue::Math(_)
+439|                        | NodeValue::CodeBlock(_)
+440|                        | NodeValue::Text(_)
+441|                        | NodeValue::Link(_)
+442|                        | NodeValue::Image(_)
+443|                        | NodeValue::FrontMatter(_)
+444|                        | NodeValue::HtmlBlock(_)
+445|                        | NodeValue::HtmlInline(_)
+446|                ),
+447|            "text wasn't asserted"
+448|        );
+449|    }
+450|}

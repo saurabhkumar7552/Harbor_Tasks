@@ -1,0 +1,604 @@
+Read text file `/workspace/repo/src/nodes.rs`.
+(499 line(s) above)
+500|
+501|    /// The indentation level of the fence marker.
+502|    pub fence_offset: usize,
+503|}
+504|
+505|/// An inline math span
+506|#[derive(Default, Debug, Clone, PartialEq, Eq)]
+507|pub struct NodeMath {
+508|    /// Whether this is dollar math (`$` or `$$`).
+509|    /// `false` indicates it is code math
+510|    pub dollar_math: bool,
+511|
+512|    /// Whether this is display math (using `$$`)
+513|    pub display_math: bool,
+514|
+515|    /// The literal contents of the math span.
+516|    /// As the contents are not interpreted as Markdown at all,
+517|    /// they are contained within this structure,
+518|    /// rather than inserted into a child inline of any kind.
+519|    pub literal: String,
+520|}
+521|
+522|/// The metadata of an Alert node.
+523|#[derive(Debug, Clone, PartialEq, Eq)]
+524|pub struct NodeAlert {
+525|    /// Type of alert
+526|    pub alert_type: AlertType,
+527|
+528|    /// Overridden title. If `None`, then use the default title.
+529|    pub title: Option<String>,
+530|
+531|    /// Originated from a multiline blockquote.
+532|    pub multiline: bool,
+533|
+534|    /// The length of the fence (multiline only).
+535|    pub fence_length: usize,
+536|
+537|    /// The indentation level of the fence marker (multiline only)
+538|    pub fence_offset: usize,
+539|}
+540|
+541|/// The type of alert.
+542|#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+543|pub enum AlertType {
+544|    /// Useful information that users should know, even when skimming content
+545|    #[default]
+546|    Note,
+547|
+548|    /// Helpful advice for doing things better or more easily
+549|    Tip,
+550|
+551|    /// Key information users need to know to achieve their goal
+552|    Important,
+553|
+554|    /// Urgent info that needs immediate user attention to avoid problems
+555|    Warning,
+556|
+557|    /// Advises about risks or negative outcomes of certain actions
+558|    Caution,
+559|}
+560|
+561|impl AlertType {
+562|    /// Returns the default title for an alert type
+563|    pub fn default_title(&self) -> &'static str {
+564|        match *self {
+565|            AlertType::Note => "Note",
+566|            AlertType::Tip => "Tip",
+567|            AlertType::Important => "Important",
+568|            AlertType::Warning => "Warning",
+569|            AlertType::Caution => "Caution",
+570|        }
+571|    }
+572|
+573|    /// Returns the CSS class to use for an alert type
+574|    pub fn css_class(&self) -> &'static str {
+575|        match *self {
+576|            AlertType::Note => "markdown-alert-note",
+577|            AlertType::Tip => "markdown-alert-tip",
+578|            AlertType::Important => "markdown-alert-important",
+579|            AlertType::Warning => "markdown-alert-warning",
+580|            AlertType::Caution => "markdown-alert-caution",
+581|        }
+582|    }
+583|}
+584|
+585|impl NodeValue {
+586|    /// Indicates whether this node is a block node or inline node.
+587|    pub fn block(&self) -> bool {
+588|        match *self {
+589|            NodeValue::Document
+590|            | NodeValue::BlockQuote
+591|            | NodeValue::FootnoteDefinition(_)
+592|            | NodeValue::List(..)
+593|            | NodeValue::DescriptionList
+594|            | NodeValue::DescriptionItem(_)
+595|            | NodeValue::DescriptionTerm
+596|            | NodeValue::DescriptionDetails
+597|            | NodeValue::Item(..)
+598|            | NodeValue::CodeBlock(..)
+599|            | NodeValue::HtmlBlock(..)
+600|            | NodeValue::Paragraph
+601|            | NodeValue::Heading(..)
+602|            | NodeValue::ThematicBreak
+603|            | NodeValue::Table(..)
+604|            | NodeValue::TableRow(..)
+605|            | NodeValue::TableCell
+606|            | NodeValue::TaskItem(..)
+607|            | NodeValue::MultilineBlockQuote(_)
+608|            | NodeValue::Alert(_)
+609|            | NodeValue::Subtext => true,
+610|            #[cfg(feature = "phoenix_heex")]
+611|            NodeValue::HeexBlock(..) => true,
+612|            _ => false,
+613|        }
+614|    }
+615|
+616|    /// Whether the type the node is of can contain inline nodes.
+617|    pub fn contains_inlines(&self) -> bool {
+618|        matches!(
+619|            *self,
+620|            NodeValue::Paragraph
+621|                | NodeValue::Heading(..)
+622|                | NodeValue::TableCell
+623|                | NodeValue::Subtext
+624|        )
+625|    }
+626|
+627|    /// Return a reference to the text of a `Text` inline, if this node is one.
+628|    ///
+629|    /// Convenience method.
+630|    pub fn text(&self) -> Option<&str> {
+631|        match *self {
+632|            NodeValue::Text(ref t) => Some(t),
+633|            _ => None,
+634|        }
+635|    }
+636|
+637|    /// Return a mutable reference to the text of a `Text` inline, if this node is one.
+638|    ///
+639|    /// Convenience method.
+640|    pub fn text_mut(&mut self) -> Option<&mut Cow<'static, str>> {
+641|        match *self {
+642|            NodeValue::Text(ref mut t) => Some(t),
+643|            _ => None,
+644|        }
+645|    }
+646|
+647|    /// Returns the name this kind of node gets in an XML document.  Follows
+648|    /// the CommonMark DTD for nodes from the spec, otherwise we just vibe in a
+649|    /// stable way.
+650|    pub fn xml_node_name(&self) -> &'static str {
+651|        match *self {
+652|            NodeValue::Document => "document",
+653|            NodeValue::BlockQuote => "block_quote",
+654|            NodeValue::FootnoteDefinition(_) => "footnote_definition",
+655|            NodeValue::List(..) => "list",
+656|            NodeValue::DescriptionList => "description_list",
+657|            NodeValue::DescriptionItem(_) => "description_item",
+658|            NodeValue::DescriptionTerm => "description_term",
+659|            NodeValue::DescriptionDetails => "description_details",
+660|            NodeValue::Item(..) => "item",
+661|            NodeValue::CodeBlock(..) => "code_block",
+662|            NodeValue::HtmlBlock(..) => "html_block",
+663|            #[cfg(feature = "phoenix_heex")]
+664|            NodeValue::HeexBlock(..) => "heex_block",
+665|            NodeValue::Paragraph => "paragraph",
+666|            NodeValue::Heading(..) => "heading",
+667|            NodeValue::ThematicBreak => "thematic_break",
+668|            NodeValue::Table(..) => "table",
+669|            NodeValue::TableRow(..) => "table_row",
+670|            NodeValue::TableCell => "table_cell",
+671|            NodeValue::Text(..) => "text",
+672|            NodeValue::SoftBreak => "softbreak",
+673|            NodeValue::LineBreak => "linebreak",
+674|            NodeValue::Image(..) => "image",
+675|            NodeValue::Link(..) => "link",
+676|            NodeValue::Emph => "emph",
+677|            NodeValue::Strong => "strong",
+678|            NodeValue::Code(..) => "code",
+679|            NodeValue::HtmlInline(..) => "html_inline",
+680|            #[cfg(feature = "phoenix_heex")]
+681|            NodeValue::HeexInline(..) => "heex_inline",
+682|            NodeValue::Raw(..) => "raw",
+683|            NodeValue::Strikethrough => "strikethrough",
+684|            NodeValue::Highlight => "highlight",
+685|            NodeValue::FrontMatter(_) => "frontmatter",
+686|            NodeValue::TaskItem { .. } => "taskitem",
+687|            NodeValue::Superscript => "superscript",
+688|            NodeValue::FootnoteReference(..) => "footnote_reference",
+689|            #[cfg(feature = "shortcodes")]
+690|            NodeValue::ShortCode(_) => "shortcode",
+691|            NodeValue::MultilineBlockQuote(_) => "multiline_block_quote",
+692|            NodeValue::Escaped => "escaped",
+693|            NodeValue::Math(..) => "math",
+694|            NodeValue::WikiLink(..) => "wikilink",
+695|            NodeValue::Underline => "underline",
+696|            NodeValue::Subscript => "subscript",
+697|            NodeValue::SpoileredText => "spoiler",
+698|            NodeValue::EscapedTag(_) => "escaped_tag",
+699|            NodeValue::Alert(_) => "alert",
+700|            NodeValue::Subtext => "subtext",
+701|        }
+702|    }
+703|
+704|    pub(crate) fn accepts_lines(&self) -> bool {
+705|        match *self {
+706|            NodeValue::Paragraph
+707|            | NodeValue::Heading(..)
+708|            | NodeValue::CodeBlock(..)
+709|            | NodeValue::Subtext => true,
+710|            #[cfg(feature = "phoenix_heex")]
+711|            NodeValue::HeexBlock(..) => true,
+712|            _ => false,
+713|        }
+714|    }
+715|}
+716|
+717|/// A single node in the CommonMark AST.
+718|///
+719|/// The struct contains metadata about the node's position in the original document, and the core
+720|/// enum, `NodeValue`.
+721|#[derive(Clone, PartialEq, Eq)]
+722|pub struct Ast {
+723|    /// The node value itself.
+724|    pub value: NodeValue,
+725|
+726|    /// The positions in the source document this node comes from.
+727|    pub sourcepos: Sourcepos,
+728|
+729|    pub(crate) content: String,
+730|    pub(crate) open: bool,
+731|    pub(crate) last_line_blank: bool,
+732|    pub(crate) table_visited: bool,
+733|    pub(crate) line_offsets: Vec<usize>,
+734|}
+735|
+736|impl std::fmt::Debug for Ast {
+737|    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+738|        write!(f, "<{:?} ({})>", self.value, self.sourcepos)
+739|    }
+740|}
+741|
+742|#[allow(dead_code)]
+743|#[cfg(target_pointer_width = "64")]
+744|/// Assert the size of Ast is 128 bytes. It's pretty big; let's stop it getting
+745|/// bigger.
+746|const AST_SIZE_ASSERTION: [u8; 128] = [0; std::mem::size_of::<Ast>()];
+747|
+748|#[allow(dead_code)]
+749|#[cfg(target_pointer_width = "64")]
+750|/// Assert the total size of what we allocate in the Arena, for reference.
+751|///
+752|/// Note that the size adds to Ast:
+753|/// * 8 bytes for RefCell.
+754|/// * 40 bytes for arena_tree::Node's 5 pointers.
+755|const AST_NODE_SIZE_ASSERTION: [u8; 176] = [0; std::mem::size_of::<AstNode<'_>>()];
+756|
+757|/// Represents the position in the source Markdown this node was rendered from.
+758|#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+759|pub struct Sourcepos {
+760|    /// The line and column of the first character of this node.
+761|    pub start: LineColumn,
+762|    /// The line and column of the last character of this node.
+763|    pub end: LineColumn,
+764|}
+765|
+766|impl std::fmt::Debug for Sourcepos {
+767|    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+768|        std::fmt::Display::fmt(self, f)
+769|    }
+770|}
+771|
+772|impl std::fmt::Display for Sourcepos {
+773|    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+774|        write!(
+775|            f,
+776|            "{}:{}-{}:{}",
+777|            self.start.line, self.start.column, self.end.line, self.end.column,
+778|        )
+779|    }
+780|}
+781|
+782|impl From<(LineColumn, LineColumn)> for Sourcepos {
+783|    fn from((start, end): (LineColumn, LineColumn)) -> Sourcepos {
+784|        Sourcepos { start, end }
+785|    }
+786|}
+787|
+788|impl From<(usize, usize, usize, usize)> for Sourcepos {
+789|    fn from(sp: (usize, usize, usize, usize)) -> Sourcepos {
+790|        Sourcepos {
+791|            start: LineColumn {
+792|                line: sp.0,
+793|                column: sp.1,
+794|            },
+795|            end: LineColumn {
+796|                line: sp.2,
+797|                column: sp.3,
+798|            },
+799|        }
+800|    }
+801|}
+802|
+803|/// Represents the 1-based line and column positions of a given character.
+804|#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+805|pub struct LineColumn {
+806|    /// The 1-based line number of the character.
+807|    pub line: usize,
+808|    /// The 1-based column number of the character.
+809|    pub column: usize,
+810|}
+811|
+812|impl From<(usize, usize)> for LineColumn {
+813|    fn from(lc: (usize, usize)) -> LineColumn {
+814|        LineColumn {
+815|            line: lc.0,
+816|            column: lc.1,
+817|        }
+818|    }
+819|}
+820|
+821|impl LineColumn {
+822|    /// Return a new LineColumn based on this one, with the column adjusted by offset.
+823|    pub fn column_add(&self, offset: isize) -> LineColumn {
+824|        LineColumn {
+825|            line: self.line,
+826|            column: usize::try_from((self.column as isize) + offset).unwrap(),
+827|        }
+828|    }
+829|}
+830|
+831|impl Ast {
+832|    /// Create a new AST node with the given value and starting sourcepos. The
+833|    /// end column is set to zero; it is expected this will be set manually
+834|    /// or later in the parse.  Use [`Ast::new_with_sourcepos`] if you have full
+835|    /// sourcepos.
+836|    pub fn new(value: NodeValue, start: LineColumn) -> Self {
+837|        Ast {
+838|            value,
+839|            content: String::new(),
+840|            sourcepos: (start.line, start.column, start.line, 0).into(),
+841|            open: true,
+842|            last_line_blank: false,
+843|            table_visited: false,
+844|            line_offsets: Vec::new(),
+845|        }
+846|    }
+847|
+848|    /// Create a new AST node with the given value and sourcepos.
+849|    pub fn new_with_sourcepos(value: NodeValue, sourcepos: Sourcepos) -> Self {
+850|        Ast {
+851|            value,
+852|            content: String::new(),
+853|            sourcepos,
+854|            open: true,
+855|            last_line_blank: false,
+856|            table_visited: false,
+857|            line_offsets: Vec::new(),
+858|        }
+859|    }
+860|}
+861|
+862|/// The type of a node within the document.
+863|///
+864|/// It is bound by the lifetime `'a`, which corresponds to the `Arena` nodes are
+865|/// allocated in. Child `Ast`s are wrapped in `RefCell` for interior mutability.
+866|///
+867|/// You can construct a new `AstNode` from a `NodeValue` using the `From` trait:
+868|///
+869|/// ```rust
+870|/// # use comrak::nodes::{AstNode, NodeValue};
+871|/// let root = AstNode::from(NodeValue::Document);
+872|/// ```
+873|///
+874|/// Note that no sourcepos information is given to the created node. If you wish
+875|/// to assign sourcepos information, use the `From` trait to create an `AstNode`
+876|/// from an `Ast`:
+877|///
+878|/// ```rust
+879|/// # use comrak::nodes::{Ast, AstNode, NodeValue};
+880|/// let root = AstNode::from(Ast::new_with_sourcepos(
+881|///     NodeValue::Paragraph,
+882|///     (4, 1, 4, 10).into(),
+883|/// ));
+884|/// ```
+885|///
+886|/// For practical use, you'll probably need it allocated in an `Arena`, in which
+887|/// case you can use `.into()` to simplify creation:
+888|///
+889|/// ```rust
+890|/// # use comrak::{nodes::{AstNode, NodeValue}, Arena};
+891|/// # let arena = Arena::new();
+892|/// let node_in_arena = arena.alloc(NodeValue::Document.into());
+893|/// ```
+894|pub type AstNode<'a> = arena_tree::Node<'a, RefCell<Ast>>;
+895|
+896|/// A reference to a node in an arena.  Unless you are manually creating nodes
+897|/// before the arena, this is the type you will see most often.
+898|pub type Node<'a> = &'a AstNode<'a>;
+899|
+900|impl From<NodeValue> for AstNode<'_> {
+901|    /// Create a new AST node with the given value. The sourcepos is set to (0,0)-(0,0).
+902|    fn from(value: NodeValue) -> Self {
+903|        arena_tree::Node::new(RefCell::new(Ast::new(value, LineColumn::default())))
+904|    }
+905|}
+906|
+907|impl From<Ast> for AstNode<'_> {
+908|    /// Create a new AST node with the given Ast.
+909|    fn from(ast: Ast) -> Self {
+910|        arena_tree::Node::new(RefCell::new(ast))
+911|    }
+912|}
+913|
+914|/// Validation errors produced by [arena_tree::Node::validate].
+915|#[derive(Debug, Clone)]
+916|pub enum ValidationError<'a> {
+917|    /// The type of a child node is not allowed in the parent node. This can happen when an inline
+918|    /// node is found in a block container, a block is found in an inline node, etc.
+919|    InvalidChildType {
+920|        /// The parent node.
+921|        parent: Node<'a>,
+922|        /// The child node.
+923|        child: Node<'a>,
+924|    },
+925|}
+926|
+927|impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+928|    /// Returns true if the given node can contain a node with the given value.
+929|    pub fn can_contain_type(&self, child: &NodeValue) -> bool {
+930|        match *child {
+931|            NodeValue::Document => {
+932|                return false;
+933|            }
+934|            NodeValue::FrontMatter(_) => {
+935|                return node_matches!(self, NodeValue::Document);
+936|            }
+937|            _ => {}
+938|        }
+939|
+940|        match self.data().value {
+941|            NodeValue::Document
+942|            | NodeValue::BlockQuote
+943|            | NodeValue::FootnoteDefinition(_)
+944|            | NodeValue::DescriptionTerm
+945|            | NodeValue::DescriptionDetails
+946|            | NodeValue::Item(..)
+947|            | NodeValue::TaskItem(..) => {
+948|                child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+949|            }
+950|            NodeValue::List(..) => matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..)),
+951|            NodeValue::DescriptionList => matches!(*child, NodeValue::DescriptionItem(_)),
+952|            NodeValue::DescriptionItem(_) => matches!(
+953|                *child,
+954|                NodeValue::DescriptionTerm | NodeValue::DescriptionDetails
+955|            ),
+956|            #[cfg(feature = "shortcodes")]
+957|            NodeValue::ShortCode(..) => !child.block(),
+958|            NodeValue::Paragraph
+959|            | NodeValue::Heading(..)
+960|            | NodeValue::Emph
+961|            | NodeValue::Strong
+962|            | NodeValue::Link(..)
+963|            | NodeValue::Image(..)
+964|            | NodeValue::WikiLink(..)
+965|            | NodeValue::Strikethrough
+966|            | NodeValue::Highlight
+967|            | NodeValue::Superscript
+968|            | NodeValue::SpoileredText
+969|            | NodeValue::Underline
+970|            | NodeValue::Subscript
+971|            | NodeValue::Subtext
+972|            // XXX: this is quite a hack: the EscapedTag _contains_ whatever was
+973|            // possibly going to fall into the spoiler. This should be fixed in
+974|            // inlines.
+975|            | NodeValue::EscapedTag(_)
+976|            => !child.block(),
+977|            NodeValue::Table(..) => matches!(*child, NodeValue::TableRow(..)),
+978|            NodeValue::TableRow(..) => matches!(*child, NodeValue::TableCell),
+979|            NodeValue::TableCell => {
+980|                #[cfg(feature = "shortcodes")]
+981|                if matches!(*child, NodeValue::ShortCode(..)) {
+982|                    return true;
+983|                }
+984|
+985|                #[cfg(feature = "phoenix_heex")]
+986|                if matches!(*child, NodeValue::HeexInline(_)) {
+987|                    return true;
+988|                }
+989|
+990|                matches!(
+991|                    *child,
+992|                    NodeValue::Text(..)
+993|                    | NodeValue::Code(..)
+994|                    | NodeValue::Emph
+995|                    | NodeValue::Strong
+996|                    | NodeValue::Link(..)
+997|                    | NodeValue::Image(..)
+998|                    | NodeValue::Strikethrough
+999|                    | NodeValue::Highlight
+1000|                    | NodeValue::HtmlInline(..)
+1001|                    | NodeValue::Math(..)
+1002|                    | NodeValue::WikiLink(..)
+1003|                    | NodeValue::FootnoteReference(..)
+1004|                    | NodeValue::Superscript
+1005|                    | NodeValue::SpoileredText
+1006|                    | NodeValue::Underline
+1007|                    | NodeValue::Subscript
+1008|                    | NodeValue::TaskItem(_)
+1009|                    | NodeValue::Escaped
+1010|                    | NodeValue::EscapedTag(_)
+1011|                )
+1012|            }
+1013|            NodeValue::MultilineBlockQuote(_) => {
+1014|                child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+1015|            }
+1016|            NodeValue::Alert(_) => {
+1017|                child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+1018|            }
+1019|
+1020|            NodeValue::Escaped => matches!(*child, NodeValue::Text(_)),
+1021|
+1022|            NodeValue::FrontMatter(_)
+1023|            | NodeValue::CodeBlock(_)
+1024|            | NodeValue::HtmlBlock(_)
+1025|            | NodeValue::ThematicBreak
+1026|            | NodeValue::Text(_)
+1027|            | NodeValue::SoftBreak
+1028|            | NodeValue::LineBreak
+1029|            | NodeValue::Code(_)
+1030|            | NodeValue::HtmlInline(_)
+1031|            | NodeValue::Raw(_)
+1032|            | NodeValue::FootnoteReference(_)
+1033|            | NodeValue::Math(_) => false,
+1034|
+1035|            #[cfg(feature = "phoenix_heex")]
+1036|            NodeValue::HeexBlock(_) | NodeValue::HeexInline(_) => false,
+1037|        }
+1038|    }
+1039|
+1040|    /// The Comrak representation of a markdown node in Rust isn't strict enough to rule out
+1041|    /// invalid trees according to the CommonMark specification. One simple example is that block
+1042|    /// containers, such as lists, should only contain blocks, but it's possible to put naked
+1043|    /// inline text in a list item. Such invalid trees can lead Comrak to generate incorrect output
+1044|    /// if rendered.
+1045|    ///
+1046|    /// This method performs additional structural checks to ensure that a markdown AST is valid
+1047|    /// according to the CommonMark specification.
+1048|    ///
+1049|    /// Note that those invalid trees can only be generated programmatically. Parsing markdown with
+1050|    /// Comrak, on the other hand, should always produce a valid tree.
+1051|    pub fn validate(&'a self) -> Result<(), ValidationError<'a>> {
+1052|        let mut stack = vec![self];
+1053|
+1054|        while let Some(node) = stack.pop() {
+1055|            // Check that this node type is valid wrt to the type of its parent.
+1056|            if let Some(parent) = node.parent() {
+1057|                if !parent.can_contain_type(&node.data().value) {
+1058|                    return Err(ValidationError::InvalidChildType {
+1059|                        parent,
+1060|                        child: node,
+1061|                    });
+1062|                }
+1063|            }
+1064|
+1065|            stack.extend(node.children());
+1066|        }
+1067|
+1068|        Ok(())
+1069|    }
+1070|
+1071|    pub(crate) fn last_child_is_open(&self) -> bool {
+1072|        self.last_child().is_some_and(|n| n.data().open)
+1073|    }
+1074|
+1075|    pub(crate) fn ends_with_blank_line(&self) -> bool {
+1076|        let mut it = Some(self);
+1077|        while let Some(cur) = it {
+1078|            if cur.data().last_line_blank {
+1079|                return true;
+1080|            }
+1081|            match cur.data().value {
+1082|                NodeValue::List(..) | NodeValue::Item(..) | NodeValue::TaskItem(..) => {
+1083|                    it = cur.last_child()
+1084|                }
+1085|                _ => it = None,
+1086|            };
+1087|        }
+1088|        false
+1089|    }
+1090|
+1091|    pub(crate) fn containing_block(&'a self) -> Option<Node<'a>> {
+1092|        let mut ch = Some(self);
+1093|        while let Some(n) = ch {
+1094|            if n.data().value.block() {
+1095|                return Some(n);
+1096|            }
+1097|            ch = n.parent();
+1098|        }
+1099|        None
+1100|    }
+1101|}

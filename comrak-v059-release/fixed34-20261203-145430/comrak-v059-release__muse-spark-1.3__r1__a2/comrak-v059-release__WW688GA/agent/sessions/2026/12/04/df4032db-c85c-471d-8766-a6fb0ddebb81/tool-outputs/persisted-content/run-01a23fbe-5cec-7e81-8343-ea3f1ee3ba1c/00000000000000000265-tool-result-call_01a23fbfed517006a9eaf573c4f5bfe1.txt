@@ -1,0 +1,332 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+1|mod autolink;
+2|mod inlines;
+3|pub mod options;
+4|#[cfg(feature = "phoenix_heex")]
+5|pub mod phoenix_heex;
+6|#[cfg(feature = "shortcodes")]
+7|pub mod shortcodes;
+8|mod table;
+9|
+10|use std::borrow::Cow;
+11|use std::cmp::{Ordering, min};
+12|use std::collections::{HashMap, VecDeque};
+13|use std::fmt::Debug;
+14|use std::mem;
+15|use std::str;
+16|
+17|use crate::Arena;
+18|use crate::ctype::{isdigit, isspace};
+19|use crate::entity;
+20|use crate::node_matches;
+21|use crate::nodes::{
+22|    self, AlertType, Ast, ListDelimType, ListType, Node, NodeAlert, NodeCodeBlock,
+23|    NodeDescriptionItem, NodeFootnoteDefinition, NodeHeading, NodeHtmlBlock, NodeList,
+24|    NodeMultilineBlockQuote, NodeTaskItem, NodeValue, Sourcepos,
+25|};
+26|use crate::parser::inlines::RefMap;
+27|pub use crate::parser::options::Options;
+28|use crate::scanners;
+29|use crate::strings::{self, Case, split_off_front_matter};
+30|
+31|const TAB_STOP: usize = 4;
+32|const CODE_INDENT: usize = 4;
+33|
+34|// Very deeply nested lists can cause quadratic performance issues.
+35|// This constant is used in open_new_blocks() to limit the nesting
+36|// depth. It is unlikely that a non-contrived markdown document will
+37|// be nested this deeply.
+38|const MAX_LIST_DEPTH: usize = 100;
+39|
+40|/// Parse a Markdown document to an AST.
+41|///
+42|/// See the documentation of the crate root for an example.
+43|pub fn parse_document<'a>(arena: &'a Arena<'a>, md: &str, options: &Options) -> Node<'a> {
+44|    let root = arena.alloc(
+45|        Ast {
+46|            value: NodeValue::Document,
+47|            content: String::new(),
+48|            sourcepos: (1, 1, 1, 1).into(),
+49|            open: true,
+50|            last_line_blank: false,
+51|            table_visited: false,
+52|            line_offsets: Vec::new(),
+53|        }
+54|        .into(),
+55|    );
+56|    Parser::new(arena, root, options).parse(md)
+57|}
+58|
+59|/// Return whether the byte at the given offset passes the callback.
+60|///
+61|/// Returns `false` if the offset is out of bounds.
+62|fn byte_matches<F>(bytes: &[u8], offset: usize, predicate: F) -> bool
+63|where
+64|    F: Fn(u8) -> bool,
+65|{
+66|    bytes.get(offset).is_some_and(|&b| predicate(b))
+67|}
+68|
+69|pub struct Parser<'a, 'o, 'c> {
+70|    arena: &'a Arena<'a>,
+71|    options: &'o Options<'c>,
+72|    refmap: RefMap,
+73|    footnote_defs: inlines::FootnoteDefs<'a>,
+74|    root: Node<'a>,
+75|    current: Node<'a>,
+76|    line_number: usize,
+77|    offset: usize,
+78|    column: usize,
+79|    thematic_break_kill_pos: usize,
+80|    first_nonspace: usize,
+81|    first_nonspace_column: usize,
+82|    indent: usize,
+83|    blank: bool,
+84|    partially_consumed_tab: bool,
+85|    curline_len: usize,
+86|    curline_end_col: usize,
+87|    last_line_length: usize,
+88|    total_size: usize,
+89|}
+90|
+91|/// A reference link's resolved details.
+92|#[derive(Clone, Debug)]
+93|pub struct ResolvedReference {
+94|    /// The destination URL of the reference link.
+95|    pub url: String,
+96|
+97|    /// The text of the link.
+98|    pub title: String,
+99|}
+100|
+101|struct FootnoteDefinition<'a> {
+102|    ix: Option<u32>,
+103|    node: Node<'a>,
+104|    name: String,
+105|    total_references: u32,
+106|}
+107|
+108|impl<'a, 'o, 'c> Parser<'a, 'o, 'c>
+109|where
+110|    'c: 'o,
+111|{
+112|    fn new(arena: &'a Arena<'a>, root: Node<'a>, options: &'o Options<'c>) -> Self {
+113|        Parser {
+114|            arena,
+115|            options,
+116|            refmap: RefMap::new(),
+117|            footnote_defs: inlines::FootnoteDefs::new(),
+118|            root,
+119|            current: root,
+120|            line_number: 0,
+121|            offset: 0,
+122|            column: 0,
+123|            thematic_break_kill_pos: 0,
+124|            first_nonspace: 0,
+125|            first_nonspace_column: 0,
+126|            indent: 0,
+127|            blank: false,
+128|            partially_consumed_tab: false,
+129|            curline_len: 0,
+130|            curline_end_col: 0,
+131|            last_line_length: 0,
+132|            total_size: 0,
+133|        }
+134|    }
+135|
+136|    fn parse(mut self, mut s: &str) -> Node<'a> {
+137|        if let Some(delimiter) = &self.options.extension.front_matter_delimiter {
+138|            if let Some((front_matter, rest)) = split_off_front_matter(s, delimiter) {
+139|                self.handle_front_matter(front_matter, delimiter);
+140|                s = rest;
+141|            }
+142|        }
+143|
+144|        let s = s;
+145|        let sb = s.as_bytes();
+146|
+147|        let end = s.len();
+148|        self.total_size = end;
+149|
+150|        let mut ix = 0;
+151|        let matcher = jetscii::bytes!(b'\r', b'\n');
+152|
+153|        while ix < end {
+154|            let mut eol = match matcher.find(&sb[ix..]) {
+155|                Some(offset) => ix + offset,
+156|                None => end,
+157|            };
+158|            if eol < end {
+159|                if sb[eol] == b'\r' {
+160|                    eol += 1;
+161|                    if eol < end && sb[eol] == b'\n' {
+162|                        eol += 1;
+163|                    }
+164|                } else if sb[eol] == b'\n' {
+165|                    eol += 1;
+166|                }
+167|            }
+168|
+169|            self.process_line(&s[ix..eol]);
+170|
+171|            ix = eol;
+172|        }
+173|
+174|        self.finalize_document();
+175|        self.postprocess_text_nodes(self.root);
+176|        self.root
+177|    }
+178|
+179|    fn handle_front_matter(&mut self, front_matter: &str, delimiter: &str) {
+180|        let lines = front_matter
+181|            .as_bytes()
+182|            .iter()
+183|            .filter(|b| **b == b'\n')
+184|            .count();
+185|
+186|        let stripped_front_matter = strings::remove_trailing_blank_lines_slice(front_matter);
+187|        let stripped_lines = stripped_front_matter
+188|            .as_bytes()
+189|            .iter()
+190|            .filter(|b| **b == b'\n')
+191|            .count();
+192|
+193|        let node = self.add_child(
+194|            self.root,
+195|            NodeValue::FrontMatter(front_matter.to_string()),
+196|            1,
+197|        );
+198|        self.finalize(node).unwrap();
+199|
+200|        node.data_mut().sourcepos = Sourcepos {
+201|            start: nodes::LineColumn { line: 1, column: 1 },
+202|            end: nodes::LineColumn {
+203|                line: 1 + stripped_lines,
+204|                column: delimiter.len(),
+205|            },
+206|        };
+207|        self.line_number += lines;
+208|    }
+209|
+210|    fn process_line(&mut self, line: &str) {
+211|        let bytes = line.as_bytes();
+212|
+213|        self.curline_len = line.len();
+214|        self.curline_end_col = line.len();
+215|        if self.curline_end_col > 0 && bytes[self.curline_end_col - 1] == b'\n' {
+216|            self.curline_end_col -= 1;
+217|        }
+218|        if self.curline_end_col > 0 && bytes[self.curline_end_col - 1] == b'\r' {
+219|            self.curline_end_col -= 1;
+220|        }
+221|
+222|        self.offset = 0;
+223|        self.column = 0;
+224|        self.first_nonspace = 0;
+225|        self.first_nonspace_column = 0;
+226|        self.indent = 0;
+227|        self.thematic_break_kill_pos = 0;
+228|        self.blank = false;
+229|        self.partially_consumed_tab = false;
+230|
+231|        if self.line_number == 0 && line.len() >= 3 && line.starts_with('\u{feff}') {
+232|            self.offset += 3;
+233|        }
+234|
+235|        self.line_number += 1;
+236|
+237|        if let Some((last_matched_container, all_matched)) = self.check_open_blocks(line) {
+238|            let mut container = last_matched_container;
+239|            let current = self.current;
+240|            self.open_new_blocks(&mut container, line, all_matched);
+241|
+242|            if current.same_node(self.current) {
+243|                self.add_text_to_container(container, last_matched_container, line);
+244|            }
+245|        }
+246|
+247|        self.last_line_length = self.curline_end_col;
+248|
+249|        self.curline_len = 0;
+250|        self.curline_end_col = 0;
+251|    }
+252|
+253|    ///////////////////////
+254|    // Check open blocks //
+255|    ///////////////////////
+256|
+257|    fn check_open_blocks(&mut self, line: &str) -> Option<(Node<'a>, bool)> {
+258|        let (all_matched, mut container) = self.check_open_blocks_inner(self.root, line)?;
+259|
+260|        if !all_matched {
+261|            container = container.parent().unwrap();
+262|        }
+263|
+264|        Some((container, all_matched))
+265|    }
+266|
+267|    fn check_open_blocks_inner(
+268|        &mut self,
+269|        mut container: Node<'a>,
+270|        line: &str,
+271|    ) -> Option<(bool, Node<'a>)> {
+272|        let mut all_matched = false;
+273|
+274|        loop {
+275|            if !container.last_child_is_open() {
+276|                all_matched = true;
+277|                break;
+278|            }
+279|            container = container.last_child().unwrap();
+280|            let ast = &mut container.data_mut();
+281|
+282|            self.find_first_nonspace(line);
+283|
+284|            match ast.value {
+285|                NodeValue::BlockQuote => {
+286|                    if !self.parse_block_quote_prefix(line) {
+287|                        break;
+288|                    }
+289|                }
+290|                NodeValue::Item(ref nl) => {
+291|                    if !self.parse_node_item_prefix(line, container, nl) {
+292|                        break;
+293|                    }
+294|                }
+295|                NodeValue::DescriptionItem(ref di) => {
+296|                    if !self.parse_description_item_prefix(line, container, di) {
+297|                        break;
+298|                    }
+299|                }
+300|                NodeValue::CodeBlock(..) => {
+301|                    if !self.parse_code_block_prefix(line, container, ast)? {
+302|                        break;
+303|                    }
+304|                }
+305|                NodeValue::HtmlBlock(ref nhb) => {
+306|                    if !self.parse_html_block_prefix(nhb.block_type) {
+307|                        break;
+308|                    }
+309|                }
+310|                NodeValue::Paragraph => {
+311|                    if self.blank {
+312|                        break;
+313|                    }
+314|                }
+315|                NodeValue::Table(..) => {
+316|                    if !table::matches(&line[self.first_nonspace..], self.options.extension.spoiler)
+317|                    {
+318|                        break;
+319|                    }
+320|                }
+321|                NodeValue::Heading(..)
+322|                | NodeValue::TableRow(..)
+323|                | NodeValue::TableCell
+324|                | NodeValue::Subtext => {
+325|                    break;
+326|                }
+327|                NodeValue::FootnoteDefinition(..) => {
+328|                    if !self.parse_footnote_definition_block_prefix(line) {
+329|                        break;
+330|                    }
+(more lines below)

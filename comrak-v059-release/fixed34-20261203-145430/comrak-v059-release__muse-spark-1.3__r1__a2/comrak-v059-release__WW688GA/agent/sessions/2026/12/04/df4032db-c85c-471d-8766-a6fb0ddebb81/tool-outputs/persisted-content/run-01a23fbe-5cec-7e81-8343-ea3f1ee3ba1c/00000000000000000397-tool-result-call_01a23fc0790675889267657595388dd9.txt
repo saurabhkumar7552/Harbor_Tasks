@@ -1,0 +1,503 @@
+Read text file `/workspace/repo/src/html.rs`.
+(419 line(s) above)
+420|fn render_block_quote<T>(
+421|    context: &mut Context<T>,
+422|    node: Node<'_>,
+423|    entering: bool,
+424|) -> Result<ChildRendering, fmt::Error> {
+425|    if entering {
+426|        context.cr()?;
+427|        context.write_str("<blockquote")?;
+428|        render_sourcepos(context, node)?;
+429|        context.write_str(">\n")?;
+430|    } else {
+431|        context.cr()?;
+432|        context.write_str("</blockquote>\n")?;
+433|    }
+434|    Ok(ChildRendering::HTML)
+435|}
+436|
+437|fn render_code<T>(
+438|    context: &mut Context<T>,
+439|    node: Node<'_>,
+440|    entering: bool,
+441|    nc: &NodeCode,
+442|) -> Result<ChildRendering, fmt::Error> {
+443|    if entering {
+444|        context.write_str("<code")?;
+445|        render_sourcepos(context, node)?;
+446|        context.write_str(">")?;
+447|        context.escape(&nc.literal)?;
+448|        context.write_str("</code>")?;
+449|    }
+450|
+451|    Ok(ChildRendering::HTML)
+452|}
+453|
+454|fn render_code_block<T>(
+455|    context: &mut Context<T>,
+456|    node: Node<'_>,
+457|    entering: bool,
+458|    ncb: &NodeCodeBlock,
+459|) -> Result<ChildRendering, fmt::Error> {
+460|    if entering {
+461|        if ncb.info.eq("math") {
+462|            render_math_code_block(context, node, &ncb.literal)?;
+463|        } else {
+464|            context.cr()?;
+465|
+466|            let mut first_tag = 0;
+467|            let mut pre_attributes: HashMap<&str, Cow<str>> = HashMap::new();
+468|            let mut code_attributes: HashMap<&str, Cow<str>> = HashMap::new();
+469|            let code_attr: String;
+470|
+471|            let literal = &ncb.literal;
+472|            let info = &ncb.info;
+473|            let info_bytes = info.as_bytes();
+474|
+475|            if !info.is_empty() {
+476|                while first_tag < info.len() && !isspace(info_bytes[first_tag]) {
+477|                    first_tag += 1;
+478|                }
+479|
+480|                let lang_str = &info[..first_tag];
+481|                let info_str = info[first_tag..].trim();
+482|
+483|                if context.options.render.github_pre_lang {
+484|                    pre_attributes.insert("lang", lang_str.into());
+485|
+486|                    if context.options.render.full_info_string && !info_str.is_empty() {
+487|                        pre_attributes.insert("data-meta", info_str.trim().into());
+488|                    }
+489|                } else {
+490|                    code_attr = format!("language-{}", lang_str);
+491|                    code_attributes.insert("class", code_attr.into());
+492|
+493|                    if context.options.render.full_info_string && !info_str.is_empty() {
+494|                        code_attributes.insert("data-meta", info_str.into());
+495|                    }
+496|                }
+497|            }
+498|
+499|            if context.options.render.sourcepos {
+500|                let ast = node.data();
+501|                pre_attributes.insert("data-sourcepos", ast.sourcepos.to_string().into());
+502|            }
+503|
+504|            match context.plugins.render.codefence_syntax_highlighter {
+505|                None => {
+506|                    write_opening_tag(context, "pre", pre_attributes.into_iter())?;
+507|                    write_opening_tag(context, "code", code_attributes.into_iter())?;
+508|
+509|                    context.escape(literal)?;
+510|
+511|                    context.write_str("</code></pre>\n")?
+512|                }
+513|                Some(highlighter) => {
+514|                    highlighter.write_pre_tag(context, pre_attributes)?;
+515|                    highlighter.write_code_tag(context, code_attributes)?;
+516|
+517|                    highlighter.write_highlighted(
+518|                        context,
+519|                        Some(&info[..first_tag]),
+520|                        &ncb.literal,
+521|                    )?;
+522|
+523|                    context.write_str("</code></pre>\n")?
+524|                }
+525|            }
+526|        }
+527|    }
+528|
+529|    Ok(ChildRendering::HTML)
+530|}
+531|
+532|fn render_emph<T>(
+533|    context: &mut Context<T>,
+534|    node: Node<'_>,
+535|    entering: bool,
+536|) -> Result<ChildRendering, fmt::Error> {
+537|    if entering {
+538|        context.write_str("<em")?;
+539|        render_sourcepos(context, node)?;
+540|        context.write_str(">")?;
+541|    } else {
+542|        context.write_str("</em>")?;
+543|    }
+544|
+545|    Ok(ChildRendering::HTML)
+546|}
+547|
+548|fn render_heading<T>(
+549|    context: &mut Context<T>,
+550|    node: Node<'_>,
+551|    entering: bool,
+552|    nh: &NodeHeading,
+553|) -> Result<ChildRendering, fmt::Error> {
+554|    match context.plugins.render.heading_adapter {
+555|        None => {
+556|            if entering {
+557|                context.cr()?;
+558|                write!(context, "<h{}", nh.level)?;
+559|                render_sourcepos(context, node)?;
+560|                context.write_str(">")?;
+561|
+562|                if let Some(ref prefix) = context.options.extension.header_ids {
+563|                    let text_content = collect_text(node);
+564|                    let id = context.anchorizer.anchorize(&text_content);
+565|                    write!(
+566|                        context,
+567|                        "<a href=\"#{}\" aria-hidden=\"true\" class=\"anchor\" id=\"{}{}\"></a>",
+568|                        id, prefix, id
+569|                    )?;
+570|                }
+571|            } else {
+572|                writeln!(context, "</h{}>", nh.level)?;
+573|            }
+574|        }
+575|        Some(adapter) => {
+576|            let text_content = collect_text(node);
+577|            let heading = HeadingMeta {
+578|                level: nh.level,
+579|                content: text_content,
+580|            };
+581|
+582|            if entering {
+583|                context.cr()?;
+584|                let sp = if context.options.render.sourcepos {
+585|                    Some(node.data().sourcepos)
+586|                } else {
+587|                    None
+588|                };
+589|                adapter.enter(context, &heading, sp)?;
+590|            } else {
+591|                adapter.exit(context, &heading)?;
+592|            }
+593|        }
+594|    }
+595|
+596|    Ok(ChildRendering::HTML)
+597|}
+598|
+599|fn render_html_block<T>(
+600|    context: &mut Context<T>,
+601|    entering: bool,
+602|    nhb: &NodeHtmlBlock,
+603|) -> Result<ChildRendering, fmt::Error> {
+604|    // No sourcepos.
+605|    if entering {
+606|        context.cr()?;
+607|        let literal = &nhb.literal;
+608|        if context.options.render.escape {
+609|            context.escape(literal)?;
+610|        } else if !context.options.render.r#unsafe {
+611|            context.write_str("<!-- raw HTML omitted -->")?;
+612|        } else if context.options.extension.tagfilter {
+613|            tagfilter_block(context, literal)?;
+614|        } else {
+615|            context.write_str(literal)?;
+616|        }
+617|        context.cr()?;
+618|    }
+619|
+620|    Ok(ChildRendering::HTML)
+621|}
+622|
+623|#[cfg(feature = "phoenix_heex")]
+624|fn render_heex_block<T>(
+625|    context: &mut Context<T>,
+626|    entering: bool,
+627|    nhb: &crate::nodes::NodeHeexBlock,
+628|) -> Result<ChildRendering, fmt::Error> {
+629|    if entering {
+630|        context.cr()?;
+631|        context.write_str(&nhb.literal)?;
+632|        context.cr()?;
+633|    }
+634|
+635|    Ok(ChildRendering::HTML)
+636|}
+637|
+638|#[cfg(feature = "phoenix_heex")]
+639|fn render_heex_inline<T>(
+640|    context: &mut Context<T>,
+641|    entering: bool,
+642|    literal: &str,
+643|) -> Result<ChildRendering, fmt::Error> {
+644|    if entering {
+645|        context.write_str(literal)?;
+646|    }
+647|
+648|    Ok(ChildRendering::HTML)
+649|}
+650|
+651|fn render_html_inline<T>(
+652|    context: &mut Context<T>,
+653|    entering: bool,
+654|    literal: &str,
+655|) -> Result<ChildRendering, fmt::Error> {
+656|    // No sourcepos.
+657|    if entering {
+658|        if context.options.render.escape {
+659|            context.escape(literal)?;
+660|        } else if !context.options.render.r#unsafe {
+661|            context.write_str("<!-- raw HTML omitted -->")?;
+662|        } else if context.options.extension.tagfilter && tagfilter(literal) {
+663|            context.write_str("&lt;")?;
+664|            context.write_str(&literal[1..])?;
+665|        } else {
+666|            context.write_str(literal)?;
+667|        }
+668|    }
+669|
+670|    Ok(ChildRendering::HTML)
+671|}
+672|
+673|fn render_image<T>(
+674|    context: &mut Context<T>,
+675|    node: Node<'_>,
+676|    entering: bool,
+677|    nl: &NodeLink,
+678|) -> Result<ChildRendering, fmt::Error> {
+679|    if entering {
+680|        if context.options.render.figure_with_caption {
+681|            context.write_str("<figure>")?;
+682|        }
+683|        context.write_str("<img")?;
+684|        render_sourcepos(context, node)?;
+685|        context.write_str(" src=\"")?;
+686|        let url = &nl.url;
+687|        if context.options.render.r#unsafe || !dangerous_url(url) {
+688|            if let Some(rewriter) = &context.options.extension.image_url_rewriter {
+689|                context.escape_href(&rewriter.to_html(&nl.url))?;
+690|            } else {
+691|                context.escape_href(url)?;
+692|            }
+693|        }
+694|        context.write_str("\" alt=\"")?;
+695|        return Ok(ChildRendering::Plain);
+696|    } else {
+697|        if !nl.title.is_empty() {
+698|            context.write_str("\" title=\"")?;
+699|            context.escape(&nl.title)?;
+700|        }
+701|        context.write_str("\" />")?;
+702|        if context.options.render.figure_with_caption {
+703|            if !nl.title.is_empty() {
+704|                context.write_str("<figcaption>")?;
+705|                context.escape(&nl.title)?;
+706|                context.write_str("</figcaption>")?;
+707|            }
+708|            context.write_str("</figure>")?;
+709|        };
+710|    }
+711|
+712|    Ok(ChildRendering::HTML)
+713|}
+714|
+715|fn render_item<T>(
+716|    context: &mut Context<T>,
+717|    node: Node<'_>,
+718|    entering: bool,
+719|) -> Result<ChildRendering, fmt::Error> {
+720|    if entering {
+721|        context.cr()?;
+722|        context.write_str("<li")?;
+723|        render_sourcepos(context, node)?;
+724|        context.write_str(">")?;
+725|    } else {
+726|        context.write_str("</li>\n")?;
+727|    }
+728|
+729|    Ok(ChildRendering::HTML)
+730|}
+731|
+732|fn render_line_break<T>(
+733|    context: &mut Context<T>,
+734|    node: Node<'_>,
+735|    entering: bool,
+736|) -> Result<ChildRendering, fmt::Error> {
+737|    if entering {
+738|        context.write_str("<br")?;
+739|        render_sourcepos(context, node)?;
+740|        context.write_str(" />\n")?;
+741|    }
+742|
+743|    Ok(ChildRendering::HTML)
+744|}
+745|
+746|fn render_link<T>(
+747|    context: &mut Context<T>,
+748|    node: Node<'_>,
+749|    entering: bool,
+750|    nl: &NodeLink,
+751|) -> Result<ChildRendering, fmt::Error> {
+752|    let parent_node = node.parent();
+753|
+754|    if !context.options.parse.relaxed_autolinks
+755|        || (parent_node.is_none() || !node_matches!(parent_node.unwrap(), NodeValue::Link(..)))
+756|    {
+757|        if entering {
+758|            context.write_str("<a")?;
+759|            render_sourcepos(context, node)?;
+760|            context.write_str(" href=\"")?;
+761|            let url = &nl.url;
+762|            if context.options.render.r#unsafe || !dangerous_url(url) {
+763|                if let Some(rewriter) = &context.options.extension.link_url_rewriter {
+764|                    context.escape_href(&rewriter.to_html(&nl.url))?;
+765|                } else {
+766|                    context.escape_href(url)?;
+767|                }
+768|            }
+769|            if !nl.title.is_empty() {
+770|                context.write_str("\" title=\"")?;
+771|                context.escape(&nl.title)?;
+772|            }
+773|            context.write_str("\">")?;
+774|        } else {
+775|            context.write_str("</a>")?;
+776|        }
+777|    }
+778|
+779|    Ok(ChildRendering::HTML)
+780|}
+781|
+782|fn render_list<T>(
+783|    context: &mut Context<T>,
+784|    node: Node<'_>,
+785|    entering: bool,
+786|    nl: &NodeList,
+787|) -> Result<ChildRendering, fmt::Error> {
+788|    if entering {
+789|        context.cr()?;
+790|        match nl.list_type {
+791|            ListType::Bullet => {
+792|                context.write_str("<ul")?;
+793|                if nl.is_task_list && context.options.render.tasklist_classes {
+794|                    context.write_str(" class=\"contains-task-list\"")?;
+795|                }
+796|                render_sourcepos(context, node)?;
+797|                context.write_str(">\n")?;
+798|            }
+799|            ListType::Ordered => {
+800|                context.write_str("<ol")?;
+801|                if nl.is_task_list && context.options.render.tasklist_classes {
+802|                    context.write_str(" class=\"contains-task-list\"")?;
+803|                }
+804|                render_sourcepos(context, node)?;
+805|                if nl.start == 1 {
+806|                    context.write_str(">\n")?;
+807|                } else {
+808|                    writeln!(context, " start=\"{}\">", nl.start)?;
+809|                }
+810|            }
+811|        }
+812|    } else if nl.list_type == ListType::Bullet {
+813|        context.write_str("</ul>\n")?;
+814|    } else {
+815|        context.write_str("</ol>\n")?;
+816|    }
+817|
+818|    Ok(ChildRendering::HTML)
+819|}
+820|
+821|fn render_paragraph<T>(
+822|    context: &mut Context<T>,
+823|    node: Node<'_>,
+824|    entering: bool,
+825|) -> Result<ChildRendering, fmt::Error> {
+826|    let tight = node
+827|        .parent()
+828|        .and_then(|n| n.parent())
+829|        .is_some_and(|n| match n.data().value {
+830|            NodeValue::List(nl) => nl.tight,
+831|            NodeValue::DescriptionItem(ndi) => ndi.tight,
+832|            _ => false,
+833|        })
+834|        || node
+835|            .parent()
+836|            .is_some_and(|n| node_matches!(n, NodeValue::DescriptionTerm));
+837|
+838|    if !tight {
+839|        if entering {
+840|            context.cr()?;
+841|            context.write_str("<p")?;
+842|            render_sourcepos(context, node)?;
+843|            context.write_str(">")?;
+844|        } else {
+845|            if let Some(parent) = node.parent() {
+846|                if let NodeValue::FootnoteDefinition(ref nfd) = parent.data().value {
+847|                    if node.next_sibling().is_none() {
+848|                        context.write_str(" ")?;
+849|                        put_footnote_backref(context, nfd)?;
+850|                    }
+851|                }
+852|            }
+853|            context.write_str("</p>\n")?;
+854|        }
+855|    }
+856|
+857|    Ok(ChildRendering::HTML)
+858|}
+859|
+860|fn render_soft_break<T>(
+861|    context: &mut Context<T>,
+862|    node: Node<'_>,
+863|    entering: bool,
+864|) -> Result<ChildRendering, fmt::Error> {
+865|    if entering {
+866|        if context.options.render.hardbreaks {
+867|            context.write_str("<br")?;
+868|            render_sourcepos(context, node)?;
+869|            context.write_str(" />\n")?;
+870|        } else {
+871|            context.write_str("\n")?;
+872|        }
+873|    }
+874|
+875|    Ok(ChildRendering::HTML)
+876|}
+877|
+878|fn render_strong<T>(
+879|    context: &mut Context<T>,
+880|    node: Node<'_>,
+881|    entering: bool,
+882|) -> Result<ChildRendering, fmt::Error> {
+883|    let parent_node = node.parent();
+884|    if !context.options.render.gfm_quirks
+885|        || (parent_node.is_none() || !node_matches!(parent_node.unwrap(), NodeValue::Strong))
+886|    {
+887|        if entering {
+888|            context.write_str("<strong")?;
+889|            render_sourcepos(context, node)?;
+890|            context.write_str(">")?;
+891|        } else {
+892|            context.write_str("</strong>")?;
+893|        }
+894|    }
+895|
+896|    Ok(ChildRendering::HTML)
+897|}
+898|
+899|fn render_text<T>(
+900|    context: &mut Context<T>,
+901|    entering: bool,
+902|    literal: &str,
+903|) -> Result<ChildRendering, fmt::Error> {
+904|    // Nowhere to put sourcepos.
+905|    if entering {
+906|        context.escape(literal)?;
+907|    }
+908|
+909|    Ok(ChildRendering::HTML)
+910|}
+911|
+912|fn render_thematic_break<T>(
+913|    context: &mut Context<T>,
+914|    node: Node<'_>,
+915|    entering: bool,
+916|) -> Result<ChildRendering, fmt::Error> {
+917|    if entering {
+918|        context.cr()?;
+919|        context.write_str("<hr")?;
+(more lines below)

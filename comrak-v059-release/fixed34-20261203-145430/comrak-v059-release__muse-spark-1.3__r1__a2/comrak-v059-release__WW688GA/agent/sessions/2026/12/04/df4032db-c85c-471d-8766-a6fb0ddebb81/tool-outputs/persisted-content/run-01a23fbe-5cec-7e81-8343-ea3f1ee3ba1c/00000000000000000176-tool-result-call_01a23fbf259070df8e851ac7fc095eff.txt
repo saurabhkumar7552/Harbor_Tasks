@@ -1,0 +1,743 @@
+Read text file `/workspace/repo/src/parser/options.rs`.
+(499 line(s) above)
+500|    /// ```
+501|    ///
+502|    /// ```rust
+503|    /// # use comrak::{markdown_to_html, Options};
+504|    /// let mut options = Options::default();
+505|    /// options.extension.cjk_friendly_emphasis = true;
+506|    ///
+507|    /// assert_eq!(markdown_to_html("**この文は重要です。**但这句话并不重要。", &options),
+508|    ///            "<p><strong>この文は重要です。</strong>但这句话并不重要。</p>\n");
+509|    /// ```
+510|    #[cfg_attr(feature = "bon", builder(default))]
+511|    pub cjk_friendly_emphasis: bool,
+512|
+513|    /// Enables block scoped subscript that acts similar to a header.
+514|    ///
+515|    /// ```md
+516|    /// -# subtext
+517|    /// ```
+518|    ///
+519|    /// ```rust
+520|    /// # use comrak::{markdown_to_html, Options};
+521|    /// let mut options = Options::default();
+522|    /// options.extension.subtext = true;
+523|    ///
+524|    /// assert_eq!(markdown_to_html("-# subtext", &options),
+525|    ///           "<p><sub>subtext</sub></p>\n");
+526|    /// ```
+527|    #[cfg_attr(feature = "bon", builder(default))]
+528|    pub subtext: bool,
+529|
+530|    /// Enables highlighting (mark) using `==`.
+531|    ///
+532|    /// ```md
+533|    /// Hey, ==this is important!==
+534|    /// ```
+535|    ///
+536|    /// ```rust
+537|    /// # use comrak::{markdown_to_html, Options};
+538|    /// let mut options = Options::default();
+539|    /// options.extension.highlight = true;
+540|    ///
+541|    /// assert_eq!(markdown_to_html("Hey, ==this is important!==", &options),
+542|    ///           "<p>Hey, <mark>this is important!</mark></p>\n");
+543|    /// ```
+544|    #[cfg_attr(feature = "bon", builder(default))]
+545|    pub highlight: bool,
+546|
+547|    #[cfg(feature = "phoenix_heex")]
+548|    #[cfg_attr(docsrs, doc(cfg(feature = "phoenix_heex")))]
+549|    /// Enables Phoenix HEEx template syntax support.
+550|    ///
+551|    /// Recognizes Phoenix HEEx directives, tags, and inline expressions.
+552|    ///
+553|    /// ```rust
+554|    /// # use comrak::{markdown_to_html, Options};
+555|    /// let mut options = Options::default();
+556|    /// options.extension.phoenix_heex = true;
+557|    /// ```
+558|    #[cfg_attr(feature = "bon", builder(default))]
+559|    pub phoenix_heex: bool,
+560|}
+561|
+562|impl Extension<'_> {
+563|    pub(crate) fn wikilinks(&self) -> Option<WikiLinksMode> {
+564|        match (
+565|            self.wikilinks_title_before_pipe,
+566|            self.wikilinks_title_after_pipe,
+567|        ) {
+568|            (false, false) => None,
+569|            (true, false) => Some(WikiLinksMode::TitleFirst),
+570|            (_, _) => Some(WikiLinksMode::UrlFirst),
+571|        }
+572|    }
+573|}
+574|
+575|#[non_exhaustive]
+576|#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+577|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+578|/// Selects between wikilinks with the title first or the URL first.
+579|pub enum WikiLinksMode {
+580|    /// Indicates that the URL precedes the title. For example: `[[http://example.com|link
+581|    /// title]]`.
+582|    UrlFirst,
+583|
+584|    /// Indicates that the title precedes the URL. For example: `[[link title|http://example.com]]`.
+585|    TitleFirst,
+586|}
+587|
+588|/// Trait for link and image URL rewrite extensions.
+589|pub trait URLRewriter: RefUnwindSafe + Send + Sync {
+590|    /// Converts the given URL from Markdown to its representation when output as HTML.
+591|    fn to_html(&self, url: &str) -> String;
+592|}
+593|
+594|impl Debug for dyn URLRewriter + '_ {
+595|    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result<(), std::fmt::Error> {
+596|        formatter.write_str("<dyn URLRewriter>")
+597|    }
+598|}
+599|
+600|impl<F> URLRewriter for F
+601|where
+602|    F: for<'a> Fn(&'a str) -> String,
+603|    F: RefUnwindSafe + Send + Sync,
+604|{
+605|    fn to_html(&self, url: &str) -> String {
+606|        self(url)
+607|    }
+608|}
+609|
+610|#[derive(Default, Clone, Debug)]
+611|#[cfg_attr(feature = "bon", derive(Builder))]
+612|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+613|/// Options for parser functions.
+614|pub struct Parse<'c> {
+615|    /// Punctuation (quotes, full-stops and hyphens) are converted into 'smart' punctuation.
+616|    ///
+617|    /// ```rust
+618|    /// # use comrak::{markdown_to_html, Options};
+619|    /// let mut options = Options::default();
+620|    /// assert_eq!(markdown_to_html("'Hello,' \"world\" ...", &options),
+621|    ///            "<p>'Hello,' &quot;world&quot; ...</p>\n");
+622|    ///
+623|    /// options.parse.smart = true;
+624|    /// assert_eq!(markdown_to_html("'Hello,' \"world\" ...", &options),
+625|    ///            "<p>‘Hello,’ “world” …</p>\n");
+626|    /// ```
+627|    #[cfg_attr(feature = "bon", builder(default))]
+628|    pub smart: bool,
+629|
+630|    /// The default info string for fenced code blocks.
+631|    ///
+632|    /// ```rust
+633|    /// # use comrak::{markdown_to_html, Options};
+634|    /// let mut options = Options::default();
+635|    /// assert_eq!(markdown_to_html("```\nfn hello();\n```\n", &options),
+636|    ///            "<pre><code>fn hello();\n</code></pre>\n");
+637|    ///
+638|    /// options.parse.default_info_string = Some("rust".into());
+639|    /// assert_eq!(markdown_to_html("```\nfn hello();\n```\n", &options),
+640|    ///            "<pre><code class=\"language-rust\">fn hello();\n</code></pre>\n");
+641|    /// ```
+642|    pub default_info_string: Option<String>,
+643|
+644|    /// Whether or not a simple `x` or `X` is used for tasklist or any other symbol is allowed.
+645|    #[cfg_attr(feature = "bon", builder(default))]
+646|    pub relaxed_tasklist_matching: bool,
+647|
+648|    /// Whether tasklist items can be parsed in table cells. At present, the
+649|    /// tasklist item must be the only content in the cell. Both tables and
+650|    /// tasklists much be enabled for this to work.
+651|    ///
+652|    /// ```rust
+653|    /// # use comrak::{markdown_to_html, Options};
+654|    /// let mut options = Options::default();
+655|    /// options.extension.table = true;
+656|    /// options.extension.tasklist = true;
+657|    /// assert_eq!(markdown_to_html("| val |\n| - |\n| [ ] |\n", &options),
+658|    ///            "<table>\n<thead>\n<tr>\n<th>val</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>[ ]</td>\n</tr>\n</tbody>\n</table>\n");
+659|    ///
+660|    /// options.parse.tasklist_in_table = true;
+661|    /// assert_eq!(markdown_to_html("| val |\n| - |\n| [ ] |\n", &options),
+662|    ///            "<table>\n<thead>\n<tr>\n<th>val</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>\n<input type=\"checkbox\" disabled=\"\" /> </td>\n</tr>\n</tbody>\n</table>\n");
+663|    /// ```
+664|    #[cfg_attr(feature = "bon", builder(default))]
+665|    pub tasklist_in_table: bool,
+666|
+667|    /// Relax parsing of autolinks, allow links to be detected inside brackets
+668|    /// and allow all url schemes. It is intended to allow a very specific type of autolink
+669|    /// detection, such as `[this http://and.com that]` or `{http://foo.com}`, on a best can basis.
+670|    ///
+671|    /// ```rust
+672|    /// # use comrak::{markdown_to_html, Options};
+673|    /// let mut options = Options::default();
+674|    /// options.extension.autolink = true;
+675|    /// assert_eq!(markdown_to_html("[https://foo.com]", &options),
+676|    ///            "<p>[https://foo.com]</p>\n");
+677|    ///
+678|    /// options.parse.relaxed_autolinks = true;
+679|    /// assert_eq!(markdown_to_html("[https://foo.com]", &options),
+680|    ///            "<p>[<a href=\"https://foo.com\">https://foo.com</a>]</p>\n");
+681|    /// ```
+682|    #[cfg_attr(feature = "bon", builder(default))]
+683|    pub relaxed_autolinks: bool,
+684|
+685|    /// Ignore setext headings in input.
+686|    ///
+687|    /// ```rust
+688|    /// # use comrak::{markdown_to_html, Options};
+689|    /// let mut options = Options::default();
+690|    /// let input = "setext heading\n---";
+691|    ///
+692|    /// assert_eq!(markdown_to_html(input, &options),
+693|    ///            "<h2>setext heading</h2>\n");
+694|    ///
+695|    /// options.parse.ignore_setext = true;
+696|    /// assert_eq!(markdown_to_html(input, &options),
+697|    ///            "<p>setext heading</p>\n<hr />\n");
+698|    /// ```
+699|    #[cfg_attr(feature = "bon", builder(default))]
+700|    pub ignore_setext: bool,
+701|
+702|    /// In case the parser encounters any potential links that have a broken
+703|    /// reference (e.g `[foo]` when there is no `[foo]: url` entry at the
+704|    /// bottom) the provided callback will be called with the reference name,
+705|    /// both in normalized form and unmodified, and the returned pair will be
+706|    /// used as the link destination and title if not [`None`].
+707|    ///
+708|    /// ```rust
+709|    /// # use std::{str, sync::Arc};
+710|    /// # use comrak::{markdown_to_html, options::BrokenLinkReference, Options, ResolvedReference};
+711|    /// let cb = |link_ref: BrokenLinkReference| match link_ref.normalized {
+712|    ///     "foo" => Some(ResolvedReference {
+713|    ///         url: "https://www.rust-lang.org/".to_string(),
+714|    ///         title: "The Rust Language".to_string(),
+715|    ///     }),
+716|    ///     _ => None,
+717|    /// };
+718|    ///
+719|    /// let mut options = Options::default();
+720|    /// options.parse.broken_link_callback = Some(Arc::new(cb));
+721|    ///
+722|    /// let output = markdown_to_html(
+723|    ///     "# Cool input!\nWow look at this cool [link][foo]. A [broken link] renders as text.",
+724|    ///     &options,
+725|    /// );
+726|    ///
+727|    /// assert_eq!(output,
+728|    ///            "<h1>Cool input!</h1>\n<p>Wow look at this cool \
+729|    ///            <a href=\"https://www.rust-lang.org/\" title=\"The Rust Language\">link</a>. \
+730|    ///            A [broken link] renders as text.</p>\n");
+731|    /// ```
+732|    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
+733|    pub broken_link_callback: Option<Arc<dyn BrokenLinkCallback + 'c>>,
+734|
+735|    /// Leave footnote definitions in place in the document tree, rather than
+736|    /// reordering them to the end.  This will also cause unreferenced footnote
+737|    /// definitions to remain in the tree, rather than being removed.
+738|    ///
+739|    /// Comrak's default formatters expect this option to be turned off, so use
+740|    /// with care if you use the default formatters.
+741|    ///
+742|    /// ```rust
+743|    /// # use comrak::{Arena, parse_document, Node, Options};
+744|    /// let mut options = Options::default();
+745|    /// options.extension.footnotes = true;
+746|    /// let arena = Arena::new();
+747|    /// let input = concat!(
+748|    ///   "Remember burning a CD?[^cd]\n",
+749|    ///   "\n",
+750|    ///   "[^cd]: In the Old Days, a 4x burner was considered good.\n",
+751|    ///   "\n",
+752|    ///   "[^dvd]: And DVD-RWs? Those were something else.\n",
+753|    ///   "\n",
+754|    ///   "Me neither.",
+755|    /// );
+756|    ///
+757|    /// fn node_kinds<'a>(doc: Node<'a>) -> Vec<&'static str> {
+758|    ///   doc.descendants().map(|n| n.data().value.xml_node_name()).collect()
+759|    /// }
+760|    ///
+761|    /// let root = parse_document(&arena, input, &options);
+762|    /// assert_eq!(
+763|    ///   node_kinds(root),
+764|    ///   &["document", "paragraph", "text", "footnote_reference", "paragraph", "text",
+765|    ///     "footnote_definition", "paragraph", "text"],
+766|    /// );
+767|    ///
+768|    /// options.parse.leave_footnote_definitions = true;
+769|    ///
+770|    /// let root = parse_document(&arena, input, &options);
+771|    /// assert_eq!(
+772|    ///   node_kinds(root),
+773|    ///   &["document", "paragraph", "text", "footnote_reference", "footnote_definition",
+774|    ///     "paragraph", "text", "footnote_definition", "paragraph", "text", "paragraph", "text"],
+775|    /// );
+776|    /// ```
+777|    #[cfg_attr(feature = "bon", builder(default))]
+778|    pub leave_footnote_definitions: bool,
+779|
+780|    /// Leave escaped characters in an `Escaped` node in the document tree.
+781|    ///
+782|    /// ```rust
+783|    /// # use comrak::{Arena, parse_document, Node, Options};
+784|    /// let mut options = Options::default();
+785|    /// let arena = Arena::new();
+786|    /// let input = "Notify user \\@example";
+787|    ///
+788|    /// fn node_kinds<'a>(doc: Node<'a>) -> Vec<&'static str> {
+789|    ///   doc.descendants().map(|n| n.data().value.xml_node_name()).collect()
+790|    /// }
+791|    ///
+792|    /// let root = parse_document(&arena, input, &options);
+793|    /// assert_eq!(
+794|    ///   node_kinds(root),
+795|    ///   &["document", "paragraph", "text"],
+796|    /// );
+797|    ///
+798|    /// options.parse.escaped_char_spans = true;
+799|    /// let root = parse_document(&arena, input, &options);
+800|    /// assert_eq!(
+801|    ///   node_kinds(root),
+802|    ///   &["document", "paragraph", "text", "escaped", "text", "text"],
+803|    /// );
+804|    /// ```
+805|    ///
+806|    /// Note that enabling the `escaped_char_spans` render option will cause
+807|    /// this option to be enabled.
+808|    #[cfg_attr(feature = "bon", builder(default))]
+809|    pub escaped_char_spans: bool,
+810|}
+811|
+812|/// The type of the callback used when a reference link is encountered with no
+813|/// matching reference.
+814|///
+815|/// The details of the broken reference are passed in the
+816|/// [`BrokenLinkReference`] argument. If a [`ResolvedReference`] is returned, it
+817|/// is used as the link; otherwise, no link is made and the reference text is
+818|/// preserved in its entirety.
+819|pub trait BrokenLinkCallback: RefUnwindSafe + Send + Sync {
+820|    /// Potentially resolve a single broken link reference.
+821|    fn resolve(&self, broken_link_reference: BrokenLinkReference) -> Option<ResolvedReference>;
+822|}
+823|
+824|impl Debug for dyn BrokenLinkCallback + '_ {
+825|    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result<(), fmt::Error> {
+826|        formatter.write_str("<dyn BrokenLinkCallback>")
+827|    }
+828|}
+829|
+830|impl<F> BrokenLinkCallback for F
+831|where
+832|    F: Fn(BrokenLinkReference) -> Option<ResolvedReference>,
+833|    F: RefUnwindSafe + Send + Sync,
+834|{
+835|    fn resolve(&self, broken_link_reference: BrokenLinkReference) -> Option<ResolvedReference> {
+836|        self(broken_link_reference)
+837|    }
+838|}
+839|
+840|/// Struct to the broken link callback, containing details on the link reference
+841|/// which failed to find a match.
+842|#[derive(Debug)]
+843|pub struct BrokenLinkReference<'l> {
+844|    /// The normalized reference link label. Unicode case folding is applied;
+845|    /// see <https://github.com/commonmark/commonmark-spec/issues/695> for a
+846|    /// discussion on the details of what this exactly means.
+847|    pub normalized: &'l str,
+848|
+849|    /// The original text in the link label.
+850|    pub original: &'l str,
+851|}
+852|
+853|#[derive(Default, Debug, Clone, Copy)]
+854|#[cfg_attr(feature = "bon", derive(Builder))]
+855|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+856|/// Options for formatter functions.
+857|pub struct Render {
+858|    /// [Soft line breaks](http://spec.commonmark.org/0.27/#soft-line-breaks) in the input
+859|    /// translate into hard line breaks in the output.
+860|    ///
+861|    /// ```rust
+862|    /// # use comrak::{markdown_to_html, Options};
+863|    /// let mut options = Options::default();
+864|    /// assert_eq!(markdown_to_html("Hello.\nWorld.\n", &options),
+865|    ///            "<p>Hello.\nWorld.</p>\n");
+866|    ///
+867|    /// options.render.hardbreaks = true;
+868|    /// assert_eq!(markdown_to_html("Hello.\nWorld.\n", &options),
+869|    ///            "<p>Hello.<br />\nWorld.</p>\n");
+870|    /// ```
+871|    #[cfg_attr(feature = "bon", builder(default))]
+872|    pub hardbreaks: bool,
+873|
+874|    /// GitHub-style `<pre lang="xyz">` is used for fenced code blocks with info tags.
+875|    ///
+876|    /// ```rust
+877|    /// # use comrak::{markdown_to_html, Options};
+878|    /// let mut options = Options::default();
+879|    /// assert_eq!(markdown_to_html("``` rust\nfn hello();\n```\n", &options),
+880|    ///            "<pre><code class=\"language-rust\">fn hello();\n</code></pre>\n");
+881|    ///
+882|    /// options.render.github_pre_lang = true;
+883|    /// assert_eq!(markdown_to_html("``` rust\nfn hello();\n```\n", &options),
+884|    ///            "<pre lang=\"rust\"><code>fn hello();\n</code></pre>\n");
+885|    /// ```
+886|    #[cfg_attr(feature = "bon", builder(default))]
+887|    pub github_pre_lang: bool,
+888|
+889|    /// Enable full info strings for code blocks
+890|    ///
+891|    /// ```rust
+892|    /// # use comrak::{markdown_to_html, Options};
+893|    /// let mut options = Options::default();
+894|    /// assert_eq!(markdown_to_html("``` rust extra info\nfn hello();\n```\n", &options),
+895|    ///            "<pre><code class=\"language-rust\">fn hello();\n</code></pre>\n");
+896|    ///
+897|    /// options.render.full_info_string = true;
+898|    /// let html = markdown_to_html("``` rust extra info\nfn hello();\n```\n", &options);
+899|    /// assert!(html.contains(r#"data-meta="extra info""#));
+900|    /// ```
+901|    #[cfg_attr(feature = "bon", builder(default))]
+902|    pub full_info_string: bool,
+903|
+904|    /// The wrap column when outputting CommonMark.
+905|    ///
+906|    /// ```rust
+907|    /// # use comrak::{Arena, parse_document, Options, format_commonmark};
+908|    /// # fn main() {
+909|    /// # let arena = Arena::new();
+910|    /// let mut options = Options::default();
+911|    /// let node = parse_document(&arena, "hello hello hello hello hello hello", &options);
+912|    /// let mut output = String::new();
+913|    /// format_commonmark(node, &options, &mut output).unwrap();
+914|    /// assert_eq!(output,
+915|    ///            "hello hello hello hello hello hello\n");
+916|    ///
+917|    /// options.render.width = 20;
+918|    /// let mut output = String::new();
+919|    /// format_commonmark(node, &options, &mut output).unwrap();
+920|    /// assert_eq!(output,
+921|    ///            "hello hello hello\nhello hello hello\n");
+922|    /// # }
+923|    /// ```
+924|    #[cfg_attr(feature = "bon", builder(default))]
+925|    pub width: usize,
+926|
+927|    /// Allow rendering of raw HTML and potentially dangerous links.
+928|    ///
+929|    /// ```rust
+930|    /// # use comrak::{markdown_to_html, Options};
+931|    /// let mut options = Options::default();
+932|    /// let input = "<script>\nalert('xyz');\n</script>\n\n\
+933|    ///              Possibly <marquee>annoying</marquee>.\n\n\
+934|    ///              [Dangerous](javascript:alert(document.cookie)).\n\n\
+935|    ///              [Safe](http://commonmark.org).\n";
+936|    ///
+937|    /// assert_eq!(markdown_to_html(input, &options),
+938|    ///            "<!-- raw HTML omitted -->\n\
+939|    ///             <p>Possibly <!-- raw HTML omitted -->annoying<!-- raw HTML omitted -->.</p>\n\
+940|    ///             <p><a href=\"\">Dangerous</a>.</p>\n\
+941|    ///             <p><a href=\"http://commonmark.org\">Safe</a>.</p>\n");
+942|    ///
+943|    /// options.render.r#unsafe = true;
+944|    /// assert_eq!(markdown_to_html(input, &options),
+945|    ///            "<script>\nalert(\'xyz\');\n</script>\n\
+946|    ///             <p>Possibly <marquee>annoying</marquee>.</p>\n\
+947|    ///             <p><a href=\"javascript:alert(document.cookie)\">Dangerous</a>.</p>\n\
+948|    ///             <p><a href=\"http://commonmark.org\">Safe</a>.</p>\n");
+949|    /// ```
+950|    #[cfg_attr(feature = "bon", builder(default))]
+951|    pub r#unsafe: bool,
+952|
+953|    /// Escape raw HTML instead of clobbering it.
+954|    /// ```rust
+955|    /// # use comrak::{markdown_to_html, Options};
+956|    /// let mut options = Options::default();
+957|    /// let input = "<i>italic text</i>";
+958|    ///
+959|    /// assert_eq!(markdown_to_html(input, &options),
+960|    ///            "<p><!-- raw HTML omitted -->italic text<!-- raw HTML omitted --></p>\n");
+961|    ///
+962|    /// options.render.escape = true;
+963|    /// assert_eq!(markdown_to_html(input, &options),
+964|    ///            "<p>&lt;i&gt;italic text&lt;/i&gt;</p>\n");
+965|    /// ```
+966|    #[cfg_attr(feature = "bon", builder(default))]
+967|    pub escape: bool,
+968|
+969|    /// Set the type of [bullet list marker](https://spec.commonmark.org/0.30/#bullet-list-marker) to use. Options are:
+970|    ///
+971|    /// * [`ListStyleType::Dash`] to use `-` (default)
+972|    /// * [`ListStyleType::Plus`] to use `+`
+973|    /// * [`ListStyleType::Star`] to use `*`
+974|    ///
+975|    /// ```rust
+976|    /// # use comrak::{markdown_to_commonmark, Options, options::ListStyleType};
+977|    /// let mut options = Options::default();
+978|    /// let input = "- one\n- two\n- three";
+979|    /// assert_eq!(markdown_to_commonmark(input, &options),
+980|    ///            "- one\n- two\n- three\n"); // default is Dash
+981|    ///
+982|    /// options.render.list_style = ListStyleType::Plus;
+983|    /// assert_eq!(markdown_to_commonmark(input, &options),
+984|    ///            "+ one\n+ two\n+ three\n");
+985|    ///
+986|    /// options.render.list_style = ListStyleType::Star;
+987|    /// assert_eq!(markdown_to_commonmark(input, &options),
+988|    ///            "* one\n* two\n* three\n");
+989|    /// ```
+990|    #[cfg_attr(feature = "bon", builder(default))]
+991|    pub list_style: ListStyleType,
+992|
+993|    /// Include source position attributes in HTML and XML output.
+994|    ///
+995|    /// Sourcepos information is reliable for core block items excluding
+996|    /// lists and list items, all inlines, and most extensions.
+997|    /// The description lists extension still has issues; see
+998|    /// <https://github.com/kivikakk/comrak/blob/3bb6d4ce/src/tests/description_lists.rs#L60-L125>.
+999|    ///
+1000|    ///
+1001|    /// ```rust
+1002|    /// # use comrak::{markdown_to_html, Options};
+1003|    /// let mut options = Options::default();
+1004|    /// options.render.sourcepos = true;
+1005|    /// let input = "Hello *world*!";
+1006|    /// assert_eq!(markdown_to_html(input, &options),
+1007|    ///            "<p data-sourcepos=\"1:1-1:14\">Hello <em data-sourcepos=\"1:7-1:13\">world</em>!</p>\n");
+1008|    /// ```
+1009|    #[cfg_attr(feature = "bon", builder(default))]
+1010|    pub sourcepos: bool,
+1011|
+1012|    /// Wrap escaped characters in a `<span>` to allow any
+1013|    /// post-processing to recognize them.
+1014|    ///
+1015|    /// ```rust
+1016|    /// # use comrak::{markdown_to_html, Options};
+1017|    /// let mut options = Options::default();
+1018|    /// let input = "Notify user \\@example";
+1019|    ///
+1020|    /// assert_eq!(markdown_to_html(input, &options),
+1021|    ///            "<p>Notify user @example</p>\n");
+1022|    ///
+1023|    /// options.render.escaped_char_spans = true;
+1024|    /// assert_eq!(markdown_to_html(input, &options),
+1025|    ///            "<p>Notify user <span data-escaped-char>@</span>example</p>\n");
+1026|    /// ```
+1027|    ///
+1028|    /// Enabling this option will cause the `escaped_char_spans` parse option to
+1029|    /// be enabled.
+1030|    #[cfg_attr(feature = "bon", builder(default))]
+1031|    pub escaped_char_spans: bool,
+1032|
+1033|    /// Ignore empty links in input.
+1034|    ///
+1035|    /// ```rust
+1036|    /// # use comrak::{markdown_to_html, Options};
+1037|    /// let mut options = Options::default();
+1038|    /// let input = "[]()";
+1039|    ///
+1040|    /// assert_eq!(markdown_to_html(input, &options),
+1041|    ///            "<p><a href=\"\"></a></p>\n");
+1042|    ///
+1043|    /// options.render.ignore_empty_links = true;
+1044|    /// assert_eq!(markdown_to_html(input, &options), "<p>[]()</p>\n");
+1045|    /// ```
+1046|    #[cfg_attr(feature = "bon", builder(default))]
+1047|    pub ignore_empty_links: bool,
+1048|
+1049|    /// Enables GFM quirks in HTML output which break CommonMark compatibility.
+1050|    ///
+1051|    /// ```rust
+1052|    /// # use comrak::{markdown_to_html, Options};
+1053|    /// let mut options = Options::default();
+1054|    /// let input = "****abcd**** *_foo_*";
+1055|    ///
+1056|    /// assert_eq!(markdown_to_html(input, &options),
+1057|    ///            "<p><strong><strong>abcd</strong></strong> <em><em>foo</em></em></p>\n");
+1058|    ///
+1059|    /// options.render.gfm_quirks = true;
+1060|    /// assert_eq!(markdown_to_html(input, &options),
+1061|    ///            "<p><strong>abcd</strong> <em><em>foo</em></em></p>\n");
+1062|    /// ```
+1063|    #[cfg_attr(feature = "bon", builder(default))]
+1064|    pub gfm_quirks: bool,
+1065|
+1066|    /// Prefer fenced code blocks when outputting CommonMark.
+1067|    ///
+1068|    /// ```rust
+1069|    /// # use std::str;
+1070|    /// # use comrak::{Arena, Options, format_commonmark, parse_document};
+1071|    /// let arena = Arena::new();
+1072|    /// let mut options = Options::default();
+1073|    /// let input = "```\nhello\n```\n";
+1074|    /// let root = parse_document(&arena, input, &options);
+1075|    ///
+1076|    /// let mut buf = String::new();
+1077|    /// format_commonmark(&root, &options, &mut buf);
+1078|    /// assert_eq!(buf, "    hello\n");
+1079|    ///
+1080|    /// buf.clear();
+1081|    /// options.render.prefer_fenced = true;
+1082|    /// format_commonmark(&root, &options, &mut buf);
+1083|    /// assert_eq!(buf, "```\nhello\n```\n");
+1084|    /// ```
+1085|    #[cfg_attr(feature = "bon", builder(default))]
+1086|    pub prefer_fenced: bool,
+1087|
+1088|    /// Render the image as a figure element with the title as its caption.
+1089|    ///
+1090|    /// ```rust
+1091|    /// # use comrak::{markdown_to_html, Options};
+1092|    /// let mut options = Options::default();
+1093|    /// let input = "![image](https://example.com/image.png \"this is an image\")";
+1094|    ///
+1095|    /// assert_eq!(markdown_to_html(input, &options),
+1096|    ///            "<p><img src=\"https://example.com/image.png\" alt=\"image\" title=\"this is an image\" /></p>\n");
+1097|    ///
+1098|    /// options.render.figure_with_caption = true;
+1099|    /// assert_eq!(markdown_to_html(input, &options),
+1100|    ///            "<p><figure><img src=\"https://example.com/image.png\" alt=\"image\" title=\"this is an image\" /><figcaption>this is an image</figcaption></figure></p>\n");
+1101|    /// ```
+1102|    #[cfg_attr(feature = "bon", builder(default))]
+1103|    pub figure_with_caption: bool,
+1104|
+1105|    /// Add classes to the output of the tasklist extension. This allows tasklists to be styled.
+1106|    ///
+1107|    /// ```rust
+1108|    /// # use comrak::{markdown_to_html, Options};
+1109|    /// let mut options = Options::default();
+1110|    /// options.extension.tasklist = true;
+1111|    /// let input = "- [ ] Foo";
+1112|    ///
+1113|    /// assert_eq!(markdown_to_html(input, &options),
+1114|    ///            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> Foo</li>\n</ul>\n");
+1115|    ///
+1116|    /// options.render.tasklist_classes = true;
+1117|    /// assert_eq!(markdown_to_html(input, &options),
+1118|    ///            "<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" class=\"task-list-item-checkbox\" disabled=\"\" /> Foo</li>\n</ul>\n");
+1119|    /// ```
+1120|    #[cfg_attr(feature = "bon", builder(default))]
+1121|    pub tasklist_classes: bool,
+1122|
+1123|    /// Render ordered list with a minimum marker width.
+1124|    /// Having a width lower than 3 doesn't do anything.
+1125|    ///
+1126|    /// ```rust
+1127|    /// # use comrak::{markdown_to_commonmark, Options};
+1128|    /// let mut options = Options::default();
+1129|    /// let input = "1. Something";
+1130|    ///
+1131|    /// assert_eq!(markdown_to_commonmark(input, &options),
+1132|    ///            "1. Something\n");
+1133|    ///
+1134|    /// options.render.ol_width = 5;
+1135|    /// assert_eq!(markdown_to_commonmark(input, &options),
+1136|    ///            "1.   Something\n");
+1137|    /// ```
+1138|    #[cfg_attr(feature = "bon", builder(default))]
+1139|    pub ol_width: usize,
+1140|
+1141|    /// Minimise escapes used in CommonMark output (`-t commonmark`) by removing
+1142|    /// each individually and seeing if the resulting document roundtrips.
+1143|    /// Brute-force and expensive, but produces nicer output.  Note that the
+1144|    /// result may not in fact be minimal.
+1145|    ///
+1146|    /// ```rust
+1147|    /// # use comrak::{markdown_to_commonmark, Options};
+1148|    /// let mut options = Options::default();
+1149|    /// let input = "__hi";
+1150|    ///
+1151|    /// assert_eq!(markdown_to_commonmark(input, &options),
+1152|    ///            "\\_\\_hi\n");
+1153|    ///
+1154|    /// options.render.experimental_minimize_commonmark = true;
+1155|    /// assert_eq!(markdown_to_commonmark(input, &options),
+1156|    ///            "__hi\n");
+1157|    /// ```
+1158|    #[cfg_attr(feature = "bon", builder(default))]
+1159|    pub experimental_minimize_commonmark: bool,
+1160|}
+1161|
+1162|#[derive(Debug, Clone, Copy, Default)]
+1163|#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+1164|/// Options for bulleted list rendering in markdown. See `link_style` in [`Render`] for more details.
+1165|pub enum ListStyleType {
+1166|    /// The `-` character
+1167|    #[default]
+1168|    Dash = 45,
+1169|    /// The `+` character
+1170|    Plus = 43,
+1171|    /// The `*` character
+1172|    Star = 42,
+1173|}
+1174|
+1175|#[derive(Default, Debug, Clone)]
+1176|#[cfg_attr(feature = "bon", derive(Builder))]
+1177|/// Umbrella plugins struct.
+1178|pub struct Plugins<'p> {
+1179|    /// Configure render-time plugins.
+1180|    #[cfg_attr(feature = "bon", builder(default))]
+1181|    pub render: RenderPlugins<'p>,
+1182|}
+1183|
+1184|#[derive(Default, Clone)]
+1185|#[cfg_attr(feature = "bon", derive(Builder))]
+1186|/// Plugins for alternative rendering.
+1187|pub struct RenderPlugins<'p> {
+1188|    /// Provide a syntax highlighter adapter implementation for syntax
+1189|    /// highlighting of codefence blocks.
+1190|    ///
+1191|    /// ```rust
+1192|    /// # use comrak::{markdown_to_html, Options, options::Plugins, markdown_to_html_with_plugins};
+1193|    /// # use comrak::adapters::SyntaxHighlighterAdapter;
+1194|    /// use std::borrow::Cow;
+1195|    /// use std::collections::HashMap;
+1196|    /// use std::fmt::{self, Write};
+1197|    /// let options = Options::default();
+1198|    /// let mut plugins = Plugins::default();
+1199|    /// let input = "```rust\nfn main<'a>();\n```";
+1200|    ///
+1201|    /// assert_eq!(markdown_to_html_with_plugins(input, &options, &plugins),
+1202|    ///            "<pre><code class=\"language-rust\">fn main&lt;'a&gt;();\n</code></pre>\n");
+1203|    ///
+1204|    /// pub struct MockAdapter {}
+1205|    /// impl SyntaxHighlighterAdapter for MockAdapter {
+1206|    ///     fn write_highlighted(&self, output: &mut dyn fmt::Write, lang: Option<&str>, code: &str) -> fmt::Result {
+1207|    ///         write!(output, "<span class=\"lang-{}\">{}</span>", lang.unwrap(), code)
+1208|    ///     }
+1209|    ///
+1210|    ///     fn write_pre_tag<'s>(&self, output: &mut dyn fmt::Write, _attributes: HashMap<&'static str, Cow<'s, str>>) -> fmt::Result {
+1211|    ///         output.write_str("<pre lang=\"rust\">")
+1212|    ///     }
+1213|    ///
+1214|    ///     fn write_code_tag<'s>(&self, output: &mut dyn fmt::Write, _attributes: HashMap<&'static str, Cow<'s, str>>) -> fmt::Result {
+1215|    ///         output.write_str("<code class=\"language-rust\">")
+1216|    ///     }
+1217|    /// }
+1218|    ///
+1219|    /// let adapter = MockAdapter {};
+1220|    /// plugins.render.codefence_syntax_highlighter = Some(&adapter);
+1221|    ///
+1222|    /// assert_eq!(markdown_to_html_with_plugins(input, &options, &plugins),
+1223|    ///            "<pre lang=\"rust\"><code class=\"language-rust\"><span class=\"lang-rust\">fn main<'a>();\n</span></code></pre>\n");
+1224|    /// ```
+1225|    pub codefence_syntax_highlighter: Option<&'p dyn SyntaxHighlighterAdapter>,
+1226|
+1227|    /// Optional heading adapter
+1228|    pub heading_adapter: Option<&'p dyn HeadingAdapter>,
+1229|}
+1230|
+1231|impl Debug for RenderPlugins<'_> {
+1232|    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+1233|        f.debug_struct("RenderPlugins")
+1234|            .field(
+1235|                "codefence_syntax_highlighter",
+1236|                &"impl SyntaxHighlighterAdapter",
+1237|            )
+1238|            .finish()
+1239|    }
+(more lines below)

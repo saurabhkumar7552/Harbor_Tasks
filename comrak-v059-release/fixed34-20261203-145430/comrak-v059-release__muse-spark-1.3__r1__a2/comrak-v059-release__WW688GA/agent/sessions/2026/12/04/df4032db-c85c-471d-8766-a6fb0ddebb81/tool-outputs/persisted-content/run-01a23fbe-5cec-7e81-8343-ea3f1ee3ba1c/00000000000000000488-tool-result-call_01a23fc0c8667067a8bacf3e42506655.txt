@@ -1,0 +1,293 @@
+Read text file `/workspace/repo/src/parser/inlines.rs`.
+(413 line(s) above)
+414|    fn handle_backticks(&mut self, parent_line_offsets: &[usize]) -> Node<'a> {
+415|        let startpos = self.scanner.pos;
+416|        let openticks = self.take_while(b'`');
+417|        let endpos = self.scan_to_closing_backtick(openticks);
+418|
+419|        match endpos {
+420|            None => {
+421|                self.scanner.pos = startpos + openticks;
+422|                self.make_inline(
+423|                    NodeValue::Text("`".repeat(openticks).into()),
+424|                    startpos,
+425|                    self.scanner.pos - 1,
+426|                )
+427|            }
+428|            Some(endpos) => {
+429|                let buf = &self.input[startpos + openticks..endpos - openticks];
+430|                let buf = strings::normalize_code(buf);
+431|                let code = NodeCode {
+432|                    num_backticks: openticks,
+433|                    literal: buf.into(),
+434|                };
+435|                let node = self.make_inline(NodeValue::Code(code), startpos, endpos - 1);
+436|                self.adjust_node_newlines(
+437|                    node,
+438|                    endpos - startpos - openticks,
+439|                    openticks,
+440|                    parent_line_offsets,
+441|                );
+442|                node
+443|            }
+444|        }
+445|    }
+446|
+447|    fn handle_backslash(&mut self) -> Node<'a> {
+448|        let startpos = self.scanner.pos;
+449|        self.scanner.pos += 1;
+450|
+451|        if self.peek_byte().is_some_and(ispunct) {
+452|            self.scanner.pos += 1;
+453|
+454|            let inline_text = self.make_inline(
+455|                NodeValue::Text(
+456|                    self.input[self.scanner.pos - 1..self.scanner.pos]
+457|                        .to_string()
+458|                        .into(),
+459|                ),
+460|                self.scanner.pos - 1,
+461|                self.scanner.pos - 1,
+462|            );
+463|
+464|            let inl = self.make_inline(
+465|                NodeValue::Escaped,
+466|                self.scanner.pos - 2,
+467|                self.scanner.pos - 1,
+468|            );
+469|            inl.append(inline_text);
+470|            inl
+471|        } else if !self.eof() && self.skip_line_end() {
+472|            let inl = self.make_inline(NodeValue::LineBreak, startpos, self.scanner.pos - 1);
+473|            self.line += 1;
+474|            self.column_offset = -(self.scanner.pos as isize);
+475|            self.skip_spaces();
+476|            inl
+477|        } else {
+478|            self.make_inline(
+479|                NodeValue::Text("\\".into()),
+480|                self.scanner.pos - 1,
+481|                self.scanner.pos - 1,
+482|            )
+483|        }
+484|    }
+485|
+486|    fn handle_entity(&mut self) -> Node<'a> {
+487|        self.scanner.pos += 1;
+488|
+489|        match entity::unescape(&self.input[self.scanner.pos..]) {
+490|            None => self.make_inline(
+491|                NodeValue::Text("&".into()),
+492|                self.scanner.pos - 1,
+493|                self.scanner.pos - 1,
+494|            ),
+495|            Some((entity, len)) => {
+496|                self.scanner.pos += len;
+497|                self.make_inline(
+498|                    NodeValue::Text(entity),
+499|                    self.scanner.pos - 1 - len,
+500|                    self.scanner.pos - 1,
+501|                )
+502|            }
+503|        }
+504|    }
+505|
+506|    fn handle_pointy_brace(&mut self, parent_line_offsets: &[usize]) -> Node<'a> {
+507|        self.scanner.pos += 1;
+508|
+509|        #[cfg(feature = "phoenix_heex")]
+510|        if self.options.extension.phoenix_heex {
+511|            let scanners = [
+512|                scanners::phoenix_directive,
+513|                strings::phoenix_inline_tag,
+514|                scanners::phoenix_closing_tag,
+515|            ];
+516|
+517|            for scanner in scanners {
+518|                if let Some(inl) = self.make_heex_inline(scanner, parent_line_offsets) {
+519|                    return inl;
+520|                }
+521|            }
+522|        }
+523|
+524|        if let Some(matchlen) = scanners::autolink_uri(&self.input[self.scanner.pos..]) {
+525|            self.scanner.pos += matchlen;
+526|            let inl = self.make_autolink(
+527|                &self.input[self.scanner.pos - matchlen..self.scanner.pos - 1],
+528|                AutolinkType::Uri,
+529|                self.scanner.pos - 1 - matchlen,
+530|                self.scanner.pos - 1,
+531|            );
+532|            return inl;
+533|        }
+534|
+535|        if let Some(matchlen) = scanners::autolink_email(&self.input[self.scanner.pos..]) {
+536|            self.scanner.pos += matchlen;
+537|            let inl = self.make_autolink(
+538|                &self.input[self.scanner.pos - matchlen..self.scanner.pos - 1],
+539|                AutolinkType::Email,
+540|                self.scanner.pos - 1 - matchlen,
+541|                self.scanner.pos - 1,
+542|            );
+543|            return inl;
+544|        }
+545|
+546|        // Most comments below are verbatim from cmark upstream.
+547|        let mut matchlen: Option<usize> = None;
+548|
+549|        if self.scanner.pos + 2 <= self.input.len() {
+550|            let b = self.input.as_bytes()[self.scanner.pos];
+551|            if b == b'!' && !self.flags.comment {
+552|                let b = self.input.as_bytes()[self.scanner.pos + 1];
+553|                if b == b'-' && self.peek_byte_n(2) == Some(b'-') {
+554|                    if self.peek_byte_n(3) == Some(b'>') {
+555|                        matchlen = Some(4);
+556|                    } else if self.peek_byte_n(3) == Some(b'-') && self.peek_byte_n(4) == Some(b'>')
+557|                    {
+558|                        matchlen = Some(5);
+559|                    } else if let Some(m) =
+560|                        scanners::html_comment(&self.input[self.scanner.pos + 1..])
+561|                    {
+562|                        matchlen = Some(m + 1);
+563|                    } else {
+564|                        self.flags.comment = true;
+565|                    }
+566|                } else if b == b'[' {
+567|                    if !self.flags.cdata && self.scanner.pos + 3 <= self.input.len() {
+568|                        if let Some(m) = scanners::html_cdata(&self.input[self.scanner.pos + 2..]) {
+569|                            // The regex doesn't require the final "]]>". But if we're not at
+570|                            // the end of input, it must come after the match. Otherwise,
+571|                            // disable subsequent scans to avoid quadratic behavior.
+572|
+573|                            // Adding 5 to matchlen for prefix "![", suffix "]]>"
+574|                            if self.scanner.pos + m + 5 > self.input.len() {
+575|                                self.flags.cdata = true;
+576|                            } else {
+577|                                matchlen = Some(m + 5);
+578|                            }
+579|                        }
+580|                    }
+581|                } else if !self.flags.declaration {
+582|                    if let Some(m) = scanners::html_declaration(&self.input[self.scanner.pos + 1..])
+583|                    {
+584|                        // Adding 2 to matchlen for prefix "!", suffix ">"
+585|                        if self.scanner.pos + m + 2 > self.input.len() {
+586|                            self.flags.declaration = true;
+587|                        } else {
+588|                            matchlen = Some(m + 2);
+589|                        }
+590|                    }
+591|                }
+592|            } else if b == b'?' {
+593|                if !self.flags.pi {
+594|                    // Note that we allow an empty match.
+595|                    let m =
+596|                        scanners::html_processing_instruction(&self.input[self.scanner.pos + 1..])
+597|                            .unwrap_or(0);
+598|                    // Adding 3 to matchlen fro prefix "?", suffix "?>"
+599|                    if self.scanner.pos + m + 3 > self.input.len() {
+600|                        self.flags.pi = true;
+601|                    } else {
+602|                        matchlen = Some(m + 3);
+603|                    }
+604|                }
+605|            } else {
+606|                matchlen = scanners::html_tag(&self.input[self.scanner.pos..]);
+607|            }
+608|        }
+609|
+610|        if let Some(matchlen) = matchlen {
+611|            let contents = &self.input[self.scanner.pos - 1..self.scanner.pos + matchlen];
+612|            self.scanner.pos += matchlen;
+613|            let inl = self.make_inline(
+614|                NodeValue::HtmlInline(contents.to_string()),
+615|                self.scanner.pos - matchlen - 1,
+616|                self.scanner.pos - 1,
+617|            );
+618|            self.adjust_node_newlines(inl, matchlen, 1, parent_line_offsets);
+619|            return inl;
+620|        }
+621|
+622|        self.make_inline(
+623|            NodeValue::Text("<".into()),
+624|            self.scanner.pos - 1,
+625|            self.scanner.pos - 1,
+626|        )
+627|    }
+628|
+629|    fn handle_autolink_with(
+630|        &mut self,
+631|        node: Node<'a>,
+632|        f: fn(&mut Subject<'a, '_, '_, '_, '_, '_>) -> Option<(Node<'a>, usize, usize)>,
+633|    ) -> Option<Node<'a>> {
+634|        if !self.options.parse.relaxed_autolinks && self.within_brackets {
+635|            return None;
+636|        }
+637|        let startpos = self.scanner.pos;
+638|        let (post, need_reverse, skip) = f(self)?;
+639|
+640|        self.scanner.pos += skip - need_reverse;
+641|
+642|        // We need to "rewind" by `need_reverse` chars, which should be in one
+643|        // or more Text nodes beforehand. Typically the chars will *all* be in
+644|        // a single Text node, containing whatever text came before the ":" that
+645|        // triggered this method, eg. "See our website at http" ("://blah.com").
+646|        //
+647|        // relaxed_autolinks allows some slightly pathological cases. First,
+648|        // "://…" is a possible parse, meaning `reverse == 0`. There may also be
+649|        // a scheme including the letter "w", which will split Text inlines due
+650|        // to them being their own trigger (for handle_autolink_w), meaning
+651|        // "wa://…" will need to traverse two Texts to complete the rewind.
+652|        let mut reverse = need_reverse;
+653|        while reverse > 0 {
+654|            let mut last_child = node.last_child().unwrap().data_mut();
+655|            let NodeValue::Text(ref mut prev) = last_child.value else {
+656|                panic!("expected text node before autolink colon");
+657|            };
+658|            let prev_len = prev.len();
+659|            if reverse < prev.len() {
+660|                prev.to_mut().truncate(prev_len - reverse);
+661|                last_child.sourcepos.end.column -= reverse;
+662|                reverse = 0;
+663|            } else {
+664|                reverse -= prev_len;
+665|                node.last_child().unwrap().detach();
+666|            }
+667|        }
+668|
+669|        {
+670|            let sp = &mut post.data_mut().sourcepos;
+671|            // See [`make_inline`].
+672|            sp.start = (
+673|                self.line,
+674|                (startpos as isize - need_reverse as isize
+675|                    + 1
+676|                    + self.column_offset
+677|                    + self.line_offset as isize) as usize,
+678|            )
+679|                .into();
+680|            sp.end = (
+681|                self.line,
+682|                (self.scanner.pos as isize + self.column_offset + self.line_offset as isize)
+683|                    as usize,
+684|            )
+685|                .into();
+686|
+687|            // Inner text node gets the same sp, since there are no surrounding
+688|            // characters for autolinks of these kind.
+689|            post.first_child().unwrap().data_mut().sourcepos = *sp;
+690|        }
+691|
+692|        Some(post)
+693|    }
+694|
+695|    #[cfg(feature = "shortcodes")]
+696|    fn handle_shortcodes_colon(&mut self) -> Option<Node<'a>> {
+697|        let matchlen = scanners::shortcode(&self.input[self.scanner.pos + 1..])?;
+698|
+699|        let shortcode = &self.input[self.scanner.pos + 1..self.scanner.pos + 1 + matchlen - 1];
+700|
+701|        let nsc = NodeShortCode::resolve(shortcode)?;
+702|        self.scanner.pos += 1 + matchlen;
+703|
+(more lines below)

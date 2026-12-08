@@ -1,0 +1,390 @@
+Read text file `/workspace/repo/src/parser/table.rs`.
+1|use std::borrow::Cow;
+2|use std::cmp::min;
+3|use std::mem;
+4|
+5|use crate::nodes::{Ast, LineColumn, Node, NodeTable, NodeValue, TableAlignment};
+6|use crate::parser::Parser;
+7|use crate::scanners;
+8|use crate::strings::{count_newlines, is_line_end_char, newlines_of, trim_cow};
+9|
+10|// Limit to prevent a malicious input from causing a denial of service.
+11|// See get_num_autocompleted_cells.
+12|const MAX_AUTOCOMPLETED_CELLS: usize = 500_000;
+13|
+14|pub fn try_opening_block<'a>(
+15|    parser: &mut Parser<'a, '_, '_>,
+16|    container: Node<'a>,
+17|    line: &str,
+18|) -> Option<(Node<'a>, bool, bool)> {
+19|    let aligns = match &container.data().value {
+20|        NodeValue::Paragraph => None,
+21|        NodeValue::Table(nt) => Some(nt.alignments.clone()),
+22|        _ => return None,
+23|    };
+24|
+25|    match aligns {
+26|        None => try_opening_header(parser, container, line),
+27|        Some(ref aligns) => try_opening_row(parser, container, aligns, line),
+28|    }
+29|}
+30|
+31|fn try_opening_header<'a>(
+32|    parser: &mut Parser<'a, '_, '_>,
+33|    container: Node<'a>,
+34|    line: &str,
+35|) -> Option<(Node<'a>, bool, bool)> {
+36|    if container.data().table_visited {
+37|        return Some((container, false, false));
+38|    }
+39|
+40|    if scanners::table_start(&line[parser.first_nonspace..]).is_none() {
+41|        return Some((container, false, false));
+42|    }
+43|
+44|    let spoiler = parser.options.extension.spoiler;
+45|
+46|    let delimiter_row = match row(&line[parser.first_nonspace..], spoiler) {
+47|        Some(delimiter_row) => delimiter_row,
+48|        None => return Some((container, false, true)),
+49|    };
+50|
+51|    let mut container_content = mem::take(&mut container.data_mut().content);
+52|    let mut header_row = match row(&container_content, spoiler) {
+53|        Some(header_row) => header_row,
+54|        None => {
+55|            mem::swap(&mut container.data_mut().content, &mut container_content);
+56|            return Some((container, false, true));
+57|        }
+58|    };
+59|
+60|    if header_row.cells.len() != delimiter_row.cells.len() {
+61|        mem::swap(&mut container.data_mut().content, &mut container_content);
+62|        return Some((container, false, true));
+63|    }
+64|
+65|    if header_row.paragraph_offset > 0 {
+66|        try_inserting_table_header_paragraph(
+67|            parser,
+68|            container,
+69|            &container_content,
+70|            header_row.paragraph_offset,
+71|        );
+72|    }
+73|
+74|    let mut alignments = vec![];
+75|    for cell in delimiter_row.cells {
+76|        let cell_content = cell.content.as_bytes();
+77|        let left = !cell_content.is_empty() && cell_content[0] == b':';
+78|        let right = !cell_content.is_empty() && cell_content[cell_content.len() - 1] == b':';
+79|        alignments.push(if left && right {
+80|            TableAlignment::Center
+81|        } else if left {
+82|            TableAlignment::Left
+83|        } else if right {
+84|            TableAlignment::Right
+85|        } else {
+86|            TableAlignment::None
+87|        });
+88|    }
+89|
+90|    let start = container.data().sourcepos.start;
+91|    let child = Ast::new(
+92|        NodeValue::Table(Box::new(NodeTable {
+93|            alignments,
+94|            num_columns: header_row.cells.len(),
+95|            num_rows: 0,
+96|            num_nonempty_cells: 0,
+97|        })),
+98|        start,
+99|    );
+100|    let table = parser.arena.alloc(child.into());
+101|    container.append(table);
+102|
+103|    let header = parser.add_child(table, NodeValue::TableRow(true), start.column);
+104|    {
+105|        let header_ast = &mut header.data_mut();
+106|        header_ast.sourcepos.start.line = start.line;
+107|        header_ast.sourcepos.end = start.column_add(
+108|            (container_content.len()
+109|                - newlines_of(&container_content)
+110|                - 1
+111|                - header_row.paragraph_offset) as isize,
+112|        );
+113|    }
+114|
+115|    let mut i = 0;
+116|
+117|    while i < header_row.cells.len() {
+118|        let cell = &mut header_row.cells[i];
+119|        let ast_cell = parser.add_child(
+120|            header,
+121|            NodeValue::TableCell,
+122|            start.column + cell.start_offset - header_row.paragraph_offset,
+123|        );
+124|        let ast = &mut ast_cell.data_mut();
+125|        ast.sourcepos.start.line = start.line;
+126|        ast.sourcepos.end =
+127|            start.column_add((cell.end_offset - header_row.paragraph_offset) as isize);
+128|        mem::swap(&mut ast.content, cell.content.to_mut());
+129|        ast.line_offsets.push(
+130|            start.column + cell.start_offset - 1 + cell.internal_offset
+131|                - header_row.paragraph_offset,
+132|        );
+133|
+134|        i += 1;
+135|    }
+136|
+137|    mem::swap(&mut container.data_mut().content, &mut container_content);
+138|
+139|    let offset = line.len() - newlines_of(line) - parser.offset;
+140|    parser.advance_offset(line, offset, false);
+141|
+142|    adjust_table_counters(table, i, (parser.line_number, offset).into());
+143|
+144|    Some((table, true, false))
+145|}
+146|
+147|fn try_opening_row<'a>(
+148|    parser: &mut Parser<'a, '_, '_>,
+149|    container: Node<'a>,
+150|    alignments: &[TableAlignment],
+151|    line: &str,
+152|) -> Option<(Node<'a>, bool, bool)> {
+153|    if parser.blank {
+154|        return None;
+155|    }
+156|
+157|    if get_num_autocompleted_cells(container) > MAX_AUTOCOMPLETED_CELLS {
+158|        return None;
+159|    }
+160|
+161|    let sourcepos = container.data().sourcepos;
+162|    let spoiler = parser.options.extension.spoiler;
+163|    let mut this_row = row(&line[parser.first_nonspace..], spoiler)?;
+164|
+165|    let new_row = parser.add_child(
+166|        container,
+167|        NodeValue::TableRow(false),
+168|        sourcepos.start.column,
+169|    );
+170|    new_row.data_mut().sourcepos.end.column = parser.curline_end_col;
+171|
+172|    let mut i = 0;
+173|    let mut last_column = sourcepos.start.column;
+174|
+175|    while i < min(alignments.len(), this_row.cells.len()) {
+176|        let cell = &mut this_row.cells[i];
+177|        let cell_node = parser.add_child(
+178|            new_row,
+179|            NodeValue::TableCell,
+180|            sourcepos.start.column + cell.start_offset,
+181|        );
+182|        let cell_ast = &mut cell_node.data_mut();
+183|        cell_ast.sourcepos.end.column = sourcepos.start.column + cell.end_offset;
+184|        mem::swap(&mut cell_ast.content, cell.content.to_mut());
+185|        cell_ast
+186|            .line_offsets
+187|            .push(sourcepos.start.column + cell.start_offset - 1 + cell.internal_offset);
+188|
+189|        last_column = cell_ast.sourcepos.end.column;
+190|
+191|        i += 1;
+192|    }
+193|
+194|    while i < alignments.len() {
+195|        parser.add_child(new_row, NodeValue::TableCell, last_column);
+196|        i += 1;
+197|    }
+198|
+199|    let offset = line.len() - parser.offset - newlines_of(line);
+200|    parser.advance_offset(line, offset, false);
+201|
+202|    adjust_table_counters(container, i, (parser.line_number, offset).into());
+203|
+204|    Some((new_row, false, false))
+205|}
+206|
+207|struct Row<'t> {
+208|    paragraph_offset: usize,
+209|    cells: Vec<Cell<'t>>,
+210|}
+211|
+212|struct Cell<'t> {
+213|    start_offset: usize,
+214|    end_offset: usize,
+215|    internal_offset: usize,
+216|    content: Cow<'t, str>,
+217|}
+218|
+219|fn row(string: &str, spoiler: bool) -> Option<Row<'_>> {
+220|    let bytes = string.as_bytes();
+221|    let len = string.len();
+222|    let mut cells: Vec<Cell> = vec![];
+223|
+224|    let mut offset = scanners::table_cell_end(string).unwrap_or(0);
+225|
+226|    let mut paragraph_offset = 0;
+227|
+228|    while offset < len {
+229|        let cell_matched = scanners::table_cell(&string[offset..], spoiler).unwrap_or(0);
+230|        let pipe_matched = scanners::table_cell_end(&string[offset + cell_matched..]).unwrap_or(0);
+231|
+232|        if cell_matched > 0 || pipe_matched > 0 {
+233|            let mut cell = unescape_pipes(&string[offset..offset + cell_matched]);
+234|            trim_cow(&mut cell);
+235|
+236|            let mut start_offset = offset;
+237|            let mut internal_offset = 0;
+238|
+239|            while start_offset > paragraph_offset && bytes[start_offset - 1] != b'|' {
+240|                start_offset -= 1;
+241|                internal_offset += 1;
+242|            }
+243|
+244|            if cells.len() == u16::MAX as usize {
+245|                return None;
+246|            }
+247|
+248|            cells.push(Cell {
+249|                start_offset,
+250|                end_offset: offset + cell_matched - 1,
+251|                internal_offset,
+252|                content: cell,
+253|            });
+254|        }
+255|
+256|        offset += cell_matched + pipe_matched;
+257|
+258|        if pipe_matched == 0 {
+259|            let row_end_offset = scanners::table_row_end(&string[offset..]).unwrap_or(0);
+260|            offset += row_end_offset;
+261|
+262|            if row_end_offset == 0 || offset == len {
+263|                break;
+264|            }
+265|
+266|            paragraph_offset = offset;
+267|            cells.clear();
+268|            offset += scanners::table_cell_end(&string[offset..]).unwrap_or(0);
+269|        }
+270|    }
+271|
+272|    if offset != len || cells.is_empty() {
+273|        None
+274|    } else {
+275|        Some(Row {
+276|            paragraph_offset,
+277|            cells,
+278|        })
+279|    }
+280|}
+281|
+282|fn try_inserting_table_header_paragraph<'a>(
+283|    parser: &mut Parser<'a, '_, '_>,
+284|    container: Node<'a>,
+285|    container_content: &str,
+286|    paragraph_offset: usize,
+287|) {
+288|    if container
+289|        .parent()
+290|        .is_some_and(|p| !p.can_contain_type(&NodeValue::Paragraph))
+291|    {
+292|        return;
+293|    }
+294|
+295|    let preface = &container_content[..paragraph_offset];
+296|    let mut paragraph_content = unescape_pipes(preface);
+297|    let (newlines, _since_newline) = count_newlines(&paragraph_content);
+298|    trim_cow(&mut paragraph_content);
+299|    let paragraph_content = paragraph_content.to_string();
+300|
+301|    let container_ast = &mut container.data_mut();
+302|    let start = container_ast.sourcepos.start;
+303|
+304|    let mut paragraph = Ast::new(NodeValue::Paragraph, start);
+305|    paragraph.sourcepos.end.line = start.line + newlines - 1;
+306|
+307|    for n in 0..newlines {
+308|        paragraph.line_offsets.push(container_ast.line_offsets[n]);
+309|    }
+310|
+311|    let last_line_offset = *paragraph.line_offsets.last().unwrap_or(&0);
+312|    paragraph.sourcepos.end.column = last_line_offset
+313|        + preface
+314|            .as_bytes()
+315|            .iter()
+316|            .rev()
+317|            .skip(1)
+318|            .take_while(|&&c| !is_line_end_char(c))
+319|            .count();
+320|
+321|    container_ast.sourcepos.start.line += newlines;
+322|    container_ast.sourcepos.start.column = container_ast.line_offsets[newlines] + 1;
+323|
+324|    paragraph.content = paragraph_content;
+325|    let node = parser.arena.alloc(paragraph.into());
+326|    container.insert_before(node);
+327|}
+328|
+329|fn unescape_pipes(string: &str) -> Cow<'_, str> {
+330|    let mut v = String::new();
+331|    let mut offset = 0;
+332|    let mut last_was_backslash = false;
+333|
+334|    for (i, c) in string.char_indices() {
+335|        if last_was_backslash {
+336|            if c == '|' {
+337|                v.push_str(&string[offset..i - 1]);
+338|                offset = i;
+339|            }
+340|            last_was_backslash = false;
+341|        } else if c == '\\' {
+342|            last_was_backslash = true;
+343|        }
+344|    }
+345|
+346|    if offset == 0 {
+347|        string.into()
+348|    } else {
+349|        v.push_str(&string[offset..]);
+350|        v.into()
+351|    }
+352|}
+353|
+354|// Increment the number of rows in the table. Also update num_nonempty_cells,
+355|// which keeps track of the number of cells which were parsed from the
+356|// input file. (If one of the rows is too short, then the trailing cells are
+357|// autocompleted. Autocompleted cells are not counted in num_nonempty_cells.)
+358|// The purpose of this is to prevent a malicious input from generating a very
+359|// large number of autocompleted cells, which could cause a denial of service
+360|// vulnerability.
+361|fn adjust_table_counters(container: Node<'_>, i: usize, end: LineColumn) {
+362|    let mut ast = container.data_mut();
+363|    let NodeValue::Table(ref mut nt) = ast.value else {
+364|        unreachable!();
+365|    };
+366|    nt.num_rows += 1;
+367|    nt.num_nonempty_cells += i;
+368|    ast.sourcepos.end = end;
+369|}
+370|
+371|// Calculate the number of autocompleted cells.
+372|fn get_num_autocompleted_cells(container: Node<'_>) -> usize {
+373|    return match container.data().value {
+374|        NodeValue::Table(ref node_table) => {
+375|            let num_cells = node_table.num_columns * node_table.num_rows;
+376|
+377|            if num_cells < node_table.num_nonempty_cells {
+378|                0
+379|            } else {
+380|                (node_table.num_columns * node_table.num_rows) - node_table.num_nonempty_cells
+381|            }
+382|        }
+383|        _ => 0,
+384|    };
+385|}
+386|
+387|pub fn matches(line: &str, spoiler: bool) -> bool {
+388|    row(line, spoiler).is_some()
+389|}

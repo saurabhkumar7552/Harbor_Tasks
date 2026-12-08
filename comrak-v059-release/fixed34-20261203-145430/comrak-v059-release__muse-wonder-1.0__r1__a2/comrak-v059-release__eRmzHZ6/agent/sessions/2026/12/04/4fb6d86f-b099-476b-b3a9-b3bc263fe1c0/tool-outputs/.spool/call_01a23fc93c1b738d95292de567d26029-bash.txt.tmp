@@ -1,0 +1,76 @@
+                }
+            }
+
+            // Push children onto work stack in reverse order so they are
+            // traversed in order
+            stack.extend(children.drain(..).rev());
+        }
+    }
+
+    fn postprocess_text_node_with_context(
+        &mut self,
+        node: Node<'a>,
+        mut sourcepos: Sourcepos,
+        root: &mut Cow<'static, str>,
+        in_bracket_context: bool,
+    ) -> Sourcepos {
+        // Join adjacent text nodes together, then post-process.
+        // Record the original list of sourcepos and bytecounts
+        // for the post-processing step.
+
+        let mut spxv = VecDeque::new();
+        spxv.push_back((sourcepos, root.len()));
+        while let Some(ns) = node.next_sibling() {
+            match ns.data().value {
+                NodeValue::Text(ref adj) => {
+                    root.to_mut().push_str(adj);
+                    let sp = ns.data().sourcepos;
+                    spxv.push_back((sp, adj.len()));
+                    sourcepos.end.column = sp.end.column;
+                    ns.detach();
+                }
+                _ => break,
+            }
+        }
+
+        self.postprocess_text_node_with_context_inner(
+            node,
+            root,
+            &mut sourcepos,
+            spxv,
+            in_bracket_context,
+        );
+
+        sourcepos
+    }
+
+    fn postprocess_text_node_with_context_inner(
+        &mut self,
+        node: Node<'a>,
+        text: &mut Cow<'static, str>,
+        sourcepos: &mut Sourcepos,
+        spxv: VecDeque<(Sourcepos, usize)>,
+        in_bracket_context: bool,
+    ) {
+        let mut spx = Spx(spxv);
+        if self.options.extension.tasklist {
+            self.process_tasklist(node, text, sourcepos, &mut spx);
+        }
+
+        if self.options.extension.autolink && !in_bracket_context {
+            autolink::process_email_autolinks(
+                self.arena,
+                node,
+                text,
+                self.options.parse.relaxed_autolinks,
+                sourcepos,
+                &mut spx,
+            );
+        }
+    }
+
+    // Processes tasklist items in a text node.  This function
+    // must not detach `node`, as we iterate through siblings in
+    // `postprocess_text_nodes_with_context` and may end up relying on it
+    // remaining in place.
+    //

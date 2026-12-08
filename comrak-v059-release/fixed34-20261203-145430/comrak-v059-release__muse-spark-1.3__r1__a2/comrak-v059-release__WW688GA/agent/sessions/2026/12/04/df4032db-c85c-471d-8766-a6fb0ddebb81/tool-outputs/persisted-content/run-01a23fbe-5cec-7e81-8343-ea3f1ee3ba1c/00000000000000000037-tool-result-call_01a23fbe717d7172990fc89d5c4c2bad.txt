@@ -1,0 +1,603 @@
+Read text file `/workspace/spec/api-changes.diff`.
+(499 line(s) above)
+500|         match *child {
+501|+            NodeValue::Raw(_) => {
+502|+                return true;
+503|+            }
+504|             NodeValue::Document => {
+505|                 return false;
+506|@@ -935,8 +1154,12 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+507|                 return node_matches!(self, NodeValue::Document);
+508|             }
+509|+            NodeValue::CalloutTitle => {
+510|+                return node_matches!(self, NodeValue::Callout(_));
+511|+            }
+512|             _ => {}
+513|         }
+514| 
+515|         match self.data().value {
+516|+            NodeValue::CommentInline(..) | NodeValue::MultilineComment(_) => false,
+517|             NodeValue::Document
+518|             | NodeValue::BlockQuote
+519|@@ -965,4 +1188,5 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+520|             | NodeValue::Strikethrough
+521|             | NodeValue::Highlight
+522|+            | NodeValue::Insert
+523|             | NodeValue::Superscript
+524|             | NodeValue::SpoileredText
+525|@@ -998,4 +1222,5 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+526|                     | NodeValue::Strikethrough
+527|                     | NodeValue::Highlight
+528|+                    | NodeValue::Insert
+529|                     | NodeValue::HtmlInline(..)
+530|                     | NodeValue::Math(..)
+531|@@ -1009,4 +1234,5 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+532|                     | NodeValue::Escaped
+533|                     | NodeValue::EscapedTag(_)
+534|+                    | NodeValue::CommentInline(_)
+535|                 )
+536|             }
+537|@@ -1017,4 +1243,11 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+538|                 child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+539|             }
+540|+            NodeValue::Callout(_)
+541|+            | NodeValue::CalloutTitle => {
+542|+                child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+543|+            }
+544|+            NodeValue::BlockDirective(_) => {
+545|+                child.block() && !matches!(*child, NodeValue::Item(..) | NodeValue::TaskItem(..))
+546|+            }
+547| 
+548|             NodeValue::Escaped => matches!(*child, NodeValue::Text(_)),
+549|@@ -1054,11 +1287,11 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+550|         while let Some(node) = stack.pop() {
+551|             // Check that this node type is valid wrt to the type of its parent.
+552|-            if let Some(parent) = node.parent() {
+553|-                if !parent.can_contain_type(&node.data().value) {
+554|-                    return Err(ValidationError::InvalidChildType {
+555|-                        parent,
+556|-                        child: node,
+557|-                    });
+558|-                }
+559|+            if let Some(parent) = node.parent()
+560|+                && !parent.can_contain_type(&node.data().value)
+561|+            {
+562|+                return Err(ValidationError::InvalidChildType {
+563|+                    parent,
+564|+                    child: node,
+565|+                });
+566|             }
+567| 
+568|@@ -1069,4 +1302,31 @@ impl<'a> arena_tree::Node<'a, RefCell<Ast>> {
+569|     }
+570| 
+571|+    /// Collects this node and all of its children in depth-first
+572|+    /// (document) order, returning the concatenated literal contents of text,
+573|+    /// code and math blocks. Line breaks and soft breaks are represented as a
+574|+    /// single whitespace character.
+575|+    pub fn collect_text(&'a self) -> String {
+576|+        let mut text = String::with_capacity(20);
+577|+        self.collect_text_append(&mut text);
+578|+        text
+579|+    }
+580|+
+581|+    /// Collects this node and all of its children in depth-first
+582|+    /// (document) order, appending the literal contents of text, code and math
+583|+    /// blocks to an output buffer. Line breaks and soft breaks are represented
+584|+    /// as a single whitespace character.
+585|+    pub fn collect_text_append(&'a self, output: &mut String) {
+586|+        let mut stack = vec![self];
+587|+        while let Some(node) = stack.pop() {
+588|+            match node.data().value {
+589|+                NodeValue::Text(ref literal) => output.push_str(literal),
+590|+                NodeValue::Code(NodeCode { ref literal, .. }) => output.push_str(literal),
+591|+                NodeValue::LineBreak | NodeValue::SoftBreak => output.push(' '),
+592|+                NodeValue::Math(NodeMath { ref literal, .. }) => output.push_str(literal),
+593|+                _ => stack.extend(node.reverse_children()),
+594|+            }
+595|+        }
+596|+    }
+597|+
+598|     pub(crate) fn last_child_is_open(&self) -> bool {
+599|         self.last_child().is_some_and(|n| n.data().open)
+600|
+601|## src/parser/options.rs
+602|@@ -3,4 +3,5 @@
+603| #[cfg(feature = "bon")]
+604| use bon::Builder;
+605|+use std::collections::HashMap;
+606| use std::fmt::{self, Debug, Formatter};
+607| use std::panic::RefUnwindSafe;
+608|@@ -8,5 +9,5 @@ use std::str;
+609| use std::sync::Arc;
+610| 
+611|-use crate::adapters::{HeadingAdapter, SyntaxHighlighterAdapter};
+612|+use crate::adapters::{CodefenceRendererAdapter, HeadingAdapter, SyntaxHighlighterAdapter};
+613| use crate::parser::ResolvedReference;
+614| 
+615|@@ -44,19 +45,4 @@ pub struct Extension<'c> {
+616|     pub strikethrough: bool,
+617| 
+618|-    /// Enables the
+619|-    /// [tagfilter extension](https://github.github.com/gfm/#disallowed-raw-html-extension-)
+620|-    /// from the GFM spec.
+621|-    ///
+622|-    /// ```rust
+623|-    /// # use comrak::{markdown_to_html, Options};
+624|-    /// let mut options = Options::default();
+625|-    /// options.extension.tagfilter = true;
+626|-    /// options.render.r#unsafe = true;
+627|-    /// assert_eq!(markdown_to_html("Hello <xmp>.\n\n<xmp>", &options),
+628|-    ///            "<p>Hello &lt;xmp>.</p>\n&lt;xmp>\n");
+629|-    /// ```
+630|-    #[cfg_attr(feature = "bon", builder(default))]
+631|-    pub tagfilter: bool,
+632|-
+633|     /// Enables the [table extension](https://github.github.com/gfm/#tables-extension-)
+634|     /// from the GFM spec.
+635|@@ -117,14 +103,36 @@ pub struct Extension<'c> {
+636|     pub superscript: bool,
+637| 
+638|-    /// Enables the header IDs Comrak extension.
+639|+    /// Enables the header IDs Comrak extension, with the given ID prefix.
+640|+    ///
+641|+    /// When set, each heading gains an anchor element with an `id` attribute
+642|+    /// formed by prefixing the slugified heading text. This is useful for
+643|+    /// namespacing heading anchors to avoid collisions when rendered Markdown
+644|+    /// is embedded alongside other content on a page (e.g. GitHub uses the
+645|+    /// prefix `"user-content-"` for this purpose).
+646|+    ///
+647|+    /// ```rust
+648|+    /// # use comrak::{markdown_to_html, Options};
+649|+    /// let mut options = Options::default();
+650|+    /// options.extension.header_id_prefix = Some("user-content-".to_string());
+651|+    /// assert_eq!(markdown_to_html("# README\n", &options),
+652|+    ///            "<h1 id=\"user-content-readme\">README<a href=\"#readme\" aria-label=\"Link to heading 'README'\" data-heading-content=\"README\" class=\"anchor\"></a></h1>\n");
+653|+    /// ```
+654|+    pub header_id_prefix: Option<String>,
+655|+
+656|+    /// When enabled alongside [`header_id_prefix`](#structfield.header_id_prefix), the header ID
+657|+    /// prefix is also applied to the `href` anchor in the generated link.
+658|+    ///
+659|+    /// Has no effect if `header_id_prefix` is `None`.
+660|     ///
+661|     /// ```rust
+662|     /// # use comrak::{markdown_to_html, Options};
+663|     /// let mut options = Options::default();
+664|-    /// options.extension.header_ids = Some("user-content-".to_string());
+665|+    /// options.extension.header_id_prefix = Some("user-content-".to_string());
+666|+    /// options.extension.header_id_prefix_in_href = true;
+667|     /// assert_eq!(markdown_to_html("# README\n", &options),
+668|-    ///            "<h1><a href=\"#readme\" aria-hidden=\"true\" class=\"anchor\" id=\"user-content-readme\"></a>README</h1>\n");
+669|+    ///            "<h1 id=\"user-content-readme\">README<a href=\"#user-content-readme\" aria-label=\"Link to heading 'README'\" data-heading-content=\"README\" class=\"anchor\"></a></h1>\n");
+670|     /// ```
+671|-    pub header_ids: Option<String>,
+672|+    #[cfg_attr(feature = "bon", builder(default))]
+673|+    pub header_id_prefix_in_href: bool,
+674| 
+675|     /// Enables the footnotes extension per `cmark-gfm`.
+676|@@ -274,4 +282,15 @@ pub struct Extension<'c> {
+677|     pub alerts: bool,
+678| 
+679|+    /// Enables Obsidian style callouts.
+680|+    ///
+681|+    /// A callout starts with a block quote marker followed by `[!type]`
+682|+    ///
+683|+    /// ```markdown
+684|+    /// > [!warning]
+685|+    /// > Watch out
+686|+    /// ```
+687|+    #[cfg_attr(feature = "bon", builder(default))]
+688|+    pub ofm_callouts: bool,
+689|+
+690|     /// Enables math using dollar syntax.
+691|     ///
+692|@@ -296,4 +315,20 @@ pub struct Extension<'c> {
+693|     pub math_dollars: bool,
+694| 
+695|+    /// Enables math using LaTeX-style delimiters.
+696|+    ///
+697|+    /// ```markdown
+698|+    /// Inline math \(1 + 2\) and display math \[x + y\]
+699|+    /// ```
+700|+    ///
+701|+    /// ```rust
+702|+    /// # use comrak::{markdown_to_html, Options};
+703|+    /// let mut options = Options::default();
+704|+    /// options.extension.math_latex = true;
+705|+    /// assert_eq!(markdown_to_html("\\(1 + 2\\) and \\[x = y\\]", &options),
+706|+    ///            "<p><span data-math-style=\"inline\">1 + 2</span> and <span data-math-style=\"display\">x = y</span></p>\n");
+707|+    /// ```
+708|+    #[cfg_attr(feature = "bon", builder(default))]
+709|+    pub math_latex: bool,
+710|+
+711|     /// Enables math using code syntax.
+712|     ///
+713|@@ -376,4 +411,22 @@ pub struct Extension<'c> {
+714|     pub wikilinks_title_before_pipe: bool,
+715| 
+716|+    /// Ignore wikilink-style embeds.
+717|+    ///
+718|+    /// ```rust
+719|+    /// # use comrak::{markdown_to_html, Options};
+720|+    /// let mut options = Options::default();
+721|+    /// options.extension.wikilinks_title_after_pipe = true;
+722|+    /// let input = "![[url]]";
+723|+    ///
+724|+    /// assert_eq!(markdown_to_html(input, &options),
+725|+    ///            "<p><a href=\"url\" data-wikilink=\"true\">url</a></p>\n");
+726|+    ///
+727|+    /// options.extension.wikilinks_ignore_embeds = true;
+728|+    /// assert_eq!(markdown_to_html(input, &options),
+729|+    ///            "<p>![[url]]</p>\n");
+730|+    /// ```
+731|+    #[cfg_attr(feature = "bon", builder(default))]
+732|+    pub wikilinks_ignore_embeds: bool,
+733|+
+734|     /// Enables underlines using double underscores
+735|     ///
+736|@@ -460,4 +513,22 @@ pub struct Extension<'c> {
+737|     pub greentext: bool,
+738| 
+739|+    /// Enables the Obsidian Flavored Markdown's comments extension.
+740|+    /// This allows comments as `%%comment%%` to be used in the markdown.
+741|+    ///
+742|+    /// ```md
+743|+    /// This is an %%inline%% comment.
+744|+    ///
+745|+    /// %%
+746|+    /// This is a block comment.
+747|+    ///
+748|+    /// Block comments can span multiple lines.
+749|+    /// %%
+750|+    /// ```
+751|+    ///
+752|+    /// An inline comment can appear anywhere in a line, including in a heading, a list item, or bold text.
+753|+    /// A block comment starts when a line begins with %%, and ends at the next %%. A block comment can include blank lines and Markdown, such as headings and lists. Obsidian hides all of it in Reading view.
+754|+    #[cfg_attr(feature = "bon", builder(default))]
+755|+    pub ofm_comments: bool,
+756|+
+757|     /// Wraps embedded image URLs using a function or custom trait object.
+758|     ///
+759|@@ -545,4 +616,21 @@ pub struct Extension<'c> {
+760|     pub highlight: bool,
+761| 
+762|+    /// Enables inserted text using `++`.
+763|+    ///
+764|+    /// ```md
+765|+    /// This is ++added text++
+766|+    /// ```
+767|+    ///
+768|+    /// ```rust
+769|+    /// # use comrak::{markdown_to_html, Options};
+770|+    /// let mut options = Options::default();
+771|+    /// options.extension.insert = true;
+772|+    ///
+773|+    /// assert_eq!(markdown_to_html("This is ++added text++", &options),
+774|+    ///           "<p>This is <ins>added text</ins></p>\n");
+775|+    /// ```
+776|+    #[cfg_attr(feature = "bon", builder(default))]
+777|+    pub insert: bool,
+778|+
+779|     #[cfg(feature = "phoenix_heex")]
+780|     #[cfg_attr(docsrs, doc(cfg(feature = "phoenix_heex")))]
+781|@@ -558,4 +646,109 @@ pub struct Extension<'c> {
+782|     #[cfg_attr(feature = "bon", builder(default))]
+783|     pub phoenix_heex: bool,
+784|+
+785|+    /// Enables the container block directive extension.
+786|+    ///
+787|+    /// Container block directives are container blocks that start and end with `:::`.
+788|+    /// The info string after the opening `:::` is used as the block type.
+789|+    ///
+790|+    /// ```md
+791|+    /// :::warning
+792|+    /// A paragraph.
+793|+    ///
+794|+    /// - item one
+795|+    /// - item two
+796|+    /// :::
+797|+    /// ```
+798|+    ///
+799|+    /// ```rust
+800|+    /// # use comrak::{markdown_to_html, Options};
+801|+    /// let mut options = Options::default();
+802|+    /// options.extension.block_directive = true;
+803|+    ///
+804|+    /// assert_eq!(markdown_to_html(":::warning\nparagraph\n:::", &options),
+805|+    ///            "<div class=\"warning\">\n<p>paragraph</p>\n</div>\n");
+806|+    /// ```
+807|+    #[cfg_attr(feature = "bon", builder(default))]
+808|+    pub block_directive: bool,
+809|+
+810|+    /// Parse attributes in setext and ATX headers.
+811|+    /// ```rust
+812|+    /// # use comrak::{parse_document, Arena, Options, nodes::NodeValue};
+813|+    /// let mut options = Options::default();
+814|+    /// options.extension.header_attributes = true;
+815|+    /// let arena = Arena::new();
+816|+    /// let input = "## Catgirl {author=\"City Girl\"}\n";
+817|+    /// let root = parse_document(&arena, input, &options);
+818|+    /// for node in root.descendants() {
+819|+    ///   let ast = node.data();
+820|+    ///   if let NodeValue::Heading(_) = ast.value {
+821|+    ///     assert_eq!(ast.attrs.as_ref().unwrap().pairs,
+822|+    ///                &[("author".to_string(), "City Girl".to_string())]);
+823|+    ///   }
+824|+    /// }
+825|+    /// ```
+826|+    #[cfg(feature = "attributes")]
+827|+    #[cfg_attr(feature = "bon", builder(default))]
+828|+    pub header_attributes: bool,
+829|+
+830|+    /// Parse attributes in fenced code blocks' info strings.
+831|+    /// ```rust
+832|+    /// # use comrak::{parse_document, Arena, Options, nodes::NodeValue};
+833|+    /// let mut options = Options::default();
+834|+    /// options.extension.fenced_code_attributes = true;
+835|+    /// let arena = Arena::new();
+836|+    /// let input = "```german {#beispel}\nÄhm... egal.\n```\n";
+837|+    /// let root = parse_document(&arena, input, &options);
+838|+    /// for node in root.descendants() {
+839|+    ///   let ast = node.data();
+840|+    ///   if let NodeValue::CodeBlock(_) = ast.value {
+841|+    ///     assert_eq!(ast.attrs.as_ref().unwrap().id,
+842|+    ///                Some("beispel".to_string()));
+843|+    ///   }
+844|+    /// }
+845|+    /// ```
+846|+    #[cfg(feature = "attributes")]
+847|+    #[cfg_attr(feature = "bon", builder(default))]
+848|+    pub fenced_code_attributes: bool,
+849|+
+850|+    /// Parse attributes immediately following inline code spans.
+851|+    /// ```rust
+852|+    /// # use comrak::{parse_document, Arena, Options, nodes::NodeValue};
+853|+    /// let mut options = Options::default();
+854|+    /// options.extension.inline_code_attributes = true;
+855|+    /// let arena = Arena::new();
+856|+    /// let input = "More inline spans should be `syntax-highlighted`{.common-lisp}.";
+857|+    /// let root = parse_document(&arena, input, &options);
+858|+    /// for node in root.descendants() {
+859|+    ///   let ast = node.data();
+860|+    ///   if let NodeValue::Code(_) = ast.value {
+861|+    ///     assert_eq!(ast.attrs.as_ref().unwrap().classes,
+862|+    ///                &["common-lisp".to_string()]);
+863|+    ///   }
+864|+    /// }
+865|+    /// ```
+866|+    #[cfg(feature = "attributes")]
+867|+    #[cfg_attr(feature = "bon", builder(default))]
+868|+    pub inline_code_attributes: bool,
+869|+
+870|+    /// Parse attributes immediately following links and images.
+871|+    /// ```rust
+872|+    /// # use comrak::{parse_document, Arena, Options, nodes::NodeValue};
+873|+    /// let mut options = Options::default();
+874|+    /// options.extension.link_attributes = true;
+875|+    /// let arena = Arena::new();
+876|+    /// let input = "For instance:\n\n![A photo of an open-hearth furnace](zaporizhstal.jfif){data-date=2012-04-03}\n";
+877|+    /// let root = parse_document(&arena, input, &options);
+878|+    /// for node in root.descendants() {
+879|+    ///   let ast = node.data();
+880|+    ///   if let NodeValue::Image(_) = ast.value {
+881|+    ///     assert_eq!(ast.attrs.as_ref().unwrap().pairs,
+882|+    ///                &[("data-date".to_string(), "2012-04-03".to_string())]);
+883|+    ///   }
+884|+    /// }
+885|+    /// ```
+886|+    #[cfg(feature = "attributes")]
+887|+    #[cfg_attr(feature = "bon", builder(default))]
+888|+    pub link_attributes: bool,
+889| }
+890| 
+891|@@ -808,4 +1001,35 @@ pub struct Parse<'c> {
+892|     #[cfg_attr(feature = "bon", builder(default))]
+893|     pub escaped_char_spans: bool,
+894|+
+895|+    /// When enabled, the [`column`][crate::nodes::LineColumn::column] values in
+896|+    /// [`Sourcepos`][crate::nodes::Sourcepos] are counted as Unicode characters
+897|+    /// (i.e. `char`s) rather than as UTF-8 bytes.
+898|+    ///
+899|+    /// By default, column values follow cmark behaviour: each byte of a
+900|+    /// multi-byte UTF-8 character counts as a separate column. Enabling this
+901|+    /// option converts those byte-based columns to character-based columns after
+902|+    /// parsing, so that a 3-byte character such as `好` occupies only one
+903|+    /// column position instead of three.
+904|+    ///
+905|+    /// ```rust
+906|+    /// # use comrak::{Arena, parse_document, Options};
+907|+    /// let arena = Arena::new();
+908|+    /// let mut options = Options::default();
+909|+    ///
+910|+    /// // Default (byte-based): "好" spans columns 1-3
+911|+    /// let root = parse_document(&arena, "好", &options);
+912|+    /// let sp = root.first_child().unwrap().data().sourcepos;
+913|+    /// assert_eq!(sp.start.column, 1);
+914|+    /// assert_eq!(sp.end.column, 3);
+915|+    ///
+916|+    /// // Char-based: "好" occupies only column 1
+917|+    /// options.parse.sourcepos_chars = true;
+918|+    /// let root = parse_document(&arena, "好", &options);
+919|+    /// let sp = root.first_child().unwrap().data().sourcepos;
+920|+    /// assert_eq!(sp.start.column, 1);
+921|+    /// assert_eq!(sp.end.column, 1);
+922|+    /// ```
+923|+    #[cfg_attr(feature = "bon", builder(default))]
+924|+    pub sourcepos_chars: bool,
+925| }
+926| 
+927|@@ -897,4 +1121,5 @@ pub struct Render {
+928|     /// options.render.full_info_string = true;
+929|     /// let html = markdown_to_html("``` rust extra info\nfn hello();\n```\n", &options);
+930|+    /// eprintln!("{}", html);
+931|     /// assert!(html.contains(r#"data-meta="extra info""#));
+932|     /// ```
+933|@@ -1121,4 +1346,20 @@ pub struct Render {
+934|     pub tasklist_classes: bool,
+935| 
+936|+    /// How to render alert blocks. Options are:
+937|+    ///
+938|+    /// * [`AlertStyleType::Specific`] to use `div`s with `markdown-` prefixed classes (default)
+939|+    /// * [`AlertStyleType::Semantic`] to use `aside`s with an `admonition` class
+940|+    ///
+941|+    /// ```rust
+942|+    /// # use comrak::{markdown_to_html, Options, options::AlertStyleType};
+943|+    /// let mut options = Options::default();
+944|+    /// options.extension.alerts = true;
+945|+    /// options.render.alert_style = AlertStyleType::Semantic;
+946|+    /// assert_eq!(markdown_to_html("> [!note]\n> Something of note", &options),
+947|+    ///            "<aside class=\"admonition note\">\n<p class=\"admonition-title\">Note</p>\n<p>Something of note</p>\n</aside>\n");
+948|+    /// ```
+949|+    #[cfg_attr(feature = "bon", builder(default))]
+950|+    pub alert_style: AlertStyleType,
+951|+
+952|     /// Render ordered list with a minimum marker width.
+953|     /// Having a width lower than 3 doesn't do anything.
+954|@@ -1158,9 +1399,27 @@ pub struct Render {
+955|     #[cfg_attr(feature = "bon", builder(default))]
+956|     pub experimental_minimize_commonmark: bool,
+957|+
+958|+    /// Suppress pretty-printing newlines between block-level HTML elements.
+959|+    ///
+960|+    /// Normally comrak puts a `\n` after closing tags like `</p>`, `</li>`,
+961|+    /// etc.  With this option on, those newlines are omitted.
+962|+    ///
+963|+    /// ```rust
+964|+    /// # use comrak::{markdown_to_html, Options};
+965|+    /// let mut options = Options::default();
+966|+    /// assert_eq!(markdown_to_html("# Hello\n\nWorld.\n", &options),
+967|+    ///            "<h1>Hello</h1>\n<p>World.</p>\n");
+968|+    ///
+969|+    /// options.render.compact_html = true;
+970|+    /// assert_eq!(markdown_to_html("# Hello\n\nWorld.\n", &options),
+971|+    ///            "<h1>Hello</h1><p>World.</p>");
+972|+    /// ```
+973|+    #[cfg_attr(feature = "bon", builder(default))]
+974|+    pub compact_html: bool,
+975| }
+976| 
+977| #[derive(Debug, Clone, Copy, Default)]
+978| #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+979|-/// Options for bulleted list rendering in markdown. See `link_style` in [`Render`] for more details.
+980|+/// Options for bulleted list rendering in markdown. See [`Render::list_style`] for more details.
+981| pub enum ListStyleType {
+982|     /// The `-` character
+983|@@ -1173,4 +1432,15 @@ pub enum ListStyleType {
+984| }
+985| 
+986|+#[derive(Debug, Clone, Copy, Default)]
+987|+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+988|+/// Options for alert rendering in markdown. See [`Render::alert_style`] for more details.
+989|+pub enum AlertStyleType {
+990|+    /// `div`s with `class="markdown-alert markdown-alert-<type>"`
+991|+    #[default]
+992|+    Specific,
+993|+    /// `aside`s with `class="admonition <type>"`, matching `docutils`' output
+994|+    Semantic,
+995|+}
+996|+
+997| #[derive(Default, Debug, Clone)]
+998| #[cfg_attr(feature = "bon", derive(Builder))]
+999|@@ -1186,4 +1456,11 @@ pub struct Plugins<'p> {
+1000| /// Plugins for alternative rendering.
+1001| pub struct RenderPlugins<'p> {
+1002|+    /// Provide language-specific renderers for codefence blocks.
+1003|+    ///
+1004|+    /// `math` codefence blocks are handled separately by Comrak's built-in math renderer,
+1005|+    /// so entries keyed by `"math"` in this map are not used.
+1006|+    #[cfg_attr(feature = "bon", builder(default))]
+1007|+    pub codefence_renderers: HashMap<String, &'p dyn CodefenceRendererAdapter>,
+1008|+
+1009|     /// Provide a syntax highlighter adapter implementation for syntax
+1010|     /// highlighting of codefence blocks.
+1011|@@ -1232,4 +1509,8 @@ impl Debug for RenderPlugins<'_> {
+1012|     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+1013|         f.debug_struct("RenderPlugins")
+1014|+            .field(
+1015|+                "codefence_renderers",
+1016|+                &"HashMap<String, impl CodefenceRendererAdapter>",
+1017|+            )
+1018|             .field(
+1019|                 "codefence_syntax_highlighter",
+1020|
+1021|## src/adapters.rs
+1022|@@ -9,4 +9,20 @@ use std::fmt;
+1023| use crate::nodes::Sourcepos;
+1024| 
+1025|+/// Implement this adapter for custom rendering of codefence blocks.
+1026|+pub trait CodefenceRendererAdapter: Send + Sync {
+1027|+    /// Render a codefence block.
+1028|+    ///
+1029|+    /// lang: Name of the programming language (the first token of the info string).
+1030|+    /// meta: The remaining codefence info string after the language token, trimmed.
+1031|+    fn write(
+1032|+        &self,
+1033|+        output: &mut dyn fmt::Write,
+1034|+        lang: &str,
+1035|+        meta: &str,
+1036|+        code: &str,
+1037|+        sourcepos: Option<Sourcepos>,
+1038|+    ) -> fmt::Result;
+1039|+}
+1040|+
+1041| /// Implement this adapter for creating a plugin for custom syntax highlighting of codefence blocks.
+1042| pub trait SyntaxHighlighterAdapter: Send + Sync {
+1043|
+1044|## src/html/anchorizer.rs
+1045|@@ -1,5 +1,5 @@
+1046|+use finl_unicode::categories::CharacterCategories;
+1047| use std::borrow::Cow;
+1048|-use std::collections::HashSet;
+1049|-use unicode_categories::UnicodeCategories;
+1050|+use std::collections::{HashMap, HashSet};
+1051| 
+1052| /// Converts header strings to canonical, unique, but still human-readable,
+1053|@@ -21,10 +21,16 @@ use unicode_categories::UnicodeCategories;
+1054| #[derive(Debug, Default)]
+1055| #[doc(hidden)]
+1056|-pub struct Anchorizer(HashSet<String>);
+1057|+pub struct Anchorizer {
+1058|+    ids: HashSet<String>,
+1059|+    next_suffix: HashMap<String, usize>,
+1060|+}
+1061| 
+1062| impl Anchorizer {
+1063|     /// Construct a new anchorizer.
+1064|     pub fn new() -> Self {
+1065|-        Anchorizer(HashSet::new())
+1066|+        Anchorizer {
+1067|+            ids: HashSet::new(),
+1068|+            next_suffix: HashMap::new(),
+1069|+        }
+1070|     }
+1071| 
+1072|@@ -57,6 +63,6 @@ impl Anchorizer {
+1073|             .collect();
+1074| 
+1075|-        let mut uniq = 0;
+1076|-        id = loop {
+1077|+        let mut uniq = self.next_suffix.get(&id).copied().unwrap_or(0);
+1078|+        let chosen = loop {
+1079|             let anchor = if uniq == 0 {
+1080|                 Cow::from(&id)
+1081|@@ -65,5 +71,5 @@ impl Anchorizer {
+1082|             };
+1083| 
+1084|-            if !self.0.contains(&*anchor) {
+1085|+            if !self.ids.contains(&*anchor) {
+1086|                 break anchor.into_owned();
+1087|             }
+1088|@@ -71,6 +77,7 @@ impl Anchorizer {
+1089|             uniq += 1;
+1090|         };
+1091|-        self.0.insert(id.clone());
+1092|-        id
+1093|+        self.ids.insert(chosen.clone());
+1094|+        self.next_suffix.insert(id, uniq + 1);
+1095|+        chosen
+1096|     }
+1097| }
+1098|
+1099|## src/parser/mod.rs (changed or added declarations only)
+(more lines below)

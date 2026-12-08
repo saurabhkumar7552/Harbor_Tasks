@@ -1,0 +1,422 @@
+Read text file `/workspace/repo/src/html.rs`.
+1|//! HTML rendering infrastructure for the CommonMark AST, as well as helper
+2|//! functions.
+3|//!
+4|//! [`format_document`] and [`format_document_with_plugins`] use the standard
+5|//! formatter. The [`create_formatter!`][super::create_formatter] macro allows
+6|//! specialisation of formatting for specific node types.
+7|
+8|mod anchorizer;
+9|mod context;
+10|
+11|use std::borrow::Cow;
+12|use std::collections::HashMap;
+13|use std::fmt::{self, Write};
+14|use std::str;
+15|
+16|use crate::adapters::HeadingMeta;
+17|use crate::character_set::character_set;
+18|use crate::ctype::isspace;
+19|#[cfg(feature = "shortcodes")]
+20|use crate::nodes::NodeShortCode;
+21|use crate::nodes::{
+22|    ListType, Node, NodeAlert, NodeCode, NodeCodeBlock, NodeFootnoteDefinition,
+23|    NodeFootnoteReference, NodeHeading, NodeHtmlBlock, NodeLink, NodeList, NodeMath, NodeTaskItem,
+24|    NodeValue, NodeWikiLink, TableAlignment,
+25|};
+26|use crate::parser::options::{Options, Plugins};
+27|use crate::{node_matches, scanners};
+28|
+29|#[doc(hidden)]
+30|pub use anchorizer::Anchorizer;
+31|pub use context::Context;
+32|
+33|/// Formats an AST as HTML, modified by the given options.
+34|pub fn format_document(root: Node<'_>, options: &Options, output: &mut dyn Write) -> fmt::Result {
+35|    format_document_with_formatter(
+36|        root,
+37|        options,
+38|        output,
+39|        &Plugins::default(),
+40|        format_node_default,
+41|        (),
+42|    )
+43|}
+44|
+45|/// Formats an AST as HTML, modified by the given options. Accepts custom plugins.
+46|pub fn format_document_with_plugins(
+47|    root: Node<'_>,
+48|    options: &Options,
+49|    output: &mut dyn fmt::Write,
+50|    plugins: &Plugins,
+51|) -> fmt::Result {
+52|    format_document_with_formatter(root, options, output, plugins, format_node_default, ())
+53|}
+54|
+55|/// Returned by the [`format_document_with_formatter`] callback to indicate
+56|/// whether children of a node should be rendered with full HTML as usual, in
+57|/// "plain" mode, such as for the `title` attribute of an image (which is a full
+58|/// subtree in CommonMark — there are probably few other use cases for "plain"
+59|/// mode), or whether they should be skipped.
+60|#[derive(Debug, Clone, Copy)]
+61|pub enum ChildRendering {
+62|    /// Indicates children should be rendered in full HTML as usual.
+63|    HTML,
+64|    /// Indicates children should be rendered in "plain" mode; see the source of
+65|    /// [`format_document_with_formatter`] for details.
+66|    Plain,
+67|    /// Indicates children should be skipped.
+68|    Skip,
+69|}
+70|
+71|/// Create a formatter with specialised rules for certain node types.
+72|///
+73|/// Give the name of the newly created struct, and then a list of [`NodeValue`]
+74|/// match cases within curly braces. The left-hand side are regular patterns and
+75|/// can include captures. The right-hand side starts with a mandatory list of
+76|/// contextual captures, similar to lambdas. The following contextual captures
+77|/// are available:
+78|///
+79|/// * `context`: the <code>[&mut] [Context]</code>, giving access to rendering
+80|///   options, plugins, and output appending via its <code>[Write]</code>
+81|///   implementation.
+82|/// * `node`: the <code>[&][&][Node]</code> being formatted, when the
+83|///   [`NodeValue`]'s contents aren't enough.
+84|/// * `entering`: [`true`] when the node is being first descended into,
+85|///   [`false`] when being exited.
+86|///
+87|/// By default, an overridden formatter will return [`ChildRendering::HTML`],
+88|/// causing children of the node to be rendered as HTML as usual.  You can
+89|/// return one of these enum values (wrapped in [`Ok`]) from within your
+90|/// override to change this behaviour, in some or all cases.  These values are
+91|/// only noted when `entering` a node.
+92|///
+93|/// If you supply a type parameter after the name of your formatter, it will be
+94|/// taken as an additional argument on the generated `format_document` method,
+95|/// is available on the [`Context`] as the `user` property, and becomes the
+96|/// return value of `format_document`.
+97|///
+98|/// ```rust
+99|/// # use comrak::{create_formatter, parse_document, Arena, Options, nodes::NodeValue, html::ChildRendering};
+100|/// # use std::fmt::Write;
+101|/// create_formatter!(CustomFormatter<usize>, {
+102|///     NodeValue::Emph => |context, entering| {
+103|///         context.user += 1;
+104|///         if entering {
+105|///             context.write_str("<i>")?;
+106|///         } else {
+107|///             context.write_str("</i>")?;
+108|///         }
+109|///     },
+110|///     NodeValue::Strong => |context, entering| {
+111|///         context.user += 1;
+112|///         context.write_str(if entering { "<b>" } else { "</b>" })?;
+113|///     },
+114|///     NodeValue::Image(ref nl) => |context, node, entering| {
+115|///         assert!(node.data().sourcepos == (3, 1, 3, 18).into());
+116|///         if entering {
+117|///             context.write_str(&nl.url.to_uppercase())?;
+118|///             return Ok(ChildRendering::Skip);
+119|///         }
+120|///     },
+121|/// });
+122|///
+123|/// let options = Options::default();
+124|/// let arena = Arena::new();
+125|/// let doc = parse_document(
+126|///     &arena,
+127|///     "_Hello_, **world**.\n\n![title](/img.png)",
+128|///     &options,
+129|/// );
+130|///
+131|/// let mut result: String = String::new();
+132|/// let converted_count = CustomFormatter::format_document(doc, &options, &mut result, 0).unwrap();
+133|///
+134|/// assert_eq!(
+135|///     result,
+136|///     "<p><i>Hello</i>, <b>world</b>.</p>\n<p>/IMG.PNG</p>\n"
+137|/// );
+138|///
+139|/// assert_eq!(converted_count, 4);
+140|/// ```
+141|#[macro_export]
+142|macro_rules! create_formatter {
+143|    ($name:ident, { $( $pat:pat => | $( $capture:ident ),* | $case:tt ),* $(,)? }) => {
+144|        $crate::create_formatter!(@inner $name<()>, { $( $pat => | $( $capture ),* | $case ),*, });
+145|    };
+146|
+147|    ($name:ident<$type:ty>, { $( $pat:pat => | $( $capture:ident ),* | $case:tt ),* $(,)? }) => {
+148|        $crate::create_formatter!(@inner $name<$type, $type>, { $( $pat => | $( $capture ),* | $case ),*, });
+149|    };
+150|
+151|    // Actual implementation
+152|    (@inner $name:ident<$type:ty $(, $user_type:ty)?>, { $( $pat:pat => | $( $capture:ident ),* | $case:tt ),* $(,)? }) => {
+153|        #[allow(missing_copy_implementations)]
+154|        #[allow(missing_debug_implementations)]
+155|        /// Created by [`comrak::create_formatter!`][crate::create_formatter].
+156|        pub struct $name;
+157|
+158|        impl $name {
+159|            /// Formats an AST as HTML, modified by the given options.
+160|            #[inline]
+161|            pub fn format_document<'a>(
+162|                root: &'a $crate::nodes::AstNode<'a>,
+163|                options: &$crate::Options,
+164|                output: &mut dyn ::std::fmt::Write,
+165|                $(user: $user_type,)?
+166|            ) -> ::std::result::Result<$type, ::std::fmt::Error> {
+167|                #[allow(unused_mut)]
+168|                let mut maybe_user = None$(::<$user_type>)?;
+169|                $(maybe_user = Some::<$user_type>(user);)?
+170|                $crate::html::format_document_with_formatter(
+171|                    root,
+172|                    options,
+173|                    output,
+174|                    &$crate::options::Plugins::default(),
+175|                    Self::formatter,
+176|                    maybe_user.unwrap_or(<$type>::default()),
+177|                )
+178|            }
+179|
+180|            /// Formats an AST as HTML, modified by the given options. Accepts custom plugins.
+181|            #[inline]
+182|            pub fn format_document_with_plugins<'a, 'o, 'c: 'o>(
+183|                root: &'a $crate::nodes::AstNode<'a>,
+184|                options: &'o $crate::Options<'c>,
+185|                output: &'o mut dyn ::std::fmt::Write,
+186|                plugins: &'o $crate::options::Plugins<'o>,
+187|                $(user: $user_type,)?
+188|            ) -> ::std::result::Result<$type, ::std::fmt::Error> {
+189|                #[allow(unused_mut)]
+190|                let mut maybe_user = None$(::<$user_type>)?;
+191|                $(maybe_user = Some::<$user_type>(user);)?
+192|                $crate::html::format_document_with_formatter(
+193|                    root,
+194|                    options,
+195|                    output,
+196|                    plugins,
+197|                    Self::formatter,
+198|                    maybe_user.unwrap_or(<$type>::default()),
+199|                )
+200|            }
+201|
+202|            fn formatter<'a>(
+203|                context: &mut $crate::html::Context<$type>,
+204|                node: &'a $crate::nodes::AstNode<'a>,
+205|                entering: bool,
+206|            ) -> ::std::result::Result<$crate::html::ChildRendering, ::std::fmt::Error> {
+207|                match node.data().value {
+208|                    $(
+209|                        $pat => {
+210|                            $crate::formatter_captures!((context, node, entering), ($( $capture ),*));
+211|                            $case
+212|                            // Don't warn on unconditional return in user code.
+213|                            #[allow(unreachable_code)]
+214|                            ::std::result::Result::Ok($crate::html::ChildRendering::HTML)
+215|                        }
+216|                    ),*
+217|                    _ => $crate::html::format_node_default(context, node, entering),
+218|                }
+219|            }
+220|        }
+221|    };
+222|}
+223|
+224|/// This must be exported so its uses in [`create_formatter!`] can be expanded,
+225|/// but it's not intended for direct use.
+226|#[doc(hidden)]
+227|#[macro_export]
+228|macro_rules! formatter_captures {
+229|    (($context:ident, $node:ident, $entering:ident), context, $bind:ident) => {
+230|        let $bind = $context;
+231|    };
+232|    (($context:ident, $node:ident, $entering:ident), node, $bind:ident) => {
+233|        let $bind = $node;
+234|    };
+235|    (($context:ident, $node:ident, $entering:ident), entering, $bind:ident) => {
+236|        let $bind = $entering;
+237|    };
+238|    (($context:ident, $node:ident, $entering:ident), $unknown:ident, $bind:ident) => {
+239|        compile_error!(concat!("unknown capture '", stringify!($unknown), "'; available are 'context', 'node', 'entering'"));
+240|    };
+241|    (($context:ident, $node:ident, $entering:ident), ($capture:ident)) => {
+242|        $crate::formatter_captures!(($context, $node, $entering), $capture, $capture);
+243|    };
+244|    (($context:ident, $node:ident, $entering:ident), ($capture:ident, $( $rest:ident ),*)) => {
+245|        $crate::formatter_captures!(($context, $node, $entering), $capture, $capture);
+246|        $crate::formatter_captures!(($context, $node, $entering), ($( $rest ),*));
+247|    };
+248|}
+249|
+250|/// Formats the given AST with all options and formatter function specified.
+251|///
+252|/// The default formatter as used by [`format_document`] is
+253|/// [`format_node_default`]. It is given the [`Context`], [`Node`], and a
+254|/// boolean indicating whether the node is being entered into or exited.  The
+255|/// returned [`ChildRendering`] is used to inform whether and how the node's
+256|/// children are recursed into automatically.
+257|pub fn format_document_with_formatter<'a, 'o, 'c: 'o, T>(
+258|    root: Node<'a>,
+259|    options: &'o Options<'c>,
+260|    output: &'o mut dyn Write,
+261|    plugins: &'o Plugins<'o>,
+262|    formatter: fn(
+263|        context: &mut Context<T>,
+264|        node: Node<'a>,
+265|        entering: bool,
+266|    ) -> Result<ChildRendering, fmt::Error>,
+267|    user: T,
+268|) -> Result<T, fmt::Error> {
+269|    // Traverse the AST iteratively using a work stack, with pre- and
+270|    // post-child-traversal phases. During pre-order traversal render the
+271|    // opening tags, then push the node back onto the stack for the
+272|    // post-order traversal phase, then push the children in reverse order
+273|    // onto the stack and begin rendering first child.
+274|
+275|    let mut context = Context::new(output, options, plugins, user);
+276|
+277|    enum Phase {
+278|        Pre,
+279|        Post,
+280|    }
+281|    let mut stack = vec![(root, ChildRendering::HTML, Phase::Pre)];
+282|
+283|    while let Some((node, child_rendering, phase)) = stack.pop() {
+284|        match phase {
+285|            Phase::Pre => {
+286|                let new_cr = match child_rendering {
+287|                    ChildRendering::Plain => {
+288|                        match node.data().value {
+289|                            NodeValue::Text(ref literal) => {
+290|                                context.escape(literal)?;
+291|                            }
+292|                            NodeValue::Code(NodeCode { ref literal, .. })
+293|                            | NodeValue::HtmlInline(ref literal) => {
+294|                                context.escape(literal)?;
+295|                            }
+296|                            NodeValue::LineBreak | NodeValue::SoftBreak => {
+297|                                fmt::Write::write_str(&mut context, " ")?;
+298|                            }
+299|                            NodeValue::Math(NodeMath { ref literal, .. }) => {
+300|                                context.escape(literal)?;
+301|                            }
+302|                            _ => (),
+303|                        }
+304|                        ChildRendering::Plain
+305|                    }
+306|                    ChildRendering::HTML => {
+307|                        stack.push((node, ChildRendering::HTML, Phase::Post));
+308|                        formatter(&mut context, node, true)?
+309|                    }
+310|                    ChildRendering::Skip => {
+311|                        // We never push a node with ChildRendering::Skip.
+312|                        unreachable!()
+313|                    }
+314|                };
+315|
+316|                if !matches!(new_cr, ChildRendering::Skip) {
+317|                    for ch in node.reverse_children() {
+318|                        stack.push((ch, new_cr, Phase::Pre));
+319|                    }
+320|                }
+321|            }
+322|            Phase::Post => {
+323|                debug_assert!(matches!(child_rendering, ChildRendering::HTML));
+324|                formatter(&mut context, node, false)?;
+325|            }
+326|        }
+327|    }
+328|
+329|    context.finish()
+330|}
+331|
+332|/// Default node formatting function, used by [`format_document`],
+333|/// [`format_document_with_plugins`] and as the fallback for any node types not
+334|/// handled in custom formatters created by [`create_formatter!`].
+335|#[inline]
+336|pub fn format_node_default<T>(
+337|    context: &mut Context<T>,
+338|    node: Node<'_>,
+339|    entering: bool,
+340|) -> Result<ChildRendering, fmt::Error> {
+341|    match node.data().value {
+342|        // Commonmark
+343|        NodeValue::BlockQuote => render_block_quote(context, node, entering),
+344|        NodeValue::Code(ref nc) => render_code(context, node, entering, nc),
+345|        NodeValue::CodeBlock(ref ncb) => render_code_block(context, node, entering, ncb),
+346|        NodeValue::Document => Ok(ChildRendering::HTML),
+347|        NodeValue::Emph => render_emph(context, node, entering),
+348|        NodeValue::Heading(ref nh) => render_heading(context, node, entering, nh),
+349|        NodeValue::HtmlBlock(ref nhb) => render_html_block(context, entering, nhb),
+350|        #[cfg(feature = "phoenix_heex")]
+351|        NodeValue::HeexBlock(ref nhb) => render_heex_block(context, entering, nhb),
+352|        NodeValue::HtmlInline(ref literal) => render_html_inline(context, entering, literal),
+353|        #[cfg(feature = "phoenix_heex")]
+354|        NodeValue::HeexInline(ref literal) => render_heex_inline(context, entering, literal),
+355|        NodeValue::Image(ref nl) => render_image(context, node, entering, nl),
+356|        NodeValue::Item(_) => render_item(context, node, entering),
+357|        NodeValue::LineBreak => render_line_break(context, node, entering),
+358|        NodeValue::Link(ref nl) => render_link(context, node, entering, nl),
+359|        NodeValue::List(ref nl) => render_list(context, node, entering, nl),
+360|        NodeValue::Paragraph => render_paragraph(context, node, entering),
+361|        NodeValue::SoftBreak => render_soft_break(context, node, entering),
+362|        NodeValue::Strong => render_strong(context, node, entering),
+363|        NodeValue::Text(ref literal) => render_text(context, entering, literal),
+364|        NodeValue::ThematicBreak => render_thematic_break(context, node, entering),
+365|
+366|        // GFM
+367|        NodeValue::FootnoteDefinition(ref nfd) => {
+368|            render_footnote_definition(context, node, entering, nfd)
+369|        }
+370|        NodeValue::FootnoteReference(ref nfr) => {
+371|            render_footnote_reference(context, node, entering, nfr)
+372|        }
+373|        NodeValue::Strikethrough => render_strikethrough(context, node, entering),
+374|        NodeValue::Highlight => render_highlight(context, node, entering),
+375|        NodeValue::Table(_) => render_table(context, node, entering),
+376|        NodeValue::TableCell => render_table_cell(context, node, entering),
+377|        NodeValue::TableRow(thead) => render_table_row(context, node, entering, thead),
+378|        NodeValue::TaskItem(ref nti) => render_task_item(context, node, entering, nti),
+379|
+380|        // Extensions
+381|        NodeValue::Alert(ref alert) => render_alert(context, node, entering, alert),
+382|        NodeValue::DescriptionDetails => render_description_details(context, node, entering),
+383|        NodeValue::DescriptionItem(_) => Ok(ChildRendering::HTML),
+384|        NodeValue::DescriptionList => render_description_list(context, node, entering),
+385|        NodeValue::DescriptionTerm => render_description_term(context, node, entering),
+386|        NodeValue::Escaped => render_escaped(context, node, entering),
+387|        NodeValue::EscapedTag(net) => render_escaped_tag(context, net),
+388|        NodeValue::FrontMatter(_) => Ok(ChildRendering::HTML),
+389|        NodeValue::Math(ref nm) => render_math(context, node, entering, nm),
+390|        NodeValue::MultilineBlockQuote(_) => render_multiline_block_quote(context, node, entering),
+391|        NodeValue::Raw(ref literal) => render_raw(context, entering, literal),
+392|        #[cfg(feature = "shortcodes")]
+393|        NodeValue::ShortCode(ref nsc) => render_short_code(context, entering, nsc),
+394|        NodeValue::SpoileredText => render_spoiler_text(context, node, entering),
+395|        NodeValue::Subscript => render_subscript(context, node, entering),
+396|        NodeValue::Superscript => render_superscript(context, node, entering),
+397|        NodeValue::Underline => render_underline(context, node, entering),
+398|        NodeValue::WikiLink(ref nwl) => render_wiki_link(context, node, entering, nwl),
+399|        NodeValue::Subtext => render_subtext(context, node, entering),
+400|    }
+401|}
+402|
+403|// Commonmark
+404|
+405|/// Renders sourcepos data for the given node to the supplied [`Context`].
+406|///
+407|/// This function renders anything iff `context.options.render.sourcepos` is
+408|/// true, and includes a leading space if so, so you can use it  unconditionally
+409|/// immediately before writing a closing `>` in your opening HTML tag.
+410|pub fn render_sourcepos<T>(context: &mut Context<T>, node: Node<'_>) -> fmt::Result {
+411|    if context.options.render.sourcepos {
+412|        let ast = node.data();
+413|        if ast.sourcepos.start.line > 0 {
+414|            write!(context, " data-sourcepos=\"{}\"", ast.sourcepos)?;
+415|        }
+416|    }
+417|    Ok(())
+418|}
+419|
+420|fn render_block_quote<T>(
+(more lines below)

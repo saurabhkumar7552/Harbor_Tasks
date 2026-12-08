@@ -1,0 +1,801 @@
+        let len = content.len();
+        while i < len {
+            match bytes[i] {
+                b'\r' if i + 1 < len && bytes[i + 1] == b'\n' => {
+                    i += 1;
+                    para_ast.line_offsets.push(i + 1);
+                }
+                b'\n' | b'\r' => {
+                    para_ast.line_offsets.push(i + 1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        let para_node = self.arena.alloc(para_ast.into());
+        def_node.append(para_node);
+
+        // Parse the content recursively as inlines
+        let delimiter_arena = typed_arena::Arena::new();
+        let mut subj = Subject::new(
+            self.arena,
+            self.options,
+            content.into(),
+            1, // Use line 1 to match the paragraph's sourcepos
+            self.refmap,
+            self.footnote_defs,
+            &delimiter_arena,
+            self.inline_footnote_depth + 1,
+        );
+
+        while subj.parse_inline(para_node, &mut para_node.data_mut()) {}
+        subj.process_emphasis(0);
+        subj.clear_brackets();
+
+        // Check if the parsed content is empty or contains only whitespace
+        // This handles whitespace-only content, null bytes, etc. generically
+        let has_non_whitespace_content = para_node.children().any(|child| {
+            let child_data = child.data();
+            match &child_data.value {
+                NodeValue::Text(text) => !text.trim().is_empty(),
+                NodeValue::SoftBreak | NodeValue::LineBreak => false,
+                _ => true, // Any other node type (link, emphasis, etc.) counts as content
+            }
+        });
+
+        if !has_non_whitespace_content {
+            // Content is empty or whitespace-only after parsing, treat as literal text
+            self.scanner.pos = startpos + 1;
+            return Some(self.make_inline(NodeValue::Text("^".into()), startpos, startpos));
+        }
+
+        // Store the footnote definition
+        self.footnote_defs.add_definition(def_node);
+
+        // Move position past the closing ]
+        self.scanner.pos = endpos + 1;
+
+        Some(ref_node)
+    }
+
+    // Heuristics used from https://pandoc.org/MANUAL.html#extension-tex_math_dollars
+    fn handle_dollars(&mut self, parent_line_offsets: &[usize]) -> Node<'a> {
+        if !(self.options.extension.math_dollars || self.options.extension.math_code) {
+            self.scanner.pos += 1;
+            return self.make_inline(
+                NodeValue::Text("$".into()),
+                self.scanner.pos - 1,
+                self.scanner.pos - 1,
+            );
+        }
+        let startpos = self.scanner.pos;
+        let opendollars = self.take_while(b'$');
+        let mut code_math = false;
+
+        // check for code math
+        if opendollars == 1 && self.options.extension.math_code && (self.peek_byte() == Some(b'`'))
+        {
+            code_math = true;
+            self.scanner.pos += 1;
+        }
+        let fence_length = if code_math { 2 } else { opendollars };
+
+        let endpos: Option<usize> = if code_math {
+            self.scan_to_closing_code_dollar()
+        } else {
+            self.scan_to_closing_dollar(opendollars)
+        }
+        .filter(|endpos| endpos - startpos >= fence_length * 2 + 1);
+
+        if let Some(endpos) = endpos {
+            let buf = &self.input[startpos + fence_length..endpos - fence_length];
+            let buf = if code_math || opendollars == 1 {
+                strings::normalize_code(buf)
+            } else {
+                buf.into()
+            };
+            let math = NodeMath {
+                dollar_math: !code_math,
+                display_math: opendollars == 2,
+                literal: buf.into(),
+            };
+            let node = self.make_inline(NodeValue::Math(math), startpos, endpos - 1);
+            self.adjust_node_newlines(
+                node,
+                endpos - startpos - fence_length,
+                fence_length,
+                parent_line_offsets,
+            );
+            node
+        } else if code_math {
+            self.scanner.pos = startpos + 1;
+            self.make_inline(
+                NodeValue::Text("$".into()),
+                self.scanner.pos - 1,
+                self.scanner.pos - 1,
+            )
+        } else {
+            self.scanner.pos = startpos + fence_length;
+            self.make_inline(
+                NodeValue::Text("$".repeat(opendollars).into()),
+                self.scanner.pos - fence_length,
+                self.scanner.pos - 1,
+            )
+        }
+    }
+
+    /////////////////////////////////////
+    // Emphasis and bracket processing //
+    /////////////////////////////////////
+
+    // After parsing a block (and sometimes during), this function traverses the
+    // stack of `Delimiters`, tokens ("*", "_", etc.) that may delimit regions
+    // of text for special rendering: emphasis, strong, superscript, subscript,
+    // spoilertext; looking for pairs of opening and closing delimiters,
+    // with the goal of placing the intervening nodes into new emphasis,
+    // etc AST nodes.
+    //
+    // The term stack here is a bit of a misnomer, as the `Delimiters` actually
+    // form a doubly-linked list. Items are pushed onto the stack during parsing,
+    // but during post-processing are removed from arbitrary locations.
+    //
+    // The `Delimiter` contains references AST `Text` nodes, which are also
+    // linked into the AST as siblings in the order they are parsed. This
+    // function doesn't know a-priori which ones are markdown syntax and which
+    // are just text: candidate delimiters that match have their nodes removed
+    // from the AST, as they are markdown, and their intervening siblings
+    // lowered into a new AST parent node via the `insert_emph` function;
+    // candidate delimiters that don't match are left in the tree.
+    //
+    // The basic algorithm is to start at the bottom of the stack, walk upwards
+    // looking for closing delimiters, and from each closing delimiter walk back
+    // down the stack looking for its matching opening delimiter. This traversal
+    // favors the smallest matching leftmost pairs, e.g.
+    //
+    //   _a *b c_ d* e_
+    //    ~~~~~~
+    //
+    // (The emphasis region is wavy-underlined)
+    //
+    // All of the `_` and `*` tokens are scanned as candidates, but only the
+    // region "a *b c" is lowered into an `Emph` node; the other candidate
+    // delimiters are all actually text.
+    //
+    // And in
+    //
+    //   _a _b c_
+    //       ~~~
+    //
+    // "b c" is the emphasis region, not "a _b c".
+    //
+    // Note that Delimiters are matched by comparing their `delim_char`, which
+    // is simply a value used to compare opening and closing delimiters - the
+    // actual text value of the scanned token can theoretically be different.
+    //
+    // There's some additional trickiness in the logic because "_", "__", and
+    // "___" (and etc. etc.) all share the same delim_char, but represent
+    // different emphasis. Note also that "_"- and "*"-delimited regions have
+    // complex rules for which can be opening and/or closing delimiters,
+    // determined in `scan_delims`.
+    pub fn process_emphasis(&mut self, stack_bottom: usize) {
+        // This array is an important optimization that prevents searching down
+        // the stack for openers we've previously searched for and know don't
+        // exist, preventing exponential blowup on pathological cases.
+        let mut openers_bottom: [usize; 13] = [stack_bottom; 13];
+
+        // This is traversing the stack from the top to the bottom, setting `closer` to
+        // the delimiter directly above `stack_bottom`. In the case where we are processing
+        // emphasis on an entire block, `stack_bottom` is `None`, so `closer` references
+        // the very bottom of the stack.
+        let mut candidate = self.last_delimiter;
+        let mut closer: Option<&Delimiter> = None;
+        while candidate.is_some_and(|c| c.position >= stack_bottom) {
+            closer = candidate;
+            candidate = candidate.unwrap().prev.get();
+        }
+
+        while let Some(c) = closer {
+            if c.can_close {
+                // Each time through the outer `closer` loop we reset the opener
+                // to the element below the closer, and search down the stack
+                // for a matching opener.
+
+                let mut opener = c.prev.get();
+                let mut opener_found = false;
+                let mut mod_three_rule_invoked = false;
+
+                let ix = match c.delim_byte {
+                    b'|' => 0,
+                    b'~' => 1,
+                    b'^' => 2,
+                    b'"' => 3,
+                    b'\'' => 4,
+                    b'_' => 5,
+                    b'*' => 6 + (if c.can_open { 3 } else { 0 }) + (c.length % 3),
+                    b'=' => 12,
+                    _ => unreachable!(),
+                };
+
+                // Here's where we find the opener by searching down the stack,
+                // looking for matching delims with the `can_open` flag.
+                // On any invocation, on the first time through the outer
+                // `closer` loop, this inner `opener` search doesn't succeed:
+                // when processing a full block, `opener` starts out `None`;
+                // when processing emphasis otherwise, opener will be equal to
+                // `stack_bottom`.
+                //
+                // This search short-circuits for openers we've previously
+                // failed to find, avoiding repeatedly rescanning the bottom of
+                // the stack, using the openers_bottom array.
+                while opener.is_some_and(|o| o.position >= openers_bottom[ix]) {
+                    let o = opener.unwrap();
+                    if o.can_open && o.delim_byte == c.delim_byte {
+                        // This is a bit convoluted; see points 9 and 10 here:
+                        // http://spec.commonmark.org/0.28/#can-open-emphasis.
+                        // This is to aid processing of runs like this:
+                        // “***hello*there**” or “***hello**there*”. In this
+                        // case, the middle delimiter can both open and close
+                        // emphasis; when trying to find an opening delimiter
+                        // that matches the last ** or *, we need to skip it,
+                        // and this algorithm ensures we do. (The sum of the
+                        // lengths are a multiple of 3.)
+                        let odd_match = (c.can_open || o.can_close)
+                            && ((o.length + c.length) % 3 == 0)
+                            && !(o.length % 3 == 0 && c.length % 3 == 0);
+                        if !odd_match {
+                            opener_found = true;
+                            break;
+                        } else {
+                            mod_three_rule_invoked = true;
+                        }
+                    }
+                    opener = o.prev.get();
+                }
+
+                let old_c = c;
+
+                // There's a case here for every possible delimiter. If we found
+                // a matching opening delimiter for our closing delimiter, they
+                // both get passed.
+                if self.emph_delim_bytes[c.delim_byte as usize] {
+                    if opener_found {
+                        // Finally, here's the happy case where the delimiters
+                        // match and they are inserted. We get a new closer
+                        // delimiter and go around the loop again.
+                        //
+                        // Note that for "***" and "___" delimiters of length
+                        // greater than 2, insert_emph will create a `Strong`
+                        // node (i.e. "**"), then _truncate_ the delimiters in
+                        // place, turning them into e.g. "*" delimiters, and
+                        // hand us back the same mutated closer to be matched
+                        // again.
+                        //
+                        // In general though the closer will be the next
+                        // delimiter up the stack.
+                        closer = self.insert_emph(opener.unwrap(), c);
+                    } else {
+                        // When no matching opener is found we move the closer
+                        // up the stack, do some bookkeeping with old_closer
+                        // (below), try again.
+                        closer = c.next.get();
+                    }
+                } else if c.delim_byte == b'\'' || c.delim_byte == b'"' {
+                    *c.inl.data_mut().value.text_mut().unwrap() =
+                        if c.delim_byte == b'\'' { "’" } else { "”" }.into();
+                    closer = c.next.get();
+
+                    if opener_found {
+                        *opener.unwrap().inl.data_mut().value.text_mut().unwrap() =
+                            if old_c.delim_byte == b'\'' {
+                                "‘"
+                            } else {
+                                "“"
+                            }
+                            .into();
+                        self.remove_delimiter(opener.unwrap());
+                        self.remove_delimiter(old_c);
+                    }
+                }
+
+                // If the search for an opener was unsuccessful, then record
+                // the position the search started at in the `openers_bottom`
+                // so that the `opener` search can avoid looking for this
+                // same opener at the bottom of the stack later.
+                if !opener_found {
+                    if !mod_three_rule_invoked {
+                        openers_bottom[ix] = old_c.position;
+                    }
+
+                    // Now that we've failed the `opener` search starting from
+                    // `old_closer`, future opener searches will be searching it
+                    // for openers - if `old_closer` can't be used as an opener
+                    // then we know it's just text - remove it from the
+                    // delimiter stack, leaving it in the AST as text
+                    if !old_c.can_open {
+                        self.remove_delimiter(old_c);
+                    }
+                }
+            } else {
+                // Closer is !can_close. Move up the stack
+                closer = c.next.get();
+            }
+        }
+
+        // At this point the entire delimiter stack from `stack_bottom` up has
+        // been scanned for matches, everything left is just text. Pop it all
+        // off.
+        self.remove_delimiters(stack_bottom);
+    }
+
+    fn remove_delimiter(&mut self, delimiter: &'d Delimiter<'a, 'd>) {
+        if let Some(next) = delimiter.next.get() {
+            next.prev.set(delimiter.prev.get());
+        } else {
+            assert!(Some(delimiter) == self.last_delimiter);
+            self.last_delimiter = delimiter.prev.get();
+        }
+
+        if let Some(prev) = delimiter.prev.get() {
+            prev.next.set(delimiter.next.get());
+        }
+    }
+
+    fn remove_delimiters(&mut self, stack_bottom: usize) {
+        while let Some(last) = self.last_delimiter {
+            if last.position < stack_bottom {
+                break;
+            }
+            self.remove_delimiter(last);
+        }
+    }
+
+    fn push_delimiter(&mut self, c: u8, can_open: bool, can_close: bool, inl: Node<'a>) {
+        let d = self.delimiter_arena.alloc(Delimiter {
+            prev: Cell::new(self.last_delimiter),
+            next: Cell::new(None),
+            inl,
+            position: self.scanner.pos,
+            length: inl.data().value.text().unwrap().len(),
+            delim_byte: c,
+            can_open,
+            can_close,
+        });
+        if let Some(last) = self.last_delimiter {
+            last.next.set(Some(d));
+        }
+        self.last_delimiter = Some(d);
+    }
+
+    // Create a new emphasis node, move all the nodes between `opener`
+    // and `closer` into it, and insert it into the AST.
+    //
+    // As a side-effect, handle long "***" and "___" nodes by truncating them in
+    // place to be re-matched by `process_emphasis`.
+    fn insert_emph(
+        &mut self,
+        opener: &'d Delimiter<'a, 'd>,
+        closer: &'d Delimiter<'a, 'd>,
+    ) -> Option<&'d Delimiter<'a, 'd>> {
+        let opener_byte = opener.inl.data().value.text().unwrap().as_bytes()[0];
+        let mut opener_num_bytes = opener.inl.data().value.text().unwrap().len();
+        let mut closer_num_bytes = closer.inl.data().value.text().unwrap().len();
+        let use_delims = if closer_num_bytes >= 2 && opener_num_bytes >= 2 {
+            2
+        } else {
+            1
+        };
+
+        opener_num_bytes -= use_delims;
+        closer_num_bytes -= use_delims;
+
+        if (self.options.extension.strikethrough || self.options.extension.subscript)
+            && opener_byte == b'~'
+            && (opener_num_bytes != closer_num_bytes || opener_num_bytes > 0)
+        {
+            return None;
+        }
+
+        opener
+            .inl
+            .data_mut()
+            .value
+            .text_mut()
+            .unwrap()
+            .to_mut()
+            .truncate(opener_num_bytes);
+        closer
+            .inl
+            .data_mut()
+            .value
+            .text_mut()
+            .unwrap()
+            .to_mut()
+            .truncate(closer_num_bytes);
+
+        // Remove all the candidate delimiters from between the opener and the
+        // closer. None of them are matched pairs. They've been scanned already.
+        let mut prev = closer.prev.get();
+        while let Some(delim) = prev {
+            if delim == opener {
+                break;
+            }
+            self.remove_delimiter(delim);
+            prev = delim.prev.get();
+        }
+
+        let emph = self.make_inline(
+            if self.options.extension.subscript && opener_byte == b'~' && use_delims == 1 {
+                NodeValue::Subscript
+            } else if opener_byte == b'~' {
+                // Not emphasis
+                // Unlike for |, these cases have to be handled because they will match
+                // in the event subscript but not strikethrough is enabled
+                if self.options.extension.strikethrough {
+                    NodeValue::Strikethrough
+                } else if use_delims == 1 {
+                    NodeValue::EscapedTag("~")
+                } else {
+                    NodeValue::EscapedTag("~~")
+                }
+            } else if self.options.extension.superscript && opener_byte == b'^' {
+                NodeValue::Superscript
+            } else if opener_byte == b'=' {
+                if self.options.extension.highlight {
+                    NodeValue::Highlight
+                } else {
+                    NodeValue::EscapedTag("==")
+                }
+            } else if self.options.extension.spoiler && opener_byte == b'|' {
+                if use_delims == 2 {
+                    NodeValue::SpoileredText
+                } else {
+                    NodeValue::EscapedTag("|")
+                }
+            } else if self.options.extension.underline && opener_byte == b'_' && use_delims == 2 {
+                NodeValue::Underline
+            } else if use_delims == 1 {
+                NodeValue::Emph
+            } else {
+                NodeValue::Strong
+            },
+            // These are overridden immediately below.
+            self.scanner.pos,
+            self.scanner.pos,
+        );
+
+        emph.data_mut().sourcepos = (
+            opener
+                .inl
+                .data()
+                .sourcepos
+                .start
+                .column_add(opener_num_bytes as isize),
+            closer
+                .inl
+                .data()
+                .sourcepos
+                .end
+                .column_add(-(closer_num_bytes as isize)),
+        )
+            .into();
+
+        // Drop all the interior AST nodes into the emphasis node
+        // and then insert the emphasis node
+        let mut it = opener.inl.next_sibling().unwrap();
+        while !it.same_node(closer.inl) {
+            let next = it.next_sibling();
+            emph.append(it);
+            if let Some(n) = next {
+                it = n;
+            } else {
+                break;
+            }
+        }
+        opener.inl.insert_after(emph);
+
+        // Drop completely "used up" delimiters, adjust sourcepos of those not,
+        // and return the next closest one for processing.
+        if opener_num_bytes == 0 {
+            opener.inl.detach();
+            self.remove_delimiter(opener);
+        } else {
+            opener.inl.data_mut().sourcepos.end.column -= use_delims;
+        }
+
+        if closer_num_bytes == 0 {
+            closer.inl.detach();
+            self.remove_delimiter(closer);
+            closer.next.get()
+        } else {
+            closer.inl.data_mut().sourcepos.start.column += use_delims;
+            Some(closer)
+        }
+    }
+
+    fn push_bracket(&mut self, image: bool, inl_text: Node<'a>) {
+        if let Some(last) = self.brackets.last_mut() {
+            last.bracket_after = true;
+        }
+        self.brackets.push(Bracket {
+            inl_text,
+            position: self.scanner.pos,
+            image,
+            bracket_after: false,
+        });
+        if !image {
+            self.no_link_openers = false;
+        }
+    }
+
+    fn handle_close_bracket(&mut self) -> Option<Node<'a>> {
+        self.scanner.pos += 1;
+        let initial_pos = self.scanner.pos;
+
+        let Some(last) = self.brackets.last() else {
+            return Some(self.make_inline(
+                NodeValue::Text("]".into()),
+                self.scanner.pos - 1,
+                self.scanner.pos - 1,
+            ));
+        };
+
+        let is_image = last.image;
+
+        if !is_image && self.no_link_openers {
+            self.brackets.pop();
+            return Some(self.make_inline(
+                NodeValue::Text("]".into()),
+                self.scanner.pos - 1,
+                self.scanner.pos - 1,
+            ));
+        }
+
+        // Ensure there was text if this was a link and not an image link
+        if self.options.render.ignore_empty_links && !is_image {
+            let mut non_blank_found = false;
+            let mut itm = last.inl_text.next_sibling();
+            while let Some(it) = itm {
+                match it.data().value {
+                    NodeValue::Text(ref s) if is_blank(s) => (),
+                    _ => {
+                        non_blank_found = true;
+                        break;
+                    }
+                }
+
+                itm = it.next_sibling();
+            }
+
+            if !non_blank_found {
+                self.brackets.pop();
+                return Some(self.make_inline(
+                    NodeValue::Text("]".into()),
+                    self.scanner.pos - 1,
+                    self.scanner.pos - 1,
+                ));
+            }
+        }
+
+        let after_link_text_pos = self.scanner.pos;
+
+        // Try to find a link destination within parenthesis
+
+        if self.peek_byte() == Some(b'(') {
+            let sps = scanners::spacechars(&self.input[self.scanner.pos + 1..]).unwrap_or(0);
+            let offset = self.scanner.pos + 1 + sps;
+            if offset < self.input.len() {
+                if let Some((url, n)) = manual_scan_link_url(&self.input[offset..]) {
+                    let starturl = self.scanner.pos + 1 + sps;
+                    let endurl = starturl + n;
+                    let starttitle =
+                        endurl + scanners::spacechars(&self.input[endurl..]).unwrap_or(0);
+                    let endtitle = if starttitle == endurl {
+                        starttitle
+                    } else {
+                        starttitle + scanners::link_title(&self.input[starttitle..]).unwrap_or(0)
+                    };
+                    let endall =
+                        endtitle + scanners::spacechars(&self.input[endtitle..]).unwrap_or(0);
+
+                    if endall < self.input.len() && self.input.as_bytes()[endall] == b')' {
+                        let source_end_pos = if endurl < endall
+                            && self.input.as_bytes()[endurl..endall]
+                                .iter()
+                                .any(|&c| strings::is_line_end_char(c))
+                        {
+                            endurl
+                        } else {
+                            endall + 1
+                        };
+
+                        self.scanner.pos = endall + 1;
+                        let url = strings::clean_url(url);
+                        let title = strings::clean_title(&self.input[starttitle..endtitle]);
+                        self.close_bracket_match(
+                            is_image,
+                            url.into(),
+                            title.into(),
+                            source_end_pos,
+                        );
+                        return None;
+                    } else {
+                        self.scanner.pos = after_link_text_pos;
+                    }
+                }
+            }
+        }
+
+        // Try to see if this is a reference link
+
+        let (mut lab, mut found_label): (Cow<str>, bool) =
+            match self.scanner.link_label(&self.input) {
+                Some(lab) => (lab.to_string().into(), true),
+                None => ("".into(), false),
+            };
+
+        if !found_label {
+            self.scanner.pos = initial_pos;
+        }
+
+        if (!found_label || lab.is_empty()) && !last.bracket_after {
+            lab = self.input[last.position..initial_pos - 1].into();
+            found_label = true;
+        }
+
+        // Need to normalize to lookup in refmap
+        let normalized_lab = strings::normalize_label(&lab, Case::Fold);
+        let mut reff: Option<Cow<ResolvedReference>> = if found_label {
+            self.refmap.lookup(&normalized_lab).map(Cow::Borrowed)
+        } else {
+            None
+        };
+
+        // Attempt to use the provided broken link callback if a reference cannot be resolved
+        // Only clone the original label if we actually need to call the callback
+        if reff.is_none() {
+            if let Some(callback) = &self.options.parse.broken_link_callback {
+                reff = callback
+                    .resolve(BrokenLinkReference {
+                        normalized: &normalized_lab,
+                        original: &lab,
+                    })
+                    .map(Cow::Owned);
+            }
+        }
+
+        if let Some(reff) = reff {
+            // When reff is Cow::Owned (from callback), into_owned() is a no-op
+            // When reff is Cow::Borrowed (from refmap), into_owned() clones
+            let reff = reff.into_owned();
+            self.close_bracket_match(is_image, reff.url, reff.title, self.scanner.pos);
+            return None;
+        }
+
+        let bracket_inl_text = last.inl_text;
+
+        if self.options.extension.footnotes
+            && bracket_inl_text.next_sibling().is_some_and(|n| {
+                n.data()
+                    .value
+                    .text()
+                    .is_some_and(|t| t.as_bytes().starts_with(b"^"))
+            })
+        {
+            let mut text = String::new();
+            let mut sibling_iterator = bracket_inl_text.following_siblings();
+
+            self.scanner.pos = initial_pos;
+
+            // Skip the initial node, which holds the `[`
+            sibling_iterator.next().unwrap();
+
+            // The footnote name could have been parsed into multiple text/htmlinline nodes.
+            // For example `[^_foo]` gives `^`, `_`, and `foo`. So pull them together.
+            // Since we're handling the closing bracket, the only siblings at this point are
+            // related to the footnote name.
+            //
+            // This re-construction of the original text value is an awful HACK
+            // we should reconsider.  Can't we go back to the subject and pull
+            // it from there?
+
+            // If there's a non-Text/HtmlInline, such as SoftBreak, don't try to
+            // do anything fancy here at all.
+            let mut sussy = false;
+
+            let mut texts = vec![];
+
+            for sibling in sibling_iterator {
+                let sibling_ast = sibling.data();
+                if sibling_ast.sourcepos.start.line != sibling_ast.sourcepos.end.line
+                    || sibling_ast.sourcepos.end.column < sibling_ast.sourcepos.start.column
+                {
+                    sussy = true;
+                    break;
+                }
+
+                match sibling_ast.value {
+                    NodeValue::Text(ref literal) => {
+                        text.push_str(literal);
+                        texts.push((
+                            literal.to_string(),
+                            sibling_ast.sourcepos.end.column - sibling_ast.sourcepos.start.column
+                                + 1,
+                        ));
+                    }
+                    NodeValue::HtmlInline(ref literal) => {
+                        text.push_str(literal);
+                        texts.push((
+                            literal.to_string(),
+                            sibling_ast.sourcepos.end.column - sibling_ast.sourcepos.start.column
+                                + 1,
+                        ));
+                    }
+                    _ => {
+                        sussy = true;
+                        break;
+                    }
+                };
+            }
+
+            if !sussy && text.len() > 1 {
+                let inl = self.make_inline(
+                    NodeValue::FootnoteReference(Box::new(NodeFootnoteReference {
+                        name: text[1..].to_string(),
+                        texts,
+                        ref_num: 0,
+                        ix: 0,
+                    })),
+                    // Overridden immediately below.
+                    self.scanner.pos,
+                    self.scanner.pos,
+                );
+                inl.data_mut().sourcepos.start.column =
+                    bracket_inl_text.data().sourcepos.start.column;
+                inl.data_mut().sourcepos.end.column = usize::try_from(
+                    self.scanner.pos as isize + self.column_offset + self.line_offset as isize,
+                )
+                .unwrap();
+                bracket_inl_text.insert_before(inl);
+
+                // detach all the nodes, including bracket_inl_text
+                sibling_iterator = bracket_inl_text.following_siblings();
+                for sibling in sibling_iterator {
+                    match sibling.data().value {
+                        NodeValue::Text(_) | NodeValue::HtmlInline(_) => {
+                            sibling.detach();
+                        }
+                        _ => {}
+                    };
+                }
+
+                // We don't need to process emphasis for footnote names, so cleanup
+                // any outstanding delimiters
+                self.remove_delimiters(last.position);
+
+                self.brackets.pop();
+                return None;
+            }
+        }
+
+        self.brackets.pop();
+        self.scanner.pos = initial_pos;
+        Some(self.make_inline(
+            NodeValue::Text("]".into()),
+            self.scanner.pos - 1,
+            self.scanner.pos - 1,
+        ))
+    }
+
+    fn close_bracket_match(
+        &mut self,
+        is_image: bool,
+        url: String,
+        title: String,
+        source_end_pos: usize,
+    ) {
+        let last = self.brackets.pop().unwrap();
+
+        let nl = NodeLink { url, title };
+        let inl = make_inline(
+            self.arena,

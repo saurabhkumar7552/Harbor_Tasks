@@ -1,0 +1,502 @@
+Read text file `/workspace/repo/src/nodes.rs`.
+1|//! The CommonMark AST.
+2|
+3|use std::borrow::Cow;
+4|use std::cell::RefCell;
+5|use std::convert::TryFrom;
+6|
+7|use crate::arena_tree;
+8|#[cfg(feature = "phoenix_heex")]
+9|pub use crate::parser::phoenix_heex::{HeexNode, NodeHeexBlock};
+10|#[cfg(feature = "shortcodes")]
+11|pub use crate::parser::shortcodes::NodeShortCode;
+12|
+13|/// Shorthand for checking if a node's value matches the given expression.
+14|///
+15|/// Note this will call `node.data()`, which will fail if the node is already
+16|/// mutably borrowed.
+17|#[macro_export]
+18|macro_rules! node_matches {
+19|    ($node:expr_2021, $( $pat:pat_param )|+) => {{
+20|        matches!(
+21|            $node.data().value,
+22|            $( $pat )|+
+23|        )
+24|    }};
+25|}
+26|
+27|/// The core AST node enum.
+28|#[derive(Debug, Clone, PartialEq, Eq)]
+29|#[cfg_attr(test, derive(strum::EnumDiscriminants))]
+30|#[cfg_attr(
+31|    test,
+32|    strum_discriminants(vis(pub(crate)), derive(strum::VariantArray, Hash))
+33|)]
+34|pub enum NodeValue {
+35|    /// The root of every CommonMark document.  Contains **blocks**.
+36|    Document,
+37|
+38|    /// Non-Markdown front matter.  Treated as an opaque blob.
+39|    FrontMatter(String),
+40|
+41|    /// **Block**. A [block quote](https://github.github.com/gfm/#block-quotes).  Contains other
+42|    /// **blocks**.
+43|    ///
+44|    /// ```markdown
+45|    /// > A block quote.
+46|    /// ```
+47|    BlockQuote,
+48|
+49|    /// **Block**.  A [list](https://github.github.com/gfm/#lists).  Contains
+50|    /// [list items](https://github.github.com/gfm/#list-items).
+51|    ///
+52|    /// ```markdown
+53|    /// * An unordered list
+54|    /// * Another item
+55|    ///
+56|    /// 1. An ordered list
+57|    /// 2. Another item
+58|    /// ```
+59|    List(NodeList),
+60|
+61|    /// **Block**.  A [list item](https://github.github.com/gfm/#list-items).  Contains other
+62|    /// **blocks**.
+63|    Item(NodeList),
+64|
+65|    /// **Block**. A description list, enabled with `ext_description_lists` option.  Contains
+66|    /// description items.
+67|    ///
+68|    /// It is required to put a blank line between terms and details.
+69|    ///
+70|    /// ```markdown
+71|    /// Term 1
+72|    ///
+73|    /// : Details 1
+74|    ///
+75|    /// Term 2
+76|    ///
+77|    /// : Details 2
+78|    /// ```
+79|    DescriptionList,
+80|
+81|    /// *Block**. An item of a description list.  Contains a term and one details block.
+82|    DescriptionItem(NodeDescriptionItem),
+83|
+84|    /// **Block**. Term of an item in a definition list.
+85|    DescriptionTerm,
+86|
+87|    /// **Block**. Details of an item in a definition list.
+88|    DescriptionDetails,
+89|
+90|    /// **Block**. A code block; may be [fenced](https://github.github.com/gfm/#fenced-code-blocks)
+91|    /// or [indented](https://github.github.com/gfm/#indented-code-blocks).  Contains raw text
+92|    /// which is not parsed as Markdown, although is HTML escaped.
+93|    CodeBlock(Box<NodeCodeBlock>),
+94|
+95|    /// **Block**. A [HTML block](https://github.github.com/gfm/#html-blocks).  Contains raw text
+96|    /// which is neither parsed as Markdown nor HTML escaped.
+97|    HtmlBlock(NodeHtmlBlock),
+98|
+99|    #[cfg(feature = "phoenix_heex")]
+100|    /// **Block**. A [Phoenix HEEx](https://hexdocs.pm/phoenix/components.html) template block.  Contains raw Phoenix HEEx text
+101|    /// which is neither parsed as Markdown nor HTML escaped.
+102|    HeexBlock(Box<NodeHeexBlock>),
+103|
+104|    /// **Block**. A [paragraph](https://github.github.com/gfm/#paragraphs).  Contains **inlines**.
+105|    Paragraph,
+106|
+107|    /// **Block**. A heading; may be an [ATX heading](https://github.github.com/gfm/#atx-headings)
+108|    /// or a [setext heading](https://github.github.com/gfm/#setext-headings). Contains
+109|    /// **inlines**.
+110|    Heading(NodeHeading),
+111|
+112|    /// **Block**. A [thematic break](https://github.github.com/gfm/#thematic-breaks).  Has no
+113|    /// children.
+114|    ThematicBreak,
+115|
+116|    /// **Block**. A footnote definition.  The `String` is the footnote's name.
+117|    /// Contains other **blocks**.
+118|    FootnoteDefinition(NodeFootnoteDefinition),
+119|
+120|    /// **Block**. A [table](https://github.github.com/gfm/#tables-extension-) per the GFM spec.
+121|    /// Contains table rows.
+122|    Table(Box<NodeTable>),
+123|
+124|    /// **Block**. A table row.  The `bool` represents whether the row is the header row or not.
+125|    /// Contains table cells.
+126|    TableRow(bool),
+127|
+128|    /// **Block**.  A table cell.  Contains **inlines**.
+129|    TableCell,
+130|
+131|    /// **Inline**.  [Textual content](https://github.github.com/gfm/#textual-content).  All text
+132|    /// in a document will be contained in a `Text` node.
+133|    Text(Cow<'static, str>),
+134|
+135|    /// **Block**. [Task list item](https://github.github.com/gfm/#task-list-items-extension-).
+136|    /// The value is the symbol that was used in the brackets to mark a task item as checked, or
+137|    /// `None` if the item is unchecked.
+138|    TaskItem(NodeTaskItem),
+139|
+140|    /// **Inline**.  A [soft line break](https://github.github.com/gfm/#soft-line-breaks).  If
+141|    /// the `hardbreaks` option is set in `Options` during formatting, it will be formatted
+142|    /// as a `LineBreak`.
+143|    SoftBreak,
+144|
+145|    /// **Inline**.  A [hard line break](https://github.github.com/gfm/#hard-line-breaks).
+146|    LineBreak,
+147|
+148|    /// **Inline**.  A [code span](https://github.github.com/gfm/#code-spans).
+149|    Code(NodeCode),
+150|
+151|    /// **Inline**.  [Raw HTML](https://github.github.com/gfm/#raw-html) contained inline.
+152|    HtmlInline(String),
+153|
+154|    #[cfg(feature = "phoenix_heex")]
+155|    /// **Inline**. A [Phoenix HEEx](https://hexdocs.pm/phoenix/components.html) inline template element.  Contains raw Phoenix HEEx text
+156|    /// which is neither parsed as Markdown nor HTML escaped.
+157|    HeexInline(String),
+158|
+159|    /// **Block/Inline**.  A Raw output node. This will be inserted verbatim into CommonMark and
+160|    /// HTML output. It can only be created programmatically, and is never parsed from input.
+161|    Raw(String),
+162|
+163|    /// **Inline**.  [Emphasized](https://github.github.com/gfm/#emphasis-and-strong-emphasis)
+164|    /// text.
+165|    Emph,
+166|
+167|    /// **Inline**.  [Strong](https://github.github.com/gfm/#emphasis-and-strong-emphasis) text.
+168|    Strong,
+169|
+170|    /// **Inline**.  [Strikethrough](https://github.github.com/gfm/#strikethrough-extension-) text
+171|    /// per the GFM spec.
+172|    Strikethrough,
+173|
+174|    /// ***Inline**. [Highlight](https://www.markdownlang.com/extended/highlight.html) / mark text
+175|    Highlight,
+176|
+177|    /// **Inline**.  Superscript.  Enabled with `ext_superscript` option.
+178|    Superscript,
+179|
+180|    /// **Inline**.  A [link](https://github.github.com/gfm/#links) to some URL, with possible
+181|    /// title.
+182|    Link(Box<NodeLink>),
+183|
+184|    /// **Inline**.  An [image](https://github.github.com/gfm/#images).
+185|    Image(Box<NodeLink>),
+186|
+187|    /// **Inline**.  A footnote reference.
+188|    FootnoteReference(Box<NodeFootnoteReference>),
+189|
+190|    #[cfg(feature = "shortcodes")]
+191|    /// **Inline**. An Emoji character generated from a shortcode. Enable with feature "shortcodes".
+192|    ShortCode(Box<NodeShortCode>),
+193|
+194|    /// **Inline**. A math span. Contains raw text which is not parsed as Markdown.
+195|    /// Dollar math or code math
+196|    ///
+197|    /// Inline math $1 + 2$ and $`1 + 2`$
+198|    ///
+199|    /// Display math $$1 + 2$$ and
+200|    /// $$
+201|    /// 1 + 2
+202|    /// $$
+203|    ///
+204|    Math(NodeMath),
+205|
+206|    /// **Block**. A [multiline block quote](https://github.github.com/gfm/#block-quotes).  Spans multiple
+207|    /// lines and contains other **blocks**.
+208|    ///
+209|    /// ```markdown
+210|    /// >>>
+211|    /// A paragraph.
+212|    ///
+213|    /// - item one
+214|    /// - item two
+215|    /// >>>
+216|    /// ```
+217|    MultilineBlockQuote(NodeMultilineBlockQuote),
+218|
+219|    /// **Inline**.  A character that has been [escaped](https://github.github.com/gfm/#backslash-escapes)
+220|    ///
+221|    /// Included in the document tree only if the `escaped_char_spans` [parse
+222|    /// option](crate::options::ParseBuilder::escaped_char_spans) and/or [render
+223|    /// option](crate::options::RenderBuilder::escaped_char_spans) is enabled.
+224|    ///
+225|    /// If the render option is enabled, these are wrapped in distinct `<span>`
+226|    /// tags in output HTML and XML.
+227|    Escaped,
+228|
+229|    /// **Inline**.  A wikilink to some URL.
+230|    WikiLink(NodeWikiLink),
+231|
+232|    /// **Inline**.  Underline. Enabled with `underline` option.
+233|    Underline,
+234|
+235|    /// **Inline**.  Subscript. Enabled with `subscript` options.
+236|    Subscript,
+237|
+238|    /// **Inline**.  Spoilered text.  Enabled with `spoiler` option.
+239|    SpoileredText,
+240|
+241|    /// **Inline**. Text surrounded by escaped markup. Enabled with `spoiler` option.
+242|    /// The `&'static str` is the tag to be escaped.
+243|    EscapedTag(&'static str),
+244|
+245|    /// **Block**. GitHub style alert boxes which uses a modified blockquote syntax.
+246|    /// Enabled with the `alerts` option.
+247|    Alert(Box<NodeAlert>),
+248|
+249|    /// **Block**. Block scoped subscript that acts similar to a header.
+250|    /// Enabled with `subtext` option.
+251|    Subtext,
+252|}
+253|
+254|/// Alignment of a single table cell.
+255|#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+256|pub enum TableAlignment {
+257|    /// Cell content is unaligned.
+258|    None,
+259|
+260|    /// Cell content is aligned left.
+261|    Left,
+262|
+263|    /// Cell content is centered.
+264|    Center,
+265|
+266|    /// Cell content is aligned right.
+267|    Right,
+268|}
+269|
+270|impl TableAlignment {
+271|    pub(crate) fn xml_name(&self) -> Option<&'static str> {
+272|        match *self {
+273|            TableAlignment::None => None,
+274|            TableAlignment::Left => Some("left"),
+275|            TableAlignment::Center => Some("center"),
+276|            TableAlignment::Right => Some("right"),
+277|        }
+278|    }
+279|}
+280|
+281|/// The metadata of a table
+282|#[derive(Debug, Default, Clone, PartialEq, Eq)]
+283|pub struct NodeTable {
+284|    /// The table alignments
+285|    pub alignments: Vec<TableAlignment>,
+286|
+287|    /// Number of columns of the table
+288|    pub num_columns: usize,
+289|
+290|    /// Number of rows of the table
+291|    pub num_rows: usize,
+292|
+293|    /// Number of non-empty, non-autocompleted cells
+294|    pub num_nonempty_cells: usize,
+295|}
+296|
+297|/// A task list item's contents, and where it was found
+298|#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+299|pub struct NodeTaskItem {
+300|    /// The symbol within the brackets used to mark the task item as checked,
+301|    /// or `None` if unchecked.
+302|    pub symbol: Option<char>,
+303|
+304|    /// The source position of the symbol itself.
+305|    pub symbol_sourcepos: Sourcepos,
+306|}
+307|
+308|/// An inline [code span](https://github.github.com/gfm/#code-spans).
+309|#[derive(Default, Debug, Clone, PartialEq, Eq)]
+310|pub struct NodeCode {
+311|    /// The number of backticks
+312|    pub num_backticks: usize,
+313|
+314|    /// The content of the inline code span.
+315|    /// As the contents are not interpreted as Markdown at all,
+316|    /// they are contained within this structure,
+317|    /// rather than inserted into a child inline of any kind.
+318|    pub literal: String,
+319|}
+320|
+321|/// The details of a link's destination, or an image's source.
+322|#[derive(Default, Debug, Clone, PartialEq, Eq)]
+323|pub struct NodeLink {
+324|    /// The URL for the link destination or image source.
+325|    pub url: String,
+326|
+327|    /// The title for the link or image.
+328|    ///
+329|    /// Note this field is used for the `title` attribute by the HTML formatter even for images;
+330|    /// `alt` text is supplied in the image inline text.
+331|    pub title: String,
+332|}
+333|
+334|/// The details of a wikilink's destination.
+335|#[derive(Default, Debug, Clone, PartialEq, Eq)]
+336|pub struct NodeWikiLink {
+337|    /// The URL for the link destination.
+338|    pub url: String,
+339|}
+340|
+341|/// The metadata of a list; the kind of list, the delimiter used and so on.
+342|#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+343|pub struct NodeList {
+344|    /// The kind of list (bullet (unordered) or ordered).
+345|    pub list_type: ListType,
+346|
+347|    /// Number of spaces before the list marker.
+348|    pub marker_offset: usize,
+349|
+350|    /// Number of characters between the start of the list marker and the item text (including the list marker(s)).
+351|    pub padding: usize,
+352|
+353|    /// For ordered lists, the ordinal the list starts at.
+354|    pub start: usize,
+355|
+356|    /// For ordered lists, the delimiter after each number.
+357|    pub delimiter: ListDelimType,
+358|
+359|    /// For bullet lists, the character used for each bullet.
+360|    pub bullet_char: u8,
+361|
+362|    /// Whether the list is [tight](https://github.github.com/gfm/#tight), i.e. whether the
+363|    /// paragraphs are wrapped in `<p>` tags when formatted as HTML.
+364|    pub tight: bool,
+365|
+366|    /// Whether the list contains tasks (checkbox items)
+367|    pub is_task_list: bool,
+368|}
+369|
+370|/// The metadata of a description list
+371|#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+372|pub struct NodeDescriptionItem {
+373|    /// Number of spaces before the list marker.
+374|    pub marker_offset: usize,
+375|
+376|    /// Number of characters between the start of the list marker and the item text (including the list marker(s)).
+377|    pub padding: usize,
+378|
+379|    /// Whether the list is [tight](https://github.github.com/gfm/#tight), i.e. whether the
+380|    /// paragraphs are wrapped in `<p>` tags when formatted as HTML.
+381|    pub tight: bool,
+382|}
+383|
+384|/// The type of list.
+385|#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+386|pub enum ListType {
+387|    /// A bullet list, i.e. an unordered list.
+388|    #[default]
+389|    Bullet,
+390|
+391|    /// An ordered list.
+392|    Ordered,
+393|}
+394|
+395|/// The delimiter for ordered lists, i.e. the character which appears after each number.
+396|#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+397|pub enum ListDelimType {
+398|    /// A period character `.`.
+399|    #[default]
+400|    Period,
+401|
+402|    /// A paren character `)`.
+403|    Paren,
+404|}
+405|
+406|impl ListDelimType {
+407|    pub(crate) fn xml_name(&self) -> &'static str {
+408|        match *self {
+409|            ListDelimType::Period => "period",
+410|            ListDelimType::Paren => "paren",
+411|        }
+412|    }
+413|}
+414|
+415|/// The metadata and data of a code block (fenced or indented).
+416|#[derive(Default, Debug, Clone, PartialEq, Eq)]
+417|pub struct NodeCodeBlock {
+418|    /// Whether the code block is fenced.
+419|    pub fenced: bool,
+420|
+421|    /// For fenced code blocks, the fence character itself (`` ` `` or `~`).
+422|    pub fence_char: u8,
+423|
+424|    /// For fenced code blocks, the length of the fence.
+425|    pub fence_length: usize,
+426|
+427|    /// For fenced code blocks, the indentation level of the code within the block.
+428|    pub fence_offset: usize,
+429|
+430|    /// For fenced code blocks, the [info string](https://github.github.com/gfm/#info-string) after
+431|    /// the opening fence, if any.
+432|    pub info: String,
+433|
+434|    /// The literal contents of the code block.  As the contents are not interpreted as Markdown at
+435|    /// all, they are contained within this structure, rather than inserted into a child inline of
+436|    /// any kind.
+437|    pub literal: String,
+438|
+439|    /// Whether the code block was explicitly closed by a closing fence. This is only meaningful
+440|    /// for fenced code blocks; indented code blocks are treated as closed (true).
+441|    pub closed: bool,
+442|}
+443|
+444|/// The metadata of a heading.
+445|#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+446|pub struct NodeHeading {
+447|    /// The level of the header; from 1 to 6 for ATX headings, 1 or 2 for setext headings.
+448|    pub level: u8,
+449|
+450|    /// Whether the heading is setext (if not, ATX).
+451|    pub setext: bool,
+452|
+453|    /// Whether this ATX heading had a closing sequence of trailing hashes.
+454|    /// Only meaningful for ATX headings (i.e. when `setext` is false).
+455|    pub closed: bool,
+456|}
+457|
+458|/// The metadata of an included HTML block.
+459|#[derive(Debug, Default, Clone, PartialEq, Eq)]
+460|pub struct NodeHtmlBlock {
+461|    /// The HTML block's type
+462|    pub block_type: u8,
+463|
+464|    /// The literal contents of the HTML block.  Per NodeCodeBlock, the content is included here
+465|    /// rather than in any inline.
+466|    pub literal: String,
+467|}
+468|
+469|/// The metadata of a footnote definition.
+470|#[derive(Debug, Default, Clone, PartialEq, Eq)]
+471|pub struct NodeFootnoteDefinition {
+472|    /// The name of the footnote.
+473|    pub name: String,
+474|
+475|    /// Total number of references to this footnote
+476|    pub total_references: u32,
+477|}
+478|
+479|/// The metadata of a footnote reference.
+480|#[derive(Debug, Default, Clone, PartialEq, Eq)]
+481|pub struct NodeFootnoteReference {
+482|    /// The name of the footnote.
+483|    pub name: String,
+484|
+485|    /// The original text elements of the footnote, including their source position spans.
+486|    pub texts: Vec<(String, usize)>,
+487|
+488|    /// The index of reference to the same footnote
+489|    pub ref_num: u32,
+490|
+491|    /// The index of the footnote in the document.
+492|    pub ix: u32,
+493|}
+494|
+495|/// The metadata of a multiline blockquote.
+496|#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+497|pub struct NodeMultilineBlockQuote {
+498|    /// The length of the fence.
+499|    pub fence_length: usize,
+500|
+(more lines below)

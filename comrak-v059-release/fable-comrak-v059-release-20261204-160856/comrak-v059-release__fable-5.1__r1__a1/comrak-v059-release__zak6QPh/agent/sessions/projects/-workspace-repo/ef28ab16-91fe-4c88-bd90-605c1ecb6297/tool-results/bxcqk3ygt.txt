@@ -1,0 +1,1386 @@
+use std::borrow::Cow;
+use std::ptr;
+use std::str;
+
+use crate::ctype::{ispunct, isspace, isspace_char};
+use crate::entity;
+use crate::parser::AutolinkType;
+#[cfg(feature = "phoenix_heex")]
+use crate::scanners;
+
+#[derive(PartialEq, Eq)]
+pub enum Case {
+    Preserve,
+    Fold,
+}
+
+pub fn unescape(s: &mut String) {
+    // SAFETY: we only shift over backslash characters, and always truncate any
+    // continuation characters duplicated as a result of the shifting.
+    let b = unsafe { s.as_bytes_mut() };
+    let mut r = 0;
+    let mut prev = None;
+    let mut found = 0;
+
+    while r < b.len() {
+        if b[r] == b'\\' && r + 1 < b.len() && ispunct(b[r + 1]) {
+            if b[r + 1] == b'\\' {
+                r += 1;
+            }
+
+            if let Some(prev) = prev {
+                let window = &mut b[(prev + 1 - found)..r];
+                shift_buf_left(window, found);
+            }
+            prev = Some(r);
+            found += 1;
+        }
+        r += 1;
+    }
+
+    if let Some(prev) = prev {
+        let window = &mut b[(prev + 1 - found)..r];
+        shift_buf_left(window, found);
+    }
+
+    if found > 0 {
+        let new_size = b.len() - found;
+        // HACK: see shift_buf_left.
+        b[new_size] = b'\0';
+        s.truncate(new_size);
+    }
+}
+
+pub fn clean_autolink(mut url: &str, kind: AutolinkType) -> Cow<'_, str> {
+    url = trim_slice(url);
+
+    if url.is_empty() {
+        return "".into();
+    }
+
+    if kind == AutolinkType::Email {
+        let mut buf = String::with_capacity(url.len() + "mailto:".len());
+        buf.push_str("mailto:");
+        buf.push_str(&entity::unescape_html(url));
+        buf.into()
+    } else {
+        entity::unescape_html(url)
+    }
+}
+
+pub fn normalize_code(v: &str) -> Cow<'_, str> {
+    let b = v.as_bytes();
+    let mut r = String::new();
+    let mut offset = 0;
+    let mut i = 0;
+    let mut contains_nonspace = false;
+
+    while i < b.len() {
+        match b[i] {
+            b'\r' => {
+                if i + 1 == v.len() || b[i + 1] != b'\n' {
+                    r.push_str(&v[offset..i]);
+                    r.push(' ');
+                    offset = i + 1;
+                }
+            }
+            b'\n' => {
+                r.push_str(&v[offset..i]);
+                r.push(' ');
+                offset = i + 1;
+            }
+            b' ' => {}
+            _ => contains_nonspace = true,
+        }
+
+        i += 1
+    }
+
+    if offset == 0 {
+        if contains_nonspace && b[0] == b' ' && b[i - 1] == b' ' {
+            return v[1..i - 1].into();
+        } else {
+            return v.into();
+        }
+    }
+
+    r.push_str(&v[offset..i]);
+
+    // SAFETY: we only shift over a space, and we are guaranteed to duplicate a
+    // space in the last byte of the buffer before truncating.
+    let bytes = unsafe { r.as_bytes_mut() };
+    let len = bytes.len();
+    if contains_nonspace && bytes[0] == b' ' && bytes[len - 1] == b' ' {
+        shift_buf_left(bytes, 1);
+        r.truncate(len - 2);
+    }
+
+    r.into()
+}
+
+pub fn remove_trailing_blank_lines(line: &mut String) {
+    line.truncate(remove_trailing_blank_lines_ix(line));
+}
+
+pub fn remove_trailing_blank_lines_slice(line: &str) -> &str {
+    &line[..remove_trailing_blank_lines_ix(line)]
+}
+
+fn remove_trailing_blank_lines_ix(line: &str) -> usize {
+    let line_bytes = line.as_bytes();
+    if line.is_empty() {
+        return 0;
+    }
+    let mut i = line.len() - 1;
+    loop {
+        let c = line_bytes[i];
+
+        if c != b' ' && c != b'\t' && !is_line_end_char(c) {
+            break;
+        }
+
+        if i == 0 {
+            return 0;
+        }
+
+        i -= 1;
+    }
+
+    for (i, c) in line_bytes.iter().enumerate().take(line.len()).skip(i) {
+        if !is_line_end_char(*c) {
+            continue;
+        }
+
+        return i;
+    }
+
+    line.len()
+}
+
+pub fn is_line_end_char(ch: u8) -> bool {
+    matches!(ch, 10 | 13)
+}
+
+pub fn is_space_or_tab(ch: u8) -> bool {
+    matches!(ch, 9 | 32)
+}
+
+/// Chop any trailing sequence of `#` characters from an ATX heading line.
+///
+/// Returns the possibly-chopped line and a boolean indicating whether
+/// trailing hashes were removed (i.e. the heading had a closing sequence).
+pub fn chop_trailing_hashes(mut line: &str) -> (&str, bool) {
+    line = rtrim_slice(line);
+
+    let orig_n = line.len() - 1;
+    let mut n = orig_n;
+
+    let bytes = line.as_bytes();
+    while bytes[n] == b'#' {
+        if n == 0 {
+            return (line, false);
+        }
+        n -= 1;
+    }
+
+    if n != orig_n && is_space_or_tab(bytes[n]) {
+        (rtrim_slice(&line[..n]), true)
+    } else {
+        (line, false)
+    }
+}
+
+pub fn rtrim(line: &mut String) -> usize {
+    let spaces = line
+        .as_bytes()
+        .iter()
+        .rev()
+        .take_while(|&&b| isspace(b))
+        .count();
+    let new_len = line.len() - spaces;
+    line.truncate(new_len);
+    spaces
+}
+
+pub fn ltrim(line: &mut String) -> usize {
+    let spaces = ltrim_count(line);
+    remove_from_start(line, spaces);
+    spaces
+}
+
+#[inline]
+pub fn ltrim_count(line: &str) -> usize {
+    line.as_bytes().iter().take_while(|&&c| isspace(c)).count()
+}
+
+pub fn remove_from_start(s: &mut String, n: usize) {
+    if n == 0 {
+        return;
+    }
+
+    if !s.is_char_boundary(n) {
+        panic!("remove_from_start results in non UTF-8 string");
+    }
+
+    // SAFETY: we've asserted s[n] is a valid UTF-8 boundary, and we truncate
+    // any duplicated continuation characters.
+    let bytes = unsafe { s.as_bytes_mut() };
+    shift_buf_left(bytes, n);
+    let new_len = bytes.len() - n;
+    // HACK: see shift_buf_left.
+    bytes[new_len] = b'\0';
+    s.truncate(new_len);
+}
+
+pub fn trim(line: &mut String) {
+    ltrim(line);
+    rtrim(line);
+}
+
+pub fn ltrim_slice(i: &str) -> &str {
+    // Compared to upstream, this additionally trims U+000C FORM FEED.
+    i.trim_start_matches(isspace_char)
+}
+
+pub fn rtrim_slice(i: &str) -> &str {
+    i.trim_end_matches(isspace_char)
+}
+
+pub fn rtrim_cow(s: &mut Cow<str>) {
+    match s {
+        Cow::Borrowed(str) => *str = rtrim_slice(str),
+        Cow::Owned(string) => {
+            rtrim(string);
+        }
+    }
+}
+
+pub fn trim_slice(i: &str) -> &str {
+    rtrim_slice(ltrim_slice(i))
+}
+
+pub fn trim_cow(s: &mut Cow<str>) {
+    match s {
+        Cow::Borrowed(str) => *str = trim_slice(str),
+        Cow::Owned(string) => trim(string),
+    }
+}
+
+// HACK: Using this function safely on a buffer obtained from
+// String::as_bytes_mut() requires care when truncating it.
+//
+// Say the string ends in a multibyte character, i.e. the last byte is a UTF-8
+// continuation byte. That byte will be repeated at the end of the buffer when
+// it's shifted left by one at a time; therefore the truncation point won't be
+// a valid UTF-8 character boundary, and String::truncate will panic. In such
+// cases, set the byte immediately after the retained portion to b'\0' (or any
+// non-continuation byte!).
+fn shift_buf_left(buf: &mut [u8], n: usize) {
+    if n == 0 {
+        return;
+    }
+    assert!(n <= buf.len());
+    let keep = buf.len() - n;
+    // SAFETY: we can copy `keep` bytes from `dst+n` to `dst`, as the full size
+    // of the `dst` buffer is `keep+n`.
+    unsafe {
+        let dst = buf.as_mut_ptr();
+        let src = dst.add(n);
+        ptr::copy(src, dst, keep);
+    }
+}
+
+pub fn clean_url(url: &str) -> Cow<'static, str> {
+    let url = trim_slice(url);
+
+    if url.is_empty() {
+        return "".into();
+    }
+
+    let mut b = entity::unescape_html(url).into_owned();
+    unescape(&mut b);
+    b.into()
+}
+
+pub fn clean_title(title: &str) -> Cow<'static, str> {
+    let title_len = title.len();
+    if title_len == 0 {
+        return "".into();
+    }
+
+    let bytes = title.as_bytes();
+    let first = bytes[0];
+    let last = bytes[title_len - 1];
+
+    let mut b = if (first == b'\'' && last == b'\'')
+        || (first == b'(' && last == b')')
+        || (first == b'"' && last == b'"')
+    {
+        entity::unescape_html(&title[1..title_len - 1])
+    } else {
+        entity::unescape_html(title)
+    }
+    .into_owned();
+
+    unescape(&mut b);
+    b.into()
+}
+
+pub fn is_blank(s: &str) -> bool {
+    for c in s.as_bytes() {
+        match c {
+            10 | 13 => return true,
+            32 | 9 => (),
+            _ => return false,
+        }
+    }
+    true
+}
+
+pub fn normalize_label(i: &str, casing: Case) -> String {
+    let i = trim_slice(i);
+
+    let mut v = String::with_capacity(i.len());
+    let mut last_was_whitespace = false;
+    for c in i.chars() {
+        if c.is_whitespace() {
+            if !last_was_whitespace {
+                last_was_whitespace = true;
+                v.push(' ');
+            }
+        } else {
+            last_was_whitespace = false;
+            v.push(c);
+        }
+    }
+
+    if casing == Case::Fold {
+        caseless::default_case_fold_str(&v)
+    } else {
+        v
+    }
+}
+
+#[test]
+fn normalize_label_fold_test() {
+    assert_eq!(normalize_label("Abc   \t\ndef", Case::Preserve), "Abc def");
+    assert_eq!(normalize_label("Abc   \t\ndef", Case::Fold), "abc def");
+    assert_eq!(normalize_label("Straẞe", Case::Preserve), "Straẞe");
+    assert_eq!(normalize_label("Straẞe", Case::Fold), "strasse");
+}
+
+pub fn split_off_front_matter<'s>(mut s: &'s str, delimiter: &str) -> Option<(&'s str, &'s str)> {
+    s = trim_start_match(s, "\u{feff}");
+
+    if !s.starts_with(delimiter) {
+        return None;
+    }
+    let mut start = delimiter.len();
+    if s[start..].starts_with('\n') {
+        start += 1;
+    } else if s[start..].starts_with("\r\n") {
+        start += 2;
+    } else {
+        return None;
+    }
+
+    start += match s[start..]
+        .find(&("\n".to_string() + delimiter + "\r\n"))
+        .or_else(|| s[start..].find(&("\n".to_string() + delimiter + "\n")))
+        .or_else(|| s[start..].find(&("\n".to_string() + delimiter))) // delimiter followed by EOF
+    {
+        Some(n) => n + 1 + delimiter.len(),
+        None => return None,
+    };
+
+    if start == s.len() {
+        return Some((s, ""));
+    }
+
+    start += if s[start..].starts_with('\n') {
+        1
+    } else if s[start..].starts_with("\r\n") {
+        2
+    } else {
+        return None;
+    };
+
+    start += if s[start..].starts_with('\n') {
+        1
+    } else if s[start..].starts_with("\r\n") {
+        2
+    } else {
+        0
+    };
+
+    Some((&s[..start], &s[start..]))
+}
+
+pub fn trim_start_match<'s>(s: &'s str, pat: &str) -> &'s str {
+    s.strip_prefix(pat).unwrap_or(s)
+}
+
+pub fn count_newlines(input: &str) -> (usize, usize) {
+    let bytes = input.as_bytes();
+    let mut num_lines = 0;
+    let mut last_line_start = 0;
+    let mut i = 0;
+    while i < input.len() {
+        match bytes[i] {
+            b'\r' if i + 1 < input.len() && bytes[i + 1] == b'\n' => {
+                i += 1;
+                num_lines += 1;
+                last_line_start = i + 1;
+            }
+            b'\r' | b'\n' => {
+                num_lines += 1;
+                last_line_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let last_line_len = input.len() - last_line_start;
+    (num_lines, last_line_len)
+}
+
+pub fn newlines_of(s: &str) -> usize {
+    if s.ends_with("\r\n") {
+        2
+    } else if s.ends_with('\r') || s.ends_with('\n') {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(feature = "phoenix_heex")]
+pub fn skip_quoted_string(s: &str, mut cursor: usize, quote_byte: u8) -> usize {
+    let bytes = s.as_bytes();
+    let len = s.len();
+    let mut escaped = false;
+
+    while cursor < len {
+        let byte = bytes[cursor];
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == quote_byte {
+            return cursor + 1;
+        }
+        cursor += 1;
+    }
+
+    cursor
+}
+
+#[cfg(feature = "phoenix_heex")]
+pub fn find_matching_brace(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut cursor = start;
+    let mut depth = 1;
+    let len = s.len();
+
+    while cursor < len {
+        match bytes[cursor] {
+            b'"' | b'\'' => {
+                cursor = skip_quoted_string(s, cursor + 1, bytes[cursor]);
+            }
+            b'{' => {
+                depth += 1;
+                cursor += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(cursor + 1);
+                }
+                cursor += 1;
+            }
+            _ => cursor += 1,
+        }
+    }
+    None
+}
+
+#[cfg(feature = "phoenix_heex")]
+pub fn phoenix_inline_tag(s: &str) -> Option<usize> {
+    let tag_name_len = scanners::phoenix_opening_tag(s)?;
+    let bytes = s.as_bytes();
+    let mut cursor = 1 + tag_name_len;
+    let len = s.len();
+
+    while cursor < len {
+        match bytes[cursor] {
+            b'>' => return Some(cursor + 1),
+            b'/' if cursor + 1 < len && bytes[cursor + 1] == b'>' => return Some(cursor + 2),
+            b'"' | b'\'' => {
+                cursor = skip_quoted_string(s, cursor + 1, bytes[cursor]);
+            }
+            b'{' => {
+                cursor = find_matching_brace(s, cursor + 1)?;
+            }
+            _ => cursor += 1,
+        }
+    }
+
+    None
+}
+
+#[cfg(feature = "phoenix_heex")]
+pub fn phoenix_inline_expression(s: &str) -> Option<usize> {
+    if !s.starts_with('{') {
+        return None;
+    }
+    find_matching_brace(s, 1)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::{
+        count_newlines, ltrim, normalize_code, normalize_label, shift_buf_left,
+        split_off_front_matter,
+    };
+    use crate::strings::Case;
+
+    #[test]
+    fn normalize_code_handles_lone_newline() {
+        assert_eq!(normalize_code("\n"), " ");
+    }
+
+    #[test]
+    fn normalize_code_handles_lone_space() {
+        assert_eq!(normalize_code(" "), " ");
+    }
+
+    #[test]
+    fn front_matter() {
+        assert_eq!(
+            split_off_front_matter("---\nfoo: bar\n---\nHiiii", "---"),
+            Some(("---\nfoo: bar\n---\n", "Hiiii"))
+        );
+        assert_eq!(
+            split_off_front_matter(
+                "\u{feff}!@#\r\n\r\nfoo: !@# \r\nquux\n!@#\r\n\n\nYes!\n",
+                "!@#"
+            ),
+            Some(("!@#\r\n\r\nfoo: !@# \r\nquux\n!@#\r\n\n", "\nYes!\n"))
+        );
+        assert_eq!(
+            split_off_front_matter(
+                "\u{feff}!@#\r\n\r\nfoo: \n!@# \r\nquux\n!@#\r\n\n\nYes!\n",
+                "!@#"
+            ),
+            Some(("!@#\r\n\r\nfoo: \n!@# \r\nquux\n!@#\r\n\n", "\nYes!\n"))
+        );
+    }
+
+    #[test]
+    fn normalize_label_lowercase() {
+        assert_eq!(normalize_label("  Foo\u{A0}BAR  ", Case::Fold), "foo bar");
+        assert_eq!(normalize_label("  FooİBAR  ", Case::Fold), "fooi\u{307}bar");
+    }
+
+    #[test]
+    fn normalize_label_preserve() {
+        assert_eq!(
+            normalize_label("  Foo\u{A0}BAR  ", Case::Preserve),
+            "Foo BAR"
+        );
+        assert_eq!(normalize_label("  FooİBAR  ", Case::Preserve), "FooİBAR");
+    }
+
+    #[test]
+    fn shift_buf_left_ok() {
+        let mut b: Vec<u8>;
+
+        b = vec![1, 2, 3, 4, 5, 6];
+        shift_buf_left(&mut b, 1);
+        assert_eq!(b, vec![2, 3, 4, 5, 6, 6]);
+
+        shift_buf_left(&mut b, 2);
+        assert_eq!(b, vec![4, 5, 6, 6, 6, 6]);
+    }
+
+    #[test]
+    fn ltrim_ok() {
+        let mut s: String;
+
+        s = "okay".to_string();
+        ltrim(&mut s);
+        assert_eq!(s, "okay");
+
+        s = "   okay".to_string();
+        ltrim(&mut s);
+        assert_eq!(s, "okay");
+    }
+
+    #[test]
+    fn count_newlines_ok() {
+        assert_eq!((0, 7), count_newlines("abcdefg"));
+        assert_eq!((2, 0), count_newlines("abc\ndefg\n"));
+        assert_eq!((3, 2), count_newlines("abc\rde\nfg\nhi"));
+    }
+}
+use crate::html::{self, Anchorizer};
+use crate::{Options, options::Plugins};
+
+use std::cell::Cell;
+use std::fmt::{self, Write};
+
+/// Context struct given to formatter functions as taken by
+/// [`html::format_document_with_formatter`].  Output can be appended to through
+/// this struct's [`Write`] interface.
+pub struct Context<'o, 'c, T = ()> {
+    output: &'o mut dyn Write,
+    last_was_lf: Cell<bool>,
+
+    /// [`Options`] in use in this render.
+    pub options: &'o Options<'c>,
+    /// [`Plugins`] in use in this render.
+    pub plugins: &'o Plugins<'o>,
+    /// [`Anchorizer`] instance used in this render.
+    pub anchorizer: Anchorizer,
+    /// Any user data used by the [`Context`].
+    pub user: T,
+
+    pub(super) footnote_ix: u32,
+    pub(super) written_footnote_ix: u32,
+}
+
+impl<'o, 'c, T> Context<'o, 'c, T> {
+    pub(super) fn new(
+        output: &'o mut dyn Write,
+        options: &'o Options<'c>,
+        plugins: &'o Plugins<'o>,
+        user: T,
+    ) -> Self {
+        Context {
+            output,
+            last_was_lf: Cell::new(true),
+            options,
+            plugins,
+            anchorizer: Anchorizer::new(),
+            user,
+            footnote_ix: 0,
+            written_footnote_ix: 0,
+        }
+    }
+
+    pub(super) fn finish(mut self) -> Result<T, fmt::Error> {
+        if self.footnote_ix > 0 {
+            self.write_str("</ol>\n</section>\n")?;
+        }
+        Ok(self.user)
+    }
+
+    /// If the last byte written to ts [`Write`] interface was **not** a U+000A
+    /// LINE FEED, writes one. Otherwise, does nothing.
+    ///
+    /// (In other words, ensures the output is at a new line.)
+    pub fn cr(&mut self) -> fmt::Result {
+        if !self.last_was_lf.get() {
+            self.write_str("\n")?;
+        }
+        Ok(())
+    }
+
+    /// Convenience wrapper for [`html::escape`].
+    pub fn escape(&mut self, buffer: &str) -> fmt::Result {
+        html::escape(self, buffer)
+    }
+
+    /// Convenience wrapper for [`html::escape_href`].
+    pub fn escape_href(&mut self, buffer: &str) -> fmt::Result {
+        let relaxed_autolinks = self.options.parse.relaxed_autolinks;
+        html::escape_href(self, buffer, relaxed_autolinks)
+    }
+}
+
+impl<T> Write for Context<'_, '_, T> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let l = s.len();
+        if l > 0 {
+            self.last_was_lf.set(s.as_bytes()[l - 1] == 10);
+        }
+        self.output.write_str(s)
+    }
+}
+
+impl<T> fmt::Debug for Context<'_, '_, T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        formatter.write_str("<comrak::html::Context>")
+    }
+}
+use std::borrow::Cow;
+use std::collections::HashSet;
+use unicode_categories::UnicodeCategories;
+
+/// Converts header strings to canonical, unique, but still human-readable,
+/// anchors.
+///
+/// To guarantee uniqueness, an anchorizer keeps track of the anchors it has
+/// returned; use one per output file.
+///
+/// ## Example
+///
+/// ```rust
+/// # use comrak::Anchorizer;
+/// let mut anchorizer = Anchorizer::new();
+/// // First "stuff" is unsuffixed.
+/// assert_eq!("stuff", anchorizer.anchorize("Stuff"));
+/// // Second "stuff" has "-1" appended to make it unique.
+/// assert_eq!("stuff-1", anchorizer.anchorize("Stuff"));
+/// ```
+#[derive(Debug, Default)]
+#[doc(hidden)]
+pub struct Anchorizer(HashSet<String>);
+
+impl Anchorizer {
+    /// Construct a new anchorizer.
+    pub fn new() -> Self {
+        Anchorizer(HashSet::new())
+    }
+
+    /// Returns a String that has been converted into an anchor using the
+    /// GFM algorithm, which involves changing spaces to dashes, removing
+    /// problem characters and, if needed, adding a suffix to make the
+    /// resultant anchor unique.
+    ///
+    /// ```rust
+    /// # use comrak::Anchorizer;
+    /// let mut anchorizer = Anchorizer::new();
+    /// let source = "Ticks aren't in";
+    /// assert_eq!("ticks-arent-in", anchorizer.anchorize(source));
+    /// ```
+    pub fn anchorize(&mut self, header: &str) -> String {
+        fn is_permitted_char(&c: &char) -> bool {
+            c == ' '
+                || c == '-'
+                || c.is_letter()
+                || c.is_mark()
+                || c.is_number()
+                || c.is_punctuation_connector()
+        }
+
+        let mut id = header.to_lowercase();
+        id = id
+            .chars()
+            .filter(is_permitted_char)
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect();
+
+        let mut uniq = 0;
+        id = loop {
+            let anchor = if uniq == 0 {
+                Cow::from(&id)
+            } else {
+                Cow::from(format!("{}-{}", id, uniq))
+            };
+
+            if !self.0.contains(&*anchor) {
+                break anchor.into_owned();
+            }
+
+            uniq += 1;
+        };
+        self.0.insert(id.clone());
+        id
+    }
+}
+//! Adapter traits for plugins.
+//!
+//! Each plugin implements one or more of the traits available in this module.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fmt;
+
+use crate::nodes::Sourcepos;
+
+/// Implement this adapter for creating a plugin for custom syntax highlighting of codefence blocks.
+pub trait SyntaxHighlighterAdapter: Send + Sync {
+    /// Generates a syntax highlighted HTML output.
+    ///
+    /// lang: Name of the programming language (the info string of the codefence block after the initial "```" part).
+    /// code: The source code to be syntax highlighted.
+    fn write_highlighted(
+        &self,
+        output: &mut dyn fmt::Write,
+        lang: Option<&str>,
+        code: &str,
+    ) -> fmt::Result;
+
+    /// Generates the opening `<pre>` tag. Some syntax highlighter libraries might include their own
+    /// `<pre>` tag possibly with some HTML attribute pre-filled.
+    ///
+    /// `attributes`: A map of HTML attributes provided by Comrak.
+    fn write_pre_tag(
+        &self,
+        output: &mut dyn fmt::Write,
+        attributes: HashMap<&'static str, Cow<'_, str>>,
+    ) -> fmt::Result;
+
+    /// Generates the opening `<code>` tag. Some syntax highlighter libraries might include their own
+    /// `<code>` tag possibly with some HTML attribute pre-filled.
+    ///
+    /// `attributes`: A map of HTML attributes provided by Comrak.
+    fn write_code_tag(
+        &self,
+        output: &mut dyn fmt::Write,
+        attributes: HashMap<&'static str, Cow<'_, str>>,
+    ) -> fmt::Result;
+}
+
+/// The struct passed to the [`HeadingAdapter`] for custom heading implementations.
+#[derive(Clone, Debug)]
+pub struct HeadingMeta {
+    /// The level of the heading; from 1 to 6 for ATX headings, 1 or 2 for setext headings.
+    pub level: u8,
+
+    /// The content of the heading as a "flattened" string&mdash;flattened in the sense that any
+    /// `<strong>` or other tags are removed. In the Markdown heading `## This is **bold**`, for
+    /// example, the would be the string `"This is bold"`.
+    pub content: String,
+}
+
+/// Implement this adapter for creating a plugin for custom headings (`h1`, `h2`, etc.). The `enter`
+/// method defines what's rendered prior the AST content of the heading while the `exit` method
+/// defines what's rendered after it. Both methods provide access to a [`HeadingMeta`] struct and
+/// leave the AST content of the heading unchanged.
+pub trait HeadingAdapter: Send + Sync {
+    /// Render the opening tag.
+    fn enter(
+        &self,
+        output: &mut dyn fmt::Write,
+        heading: &HeadingMeta,
+        sourcepos: Option<Sourcepos>,
+    ) -> fmt::Result;
+
+    /// Render the closing tag.
+    fn exit(&self, output: &mut dyn fmt::Write, heading: &HeadingMeta) -> fmt::Result;
+}
+//! Adapter for the Syntect syntax highlighter plugin.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, hash_map};
+use std::fmt::{self, Write};
+use syntect::Error;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{Color, ThemeSet};
+use syntect::html::{
+    ClassStyle, ClassedHTMLGenerator, IncludeBackground, append_highlighted_html_for_styled_line,
+};
+use syntect::parsing::{SyntaxReference, SyntaxSet};
+use syntect::util::LinesWithEndings;
+
+use crate::adapters::SyntaxHighlighterAdapter;
+use crate::html;
+
+#[derive(Debug)]
+/// Syntect syntax highlighter plugin.
+pub struct SyntectAdapter {
+    theme: Option<String>,
+    syntax_set: SyntaxSet,
+    theme_set: ThemeSet,
+    css_class_prefix: Option<&'static str>, // syntect::html::ClassStyle::SpacePrefixed requires prefix to be &'static str
+}
+
+impl SyntectAdapter {
+    /// Construct a new `SyntectAdapter` object and set the syntax highlighting theme.
+    /// If `None` is specified, apply CSS classes instead.
+    pub fn new(theme: Option<&str>) -> Self {
+        SyntectAdapter {
+            theme: theme.map(String::from),
+            syntax_set: SyntaxSet::load_defaults_newlines(),
+            theme_set: ThemeSet::load_defaults(),
+            css_class_prefix: None,
+        }
+    }
+
+    fn highlight_html(&self, code: &str, syntax: &SyntaxReference) -> Result<String, Error> {
+        match &self.theme {
+            Some(theme) => {
+                // syntect::html::highlighted_html_for_string, without the opening/closing <pre>.
+                let theme = &self.theme_set.themes[theme];
+                let mut highlighter = HighlightLines::new(syntax, theme);
+
+                let bg = theme.settings.background.unwrap_or(Color::WHITE);
+
+                let mut output = String::new();
+                for line in LinesWithEndings::from(code) {
+                    let regions = highlighter.highlight_line(line, &self.syntax_set)?;
+                    append_highlighted_html_for_styled_line(
+                        &regions[..],
+                        IncludeBackground::IfDifferent(bg),
+                        &mut output,
+                    )?;
+                }
+                Ok(output)
+            }
+            None => {
+                // fall back to HTML classes.
+                let class_style = match &self.css_class_prefix {
+                    None => ClassStyle::Spaced,
+                    Some(prefix) => ClassStyle::SpacedPrefixed { prefix },
+                };
+                let mut html_generator = ClassedHTMLGenerator::new_with_class_style(
+                    syntax,
+                    &self.syntax_set,
+                    class_style,
+                );
+                for line in LinesWithEndings::from(code) {
+                    html_generator.parse_html_for_line_which_includes_newline(line)?;
+                }
+                Ok(html_generator.finalize())
+            }
+        }
+    }
+}
+
+impl SyntaxHighlighterAdapter for SyntectAdapter {
+    fn write_highlighted(
+        &self,
+        output: &mut dyn Write,
+        lang: Option<&str>,
+        code: &str,
+    ) -> fmt::Result {
+        let fallback_syntax = "Plain Text";
+
+        let lang: &str = match lang {
+            Some(l) if !l.is_empty() => l,
+            _ => fallback_syntax,
+        };
+
+        let syntax = self
+            .syntax_set
+            .find_syntax_by_token(lang)
+            .unwrap_or_else(|| {
+                self.syntax_set
+                    .find_syntax_by_first_line(code)
+                    .unwrap_or_else(|| self.syntax_set.find_syntax_plain_text())
+            });
+
+        match self.highlight_html(code, syntax) {
+            Ok(highlighted_code) => output.write_str(&highlighted_code),
+            Err(_) => output.write_str(code),
+        }
+    }
+
+    fn write_pre_tag(
+        &self,
+        output: &mut dyn Write,
+        attributes: HashMap<&'static str, Cow<'_, str>>,
+    ) -> fmt::Result {
+        match &self.theme {
+            Some(theme) => {
+                let theme = &self.theme_set.themes[theme];
+                let colour = theme.settings.background.unwrap_or(Color::WHITE);
+
+                let style = format!(
+                    "background-color:#{:02x}{:02x}{:02x};",
+                    colour.r, colour.g, colour.b
+                );
+
+                let mut pre_attributes = SyntectPreAttributes::new(attributes, &style);
+                html::write_opening_tag(output, "pre", pre_attributes.iter_mut())
+            }
+            None => html::write_opening_tag(output, "pre", vec![("class", "syntax-highlighting")]),
+        }
+    }
+
+    fn write_code_tag(
+        &self,
+        output: &mut dyn Write,
+        attributes: HashMap<&'static str, Cow<'_, str>>,
+    ) -> fmt::Result {
+        html::write_opening_tag(output, "code", attributes)
+    }
+}
+
+struct SyntectPreAttributes<'s> {
+    syntect_style: String,
+    attributes: HashMap<&'static str, Cow<'s, str>>,
+}
+
+impl<'s> SyntectPreAttributes<'s> {
+    fn new(attributes: HashMap<&'static str, Cow<'s, str>>, syntect_style: &str) -> Self {
+        Self {
+            syntect_style: syntect_style.into(),
+            attributes,
+        }
+    }
+
+    fn iter_mut(&mut self) -> SyntectPreAttributesIter<'_, 's> {
+        SyntectPreAttributesIter {
+            iter_mut: self.attributes.iter_mut(),
+            syntect_style: &self.syntect_style,
+            style_written: false,
+        }
+    }
+}
+
+struct SyntectPreAttributesIter<'a, 's> {
+    iter_mut: hash_map::IterMut<'a, &'static str, Cow<'s, str>>,
+    syntect_style: &'a str,
+    style_written: bool,
+}
+
+impl<'a> Iterator for SyntectPreAttributesIter<'a, '_> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.iter_mut.next() {
+            Some((k, v)) if *k == "style" && !self.style_written => {
+                self.style_written = true;
+                v.to_mut().insert_str(0, self.syntect_style);
+                Some((k, v))
+            }
+            Some((k, v)) => Some((k, v)),
+            None if !self.style_written => {
+                self.style_written = true;
+                Some(("style", self.syntect_style))
+            }
+            None => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+/// A builder for [`SyntectAdapter`].
+///
+/// Allows customization of `Theme`, [`ThemeSet`], and [`SyntaxSet`].
+pub struct SyntectAdapterBuilder {
+    theme: Option<String>,
+    syntax_set: Option<SyntaxSet>,
+    theme_set: Option<ThemeSet>,
+    css_class_prefix: Option<&'static str>,
+}
+
+impl Default for SyntectAdapterBuilder {
+    fn default() -> Self {
+        SyntectAdapterBuilder {
+            theme: Some("InspiredGitHub".into()),
+            syntax_set: None,
+            theme_set: None,
+            css_class_prefix: None,
+        }
+    }
+}
+
+impl SyntectAdapterBuilder {
+    /// Create a new empty [`SyntectAdapterBuilder`].
+    pub fn new() -> Self {
+        Default::default()
+    }
+
+    /// Set the theme.
+    pub fn theme(mut self, s: &str) -> Self {
+        self.theme.replace(s.into());
+        self
+    }
+
+    /// Uses CSS classes instead of a Syntect theme.
+    pub fn css(mut self) -> Self {
+        self.theme = None;
+        self
+    }
+
+    /// Uses CSS classes with the specified prefix instead of a Syntect theme.
+    pub fn css_with_class_prefix(self, prefix: &'static str) -> Self {
+        let mut builder = self.css();
+        builder.css_class_prefix = Some(prefix);
+        builder
+    }
+
+    /// Set the syntax set.
+    pub fn syntax_set(mut self, s: SyntaxSet) -> Self {
+        self.syntax_set.replace(s);
+        self
+    }
+
+    /// Set the theme set.
+    pub fn theme_set(mut self, s: ThemeSet) -> Self {
+        self.theme_set.replace(s);
+        self
+    }
+
+    /// Builds the [`SyntectAdapter`]. Default values:
+    /// - `theme`: `InspiredGitHub`
+    /// - `syntax_set`: [`SyntaxSet::load_defaults_newlines()`]
+    /// - `theme_set`: [`ThemeSet::load_defaults()`]
+    pub fn build(self) -> SyntectAdapter {
+        SyntectAdapter {
+            theme: self.theme,
+            syntax_set: self
+                .syntax_set
+                .unwrap_or_else(SyntaxSet::load_defaults_newlines),
+            theme_set: self.theme_set.unwrap_or_else(ThemeSet::load_defaults),
+            css_class_prefix: self.css_class_prefix,
+        }
+    }
+}
+use unicode_categories::UnicodeCategories;
+
+pub(crate) trait FlankingCheckHelper
+where
+    Self: Sized + Copy,
+{
+    fn is_cjk_ambiguous_punctuation_candidate(&self) -> bool;
+    fn is_ideographic_vs(&self) -> bool;
+    fn is_cjk(&self) -> bool;
+    #[inline]
+    fn is_cjk_or_ideographic_vs(&self) -> bool {
+        self.is_cjk() || self.is_ideographic_vs()
+    }
+    fn is_non_emoji_general_purpose_vs(&self) -> bool;
+    fn is_cmark_punctuation(&self) -> bool;
+}
+
+impl FlankingCheckHelper for char {
+    /// https://github.com/tats-u/markdown-cjk-friendly/blob/main/ranges.md#cjk-characters
+    #[inline]
+    fn is_cjk(&self) -> bool {
+        // Snapshot as of Unicode 16
+        matches!(
+            u32::from(*self),
+            0x1100..=0x11ff
+              | 0x20a9
+              | 0x2329..=0x232a
+              | 0x2630..=0x2637
+              | 0x268a..=0x268f
+              | 0x2e80..=0x2e99
+              | 0x2e9b..=0x2ef3
+              | 0x2f00..=0x2fd5
+              | 0x2ff0..=0x303e
+              | 0x3041..=0x3096
+              | 0x3099..=0x30ff
+              | 0x3105..=0x312f
+              | 0x3131..=0x318e
+              | 0x3190..=0x31e5
+              | 0x31ef..=0x321e
+              | 0x3220..=0x3247
+              | 0x3250..=0xa48c
+              | 0xa490..=0xa4c6
+              | 0xa960..=0xa97c
+              | 0xac00..=0xd7a3
+              | 0xd7b0..=0xd7c6
+              | 0xd7cb..=0xd7fb
+              | 0xf900..=0xfaff
+              | 0xfe10..=0xfe19
+              | 0xfe30..=0xfe52
+              | 0xfe54..=0xfe66
+              | 0xfe68..=0xfe6b
+              | 0xff01..=0xffbe
+              | 0xffc2..=0xffc7
+              | 0xffca..=0xffcf
+              | 0xffd2..=0xffd7
+              | 0xffda..=0xffdc
+              | 0xffe0..=0xffe6
+              | 0xffe8..=0xffee
+              | 0x16fe0..=0x16fe4
+              | 0x16ff0..=0x16ff6
+              | 0x17000..=0x18cd5
+              | 0x18cff..=0x18d1e
+              | 0x18d80..=0x18df2
+              | 0x1aff0..=0x1aff3
+              | 0x1aff5..=0x1affb
+              | 0x1affd..=0x1affe
+              | 0x1b000..=0x1b122
+              | 0x1b132
+              | 0x1b150..=0x1b152
+              | 0x1b155
+              | 0x1b164..=0x1b167
+              | 0x1b170..=0x1b2fb
+              | 0x1d300..=0x1d356
+              | 0x1d360..=0x1d376
+              | 0x1f200
+              | 0x1f202
+              | 0x1f210..=0x1f219
+              | 0x1f21b..=0x1f22e
+              | 0x1f230..=0x1f231
+              | 0x1f237
+              | 0x1f23b
+              | 0x1f240..=0x1f248
+              | 0x1f260..=0x1f265
+              | 0x20000..=0x3fffd
+        )
+    }
+
+    #[inline]
+    fn is_non_emoji_general_purpose_vs(&self) -> bool {
+        matches!(u32::from(*self), 0xFE00..=0xFE0E)
+    }
+
+    #[inline]
+    fn is_ideographic_vs(&self) -> bool {
+        matches!(u32::from(*self), 0xE0100..=0xE01EF)
+    }
+    #[inline]
+    fn is_cmark_punctuation(&self) -> bool {
+        self.is_punctuation() || self.is_symbol()
+    }
+    #[inline]
+    fn is_cjk_ambiguous_punctuation_candidate(&self) -> bool {
+        matches!(u32::from(*self), 0x2018 | 0x2019 | 0x201c | 0x201d)
+    }
+}
+#[rustfmt::skip]
+const CMARK_CTYPE_CLASS: [u8; 256] = [
+    /*      0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f */
+    /* 0 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0,
+    /* 1 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 2 */ 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    /* 3 */ 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2,
+    /* 4 */ 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    /* 5 */ 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2,
+    /* 6 */ 2, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    /* 7 */ 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 2, 0,
+    /* 8 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* 9 */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* a */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* b */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* c */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* d */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* e */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    /* f */ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+pub fn isspace(ch: u8) -> bool {
+    CMARK_CTYPE_CLASS[ch as usize] == 1
+}
+
+pub fn isspace_char(ch: char) -> bool {
+    (ch as u64) < 256 && CMARK_CTYPE_CLASS[ch as usize] == 1
+}
+
+pub fn ispunct(ch: u8) -> bool {
+    CMARK_CTYPE_CLASS[ch as usize] == 2
+}
+
+pub fn ispunct_char(ch: char) -> bool {
+    (ch as u64) < 256 && CMARK_CTYPE_CLASS[ch as usize] == 2
+}
+
+pub fn isdigit(ch: u8) -> bool {
+    CMARK_CTYPE_CLASS[ch as usize] == 3
+}
+
+pub fn isalpha(ch: u8) -> bool {
+    CMARK_CTYPE_CLASS[ch as usize] == 4
+}
+
+pub fn isalnum(ch: u8) -> bool {
+    CMARK_CTYPE_CLASS[ch as usize] == 3 || CMARK_CTYPE_CLASS[ch as usize] == 4
+}
+use std::borrow::Cow;
+use std::char;
+use std::cmp::min;
+use std::str;
+
+use crate::ctype::isdigit;
+
+pub const ENTITY_MIN_LENGTH: usize = 2;
+pub const ENTITY_MAX_LENGTH: usize = 32;
+
+pub fn unescape(text: &str) -> Option<(Cow<'static, str>, usize)> {
+    let bytes = text.as_bytes();
+    if text.len() >= 3 && bytes[0] == b'#' {
+        let mut codepoint: u32 = 0;
+        let mut i = 0;
+
+        let num_digits = if isdigit(bytes[1]) {
+            i = 1;
+            while i < text.len() && isdigit(bytes[i]) {
+                codepoint = (codepoint * 10) + (bytes[i] as u32 - '0' as u32);
+                codepoint = min(codepoint, 0x11_0000);
+                i += 1;
+            }
+            i - 1
+        } else if bytes[1] == b'x' || bytes[1] == b'X' {
+            i = 2;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                codepoint = (codepoint * 16) + ((bytes[i] as u32 | 32) % 39 - 9);
+                codepoint = min(codepoint, 0x11_0000);
+                i += 1;
+            }
+            i - 2
+        } else {
+            0
+        };
+
+        if i < bytes.len()
+            && bytes[i] == b';'
+            && (((bytes[1] == b'x' || bytes[1] == b'X') && (1..=6).contains(&num_digits))
+                || (1..=7).contains(&num_digits))
+        {
+            if codepoint == 0 || (0xD800..=0xE000).contains(&codepoint) || codepoint >= 0x110000 {
+                codepoint = 0xFFFD;
+            }
+            return Some((
+                char::from_u32(codepoint)
+                    .unwrap_or('\u{FFFD}')
+                    .to_string()
+                    .into(),
+                i + 1,
+            ));
+        }
+    }
+
+    let size = min(text.len(), ENTITY_MAX_LENGTH);
+    for i in ENTITY_MIN_LENGTH..size {
+        if bytes[i] == b' ' {
+            return None;
+        }
+
+        if bytes[i] == b';' {
+            return lookup(&text[..i]).map(|e| (e.into(), i + 1));
+        }
+    }
+
+    None
+}
+
+include!(concat!(env!("OUT_DIR"), "/entitydata.rs"));
+
+fn lookup(text: &str) -> Option<&'static str> {
+    entitydata::ENTITY_MAP.get(text).copied()
+}
+
+pub fn unescape_html(src: &str) -> Cow<'_, str> {
+    let bytes = src.as_bytes();
+    let size = src.len();
+    let mut i = 0;
+    let mut v = String::with_capacity(size);
+
+    while i < size {
+        let org = i;
+        while i < size && bytes[i] != b'&' {
+            i += 1;
+        }
+
+        if i > org {
+            if org == 0 && i >= size {
+                return src.into();
+            }
+
+            v.push_str(&src[org..i]);
+        }
+
+        if i >= size {
+            return v.into();
+        }
+
+        i += 1;
+        match unescape(&src[i..]) {
+            Some((chs, size)) => {
+                v.push_str(&chs);
+                i += size;
+            }
+            None => v.push('&'),
+        }
+    }
+
+    v.into()
+}

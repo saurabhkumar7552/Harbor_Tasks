@@ -1,0 +1,195 @@
+edited
+changed lines: lines 339-417
+--- original
++++ updated
+@@
+-fn autolink_delim(data: &str, mut link_end: usize, relaxed_autolinks: bool) -> usize {
+-    const LINK_END_ASSORTMENT: [bool; 256] = character_set!(b"?!.,:*_~'\"");
+-    // \u{2069} (Pop Directional Isolate)
+-    const LINK_END_UNICODE: [u8; 3] = [0xe2, 0x81, 0xa9];
+-
+-    let bytes = data.as_bytes();
+-    for (i, &b) in bytes.iter().enumerate().take(link_end) {
+-        if b == b'<' {
+-            link_end = i;
+-            break;
+-        }
+-    }
+-
+-    while link_end > 0 {
+-        let cclose = bytes[link_end - 1];
+-
+-        // Allow any number of matching parentheses (as recognised in copen/cclose)
+-        // at the end of the URL.  If there is a greater number of closing
+-        // parentheses than opening ones, we remove one character from the end of
+-        // the link.
+-        let mut copen = if cclose == b')' { Some(b'(') } else { None };
+-
+-        if relaxed_autolinks && copen.is_none() {
+-            // allow balancing of `[]` and `{}` just like `()`
+-            copen = if cclose == b']' {
+-                Some(b'[')
+-            } else if cclose == b'}' {
+-                Some(b'{')
+-            } else {
+-                None
+-            };
+-        }
+-
+-        if LINK_END_ASSORTMENT[cclose as usize] {
+-            link_end -= 1;
+-        } else if cclose == b';' {
+-            let mut new_end = link_end - 2;
+-
+-            while new_end > 0 && isalpha(bytes[new_end]) {
+-                new_end -= 1;
+-            }
+-
+-            if new_end < link_end - 2 && bytes[new_end] == b'&' {
+-                link_end = new_end;
+-            } else {
+-                link_end -= 1;
+-            }
+-        } else if let Some(copen) = copen {
+-            let mut opening = 0;
+-            let mut closing = 0;
+-            for &b in bytes.iter().take(link_end) {
+-                if b == copen {
+-                    opening += 1;
+-                } else if b == cclose {
+-                    closing += 1;
+-                }
+-            }
+-
+-            if closing <= opening {
+-                break;
+-            }
+-
+-            link_end -= 1;
+-        } else if cclose == LINK_END_UNICODE[2] {
+-            let slice = &bytes[link_end - LINK_END_UNICODE.len()..link_end];
+-
+-            if slice == LINK_END_UNICODE {
+-                link_end -= LINK_END_UNICODE.len();
+-                break;
+-            }
+-
+-            break;
+-        } else {
+-            break;
+-        }
+-    }
+-
+-    link_end
+-}
++fn autolink_delim(data: &str, mut link_end: usize, relaxed_autolinks: bool) -> usize {
++    const LINK_END_ASSORTMENT: [bool; 256] = character_set!(b"?!.,:*_~'\"");
++    // \u{2069} (Pop Directional Isolate)
++    const LINK_END_UNICODE: [u8; 3] = [0xe2, 0x81, 0xa9];
++
++    let bytes = data.as_bytes();
++    if let Some(i) = bytes[..link_end].iter().position(|&b| b == b'<') {
++        link_end = i;
++    }
++
++    // Running balances of opener/closer pairs over `bytes[..link_end]`,
++    // maintained incrementally as trailing characters are stripped. This
++    // keeps pathological inputs (e.g. a URL followed by 100k `)`) linear
++    // instead of quadratic.
++    let mut paren = (0usize, 0usize);
++    let mut brack = (0usize, 0usize);
++    let mut brace = (0usize, 0usize);
++    for &b in &bytes[..link_end] {
++        match b {
++            b'(' => paren.0 += 1,
++            b')' => paren.1 += 1,
++            b'[' => brack.0 += 1,
++            b']' => brack.1 += 1,
++            b'{' => brace.0 += 1,
++            b'}' => brace.1 += 1,
++            _ => {}
++        }
++    }
++    let mut debit = |counts: &mut [(usize, usize); 3], b: u8| {
++        let slot = match b {
++            b'(' | b')' => &mut counts[0],
++            b'[' | b']' => &mut counts[1],
++            b'{' | b'}' => &mut counts[2],
++            _ => return,
++        };
++        if b == b'(' || b == b'[' || b == b'{' {
++            slot.0 -= 1;
++        } else {
++            slot.1 -= 1;
++        }
++    };
++    let mut counts = [paren, brack, brace];
++
++    while link_end > 0 {
++        let cclose = bytes[link_end - 1];
++
++        // Allow any number of matching parentheses (as recognised in copen/cclose)
++        // at the end of the URL.  If there is a greater number of closing
++        // parentheses than opening ones, we remove one character from the end of
++        // the link.
++        let mut copen = if cclose == b')' { Some(b'(') } else { None };
++
++        if relaxed_autolinks && copen.is_none() {
++            // allow balancing of `[]` and `{}` just like `()`
++            copen = if cclose == b']' {
++                Some(b'[')
++            } else if cclose == b'}' {
++                Some(b'{')
++            } else {
++                None
++            };
++        }
++
++        if LINK_END_ASSORTMENT[cclose as usize] {
++            debit(&mut counts, cclose);
++            link_end -= 1;
++        } else if cclose == b';' {
++            let mut new_end = link_end - 2;
++
++            while new_end > 0 && isalpha(bytes[new_end]) {
++                new_end -= 1;
++            }
++
++            if new_end < link_end - 2 && bytes[new_end] == b'&' {
++                for &b in &bytes[new_end..link_end] {
++                    debit(&mut counts, b);
++                }
++                link_end = new_end;
++            } else {
++                debit(&mut counts, cclose);
++                link_end -= 1;
++            }
++        } else if let Some(copen) = copen {
++            let (opening, closing) = match copen {
++                b'(' => counts[0],
++                b'[' => counts[1],
++                _ => counts[2],
++            };
++
++            if closing <= opening {
++                break;
++            }
++
++            debit(&mut counts, cclose);
++            link_end -= 1;
++        } else if cclose == LINK_END_UNICODE[2] {
++            let slice = &bytes[link_end - LINK_END_UNICODE.len()..link_end];
++
++            if slice == LINK_END_UNICODE {
++                link_end -= LINK_END_UNICODE.len();
++                break;
++            }
++
++            break;
++        } else {
++            break;
++        }
++    }
++
++    link_end
++}

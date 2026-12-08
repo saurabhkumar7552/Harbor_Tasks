@@ -1,0 +1,647 @@
+Read text file `/workspace/repo/src/cm.rs`.
+(639 line(s) above)
+640|        if entering {
+641|            for _ in 0..nh.level {
+642|                write!(self, "#")?;
+643|            }
+644|            write!(self, " ")?;
+645|            self.begin_content = true;
+646|            self.no_linebreaks = true;
+647|        } else {
+648|            self.no_linebreaks = false;
+649|            self.blankline();
+650|        }
+651|        Ok(())
+652|    }
+653|
+654|    fn format_code_block(
+655|        &mut self,
+656|        node: Node<'a>,
+657|        ncb: &NodeCodeBlock,
+658|        entering: bool,
+659|    ) -> fmt::Result {
+660|        if !entering {
+661|            return Ok(());
+662|        }
+663|
+664|        let first_in_list_item = node.previous_sibling().is_none()
+665|            && match node.parent() {
+666|                Some(parent) => {
+667|                    node_matches!(parent, NodeValue::Item(..) | NodeValue::TaskItem(..))
+668|                }
+669|                _ => false,
+670|            };
+671|
+672|        if !first_in_list_item {
+673|            self.blankline();
+674|        }
+675|
+676|        let info = ncb.info.as_bytes();
+677|        let literal = ncb.literal.as_bytes();
+678|
+679|        #[allow(clippy::len_zero)]
+680|        if !(info.len() > 0
+681|            || literal.len() <= 2
+682|            || isspace(literal[0])
+683|            || first_in_list_item
+684|            || self.options.render.prefer_fenced
+685|            || isspace(literal[literal.len() - 1]) && isspace(literal[literal.len() - 2]))
+686|        {
+687|            write!(self, "    ")?;
+688|            write!(self.prefix, "    ")?;
+689|            self.write_str(&ncb.literal)?;
+690|            let new_len = self.prefix.len() - 4;
+691|            self.prefix.truncate(new_len);
+692|        } else {
+693|            let fence_byte = if info.contains(&b'`') { b'~' } else { b'`' };
+694|            let numticks = max(3, longest_byte_sequence(literal, fence_byte) + 1);
+695|            for _ in 0..numticks {
+696|                write!(self, "{}", fence_byte as char)?;
+697|            }
+698|            if !info.is_empty() {
+699|                self.write_str(&ncb.info)?;
+700|            }
+701|            self.cr();
+702|            self.write_str(&ncb.literal)?;
+703|            self.cr();
+704|            for _ in 0..numticks {
+705|                write!(self, "{}", fence_byte as char)?;
+706|            }
+707|        }
+708|        self.blankline();
+709|
+710|        Ok(())
+711|    }
+712|
+713|    fn format_html_block(&mut self, nhb: &NodeHtmlBlock, entering: bool) -> fmt::Result {
+714|        if entering {
+715|            self.blankline();
+716|            self.write_str(&nhb.literal)?;
+717|            self.blankline();
+718|        }
+719|        Ok(())
+720|    }
+721|
+722|    #[cfg(feature = "phoenix_heex")]
+723|    fn format_heex_block(&mut self, nhb: &NodeHeexBlock, entering: bool) -> fmt::Result {
+724|        if entering {
+725|            self.blankline();
+726|            self.write_str(&nhb.literal)?;
+727|            self.blankline();
+728|        }
+729|        Ok(())
+730|    }
+731|
+732|    fn format_thematic_break(&mut self, entering: bool) -> fmt::Result {
+733|        if entering {
+734|            self.blankline();
+735|            write!(self, "-----")?;
+736|            self.blankline();
+737|        }
+738|        Ok(())
+739|    }
+740|
+741|    fn format_paragraph(&mut self, entering: bool) {
+742|        if !entering {
+743|            self.blankline();
+744|        }
+745|    }
+746|
+747|    fn format_text(&mut self, literal: &str, entering: bool) -> fmt::Result {
+748|        if entering {
+749|            self.output(literal, true, Escaping::Normal)?;
+750|        }
+751|        Ok(())
+752|    }
+753|
+754|    fn format_line_break(&mut self, entering: bool, next_is_block: bool) -> fmt::Result {
+755|        if entering {
+756|            if !self.options.render.hardbreaks && !next_is_block {
+757|                // If the next element is a block, a backslash means a
+758|                // literal backslash instead of a line break. In this case
+759|                // we can just skip the line break since it's meaningless
+760|                // before a block.
+761|                write!(self, "\\")?;
+762|            }
+763|            self.cr();
+764|        }
+765|        Ok(())
+766|    }
+767|
+768|    fn format_soft_break(&mut self, entering: bool) -> fmt::Result {
+769|        if entering {
+770|            if !self.no_linebreaks
+771|                && self.options.render.width == 0
+772|                && !self.options.render.hardbreaks
+773|            {
+774|                self.cr();
+775|            } else if self.options.render.hardbreaks {
+776|                self.output("\n", true, Escaping::Literal)?;
+777|            } else {
+778|                self.output(" ", true, Escaping::Literal)?;
+779|            }
+780|        }
+781|        Ok(())
+782|    }
+783|
+784|    fn format_code(&mut self, literal: &str, entering: bool) -> fmt::Result {
+785|        if entering {
+786|            let literal_bytes = literal.as_bytes();
+787|            let numticks = shortest_unused_sequence(literal_bytes, b'`');
+788|            for _ in 0..numticks {
+789|                write!(self, "`")?;
+790|            }
+791|
+792|            let all_space = literal_bytes
+793|                .iter()
+794|                .all(|&c| c == b' ' || c == b'\r' || c == b'\n');
+795|            let has_edge_space =
+796|                literal_bytes[0] == b' ' || literal_bytes[literal_bytes.len() - 1] == b' ';
+797|            let has_edge_backtick =
+798|                literal_bytes[0] == b'`' || literal_bytes[literal_bytes.len() - 1] == b'`';
+799|
+800|            let pad = literal.is_empty() || has_edge_backtick || (!all_space && has_edge_space);
+801|            if pad {
+802|                write!(self, " ")?
+803|            }
+804|            self.output(literal, true, Escaping::Literal)?;
+805|            if pad {
+806|                write!(self, " ")?;
+807|            }
+808|            for _ in 0..numticks {
+809|                write!(self, "`")?;
+810|            }
+811|        }
+812|
+813|        Ok(())
+814|    }
+815|
+816|    fn format_html_inline(&mut self, literal: &str, entering: bool) -> fmt::Result {
+817|        if entering {
+818|            self.write_str(literal)?;
+819|        }
+820|        Ok(())
+821|    }
+822|
+823|    #[cfg(feature = "phoenix_heex")]
+824|    fn format_heex_inline(&mut self, literal: &str, entering: bool) -> fmt::Result {
+825|        if entering {
+826|            self.write_str(literal)?;
+827|        }
+828|        Ok(())
+829|    }
+830|
+831|    fn format_raw(&mut self, literal: &str, entering: bool) -> fmt::Result {
+832|        if entering {
+833|            self.write_str(literal)?;
+834|        }
+835|        Ok(())
+836|    }
+837|
+838|    fn format_strong(&mut self) -> fmt::Result {
+839|        write!(self, "**")
+840|    }
+841|
+842|    fn format_emph(&mut self, node: Node<'a>) -> fmt::Result {
+843|        let emph_delim = if match node.parent() {
+844|            Some(parent) => matches!(parent.data().value, NodeValue::Emph),
+845|            _ => false,
+846|        } && node.next_sibling().is_none()
+847|            && node.previous_sibling().is_none()
+848|        {
+849|            "_"
+850|        } else {
+851|            "*"
+852|        };
+853|
+854|        self.write_str(emph_delim)?;
+855|        Ok(())
+856|    }
+857|
+858|    fn format_task_item(
+859|        &mut self,
+860|        nti: &NodeTaskItem,
+861|        node: Node<'a>,
+862|        entering: bool,
+863|    ) -> fmt::Result {
+864|        if node
+865|            .parent()
+866|            .map(|p| node_matches!(p, NodeValue::List(_)))
+867|            .unwrap_or_default()
+868|        {
+869|            self.format_item(node, entering)?;
+870|        }
+871|        if entering {
+872|            write!(self, "[{}] ", nti.symbol.unwrap_or(' '))?;
+873|        }
+874|        Ok(())
+875|    }
+876|
+877|    fn format_strikethrough(&mut self) -> fmt::Result {
+878|        write!(self, "~~")?;
+879|        Ok(())
+880|    }
+881|
+882|    fn format_highlight(&mut self) -> fmt::Result {
+883|        write!(self, "==")?;
+884|        Ok(())
+885|    }
+886|
+887|    fn format_superscript(&mut self) -> fmt::Result {
+888|        write!(self, "^")?;
+889|        Ok(())
+890|    }
+891|
+892|    fn format_underline(&mut self) -> fmt::Result {
+893|        write!(self, "__")?;
+894|        Ok(())
+895|    }
+896|
+897|    fn format_subscript(&mut self) -> fmt::Result {
+898|        write!(self, "~")?;
+899|        Ok(())
+900|    }
+901|
+902|    fn format_spoiler(&mut self) -> fmt::Result {
+903|        write!(self, "||")?;
+904|        Ok(())
+905|    }
+906|
+907|    fn format_escaped_tag(&mut self, net: &str) -> fmt::Result {
+908|        self.output(net, false, Escaping::Literal)
+909|    }
+910|
+911|    fn format_link(
+912|        &mut self,
+913|        node: Node<'a>,
+914|        nl: &NodeLink,
+915|        entering: bool,
+916|    ) -> Result<bool, fmt::Error> {
+917|        if is_autolink(node, nl) {
+918|            if entering {
+919|                write!(self, "<{}>", trim_start_match(&nl.url, "mailto:"))?;
+920|                return Ok(false);
+921|            }
+922|        } else if entering {
+923|            write!(self, "[")?;
+924|        } else {
+925|            write!(self, "](")?;
+926|            self.output(&nl.url, false, Escaping::Url)?;
+927|            if !nl.title.is_empty() {
+928|                write!(self, " \"")?;
+929|                self.output(&nl.title, false, Escaping::Title)?;
+930|                write!(self, "\"")?;
+931|            }
+932|            write!(self, ")")?;
+933|        }
+934|
+935|        Ok(true)
+936|    }
+937|
+938|    fn format_wikilink(&mut self, nl: &NodeWikiLink, entering: bool) -> fmt::Result {
+939|        if entering {
+940|            write!(self, "[[")?;
+941|            if self.options.extension.wikilinks() == Some(WikiLinksMode::UrlFirst) {
+942|                self.output(&nl.url, false, Escaping::Url)?;
+943|                write!(self, "|").unwrap();
+944|            }
+945|        } else {
+946|            if self.options.extension.wikilinks() == Some(WikiLinksMode::TitleFirst) {
+947|                write!(self, "|")?;
+948|                self.output(&nl.url, false, Escaping::Url)?;
+949|            }
+950|            write!(self, "]]")?;
+951|        }
+952|
+953|        Ok(())
+954|    }
+955|
+956|    fn format_image(&mut self, nl: &NodeLink, entering: bool) -> fmt::Result {
+957|        if entering {
+958|            write!(self, "![")?;
+959|        } else {
+960|            write!(self, "](")?;
+961|            self.output(&nl.url, false, Escaping::Url)?;
+962|            if !nl.title.is_empty() {
+963|                self.output(" \"", true, Escaping::Literal)?;
+964|                self.output(&nl.title, false, Escaping::Title)?;
+965|                write!(self, "\"")?;
+966|            }
+967|            write!(self, ")")?;
+968|        }
+969|        Ok(())
+970|    }
+971|
+972|    #[cfg(feature = "shortcodes")]
+973|    fn format_shortcode(&mut self, ne: &NodeShortCode, entering: bool) -> fmt::Result {
+974|        if entering {
+975|            write!(self, ":")?;
+976|            self.output(&ne.code, false, Escaping::Literal)?;
+977|            write!(self, ":")?;
+978|        }
+979|        Ok(())
+980|    }
+981|
+982|    fn format_table(&mut self, entering: bool) {
+983|        if entering {
+984|            self.custom_escape = Some(table_escape);
+985|        } else {
+986|            self.custom_escape = None;
+987|        }
+988|        self.blankline();
+989|    }
+990|
+991|    fn format_table_row(&mut self, entering: bool) -> fmt::Result {
+992|        if entering {
+993|            self.cr();
+994|            write!(self, "|")?;
+995|        }
+996|        Ok(())
+997|    }
+998|
+999|    fn format_table_cell(&mut self, node: Node<'a>, entering: bool) -> fmt::Result {
+1000|        if entering {
+1001|            write!(self, " ")?;
+1002|        } else {
+1003|            write!(self, " |")?;
+1004|
+1005|            let row = &node.parent().unwrap().data().value;
+1006|            let in_header = match *row {
+1007|                NodeValue::TableRow(header) => header,
+1008|                _ => panic!(),
+1009|            };
+1010|
+1011|            if in_header && node.next_sibling().is_none() {
+1012|                let table = &node.parent().unwrap().parent().unwrap().data().value;
+1013|                let alignments = match table {
+1014|                    NodeValue::Table(nt) => &nt.alignments,
+1015|                    _ => panic!(),
+1016|                };
+1017|
+1018|                self.cr();
+1019|                write!(self, "|")?;
+1020|                for a in alignments {
+1021|                    write!(
+1022|                        self,
+1023|                        " {} |",
+1024|                        match *a {
+1025|                            TableAlignment::Left => ":--",
+1026|                            TableAlignment::Center => ":-:",
+1027|                            TableAlignment::Right => "--:",
+1028|                            TableAlignment::None => "---",
+1029|                        }
+1030|                    )?;
+1031|                }
+1032|                self.cr();
+1033|            }
+1034|        }
+1035|        Ok(())
+1036|    }
+1037|
+1038|    fn format_footnote_definition(&mut self, name: &str, entering: bool) -> fmt::Result {
+1039|        if entering {
+1040|            self.footnote_ix += 1;
+1041|            writeln!(self, "[^{}]:", name)?;
+1042|            write!(self.prefix, "    ")?;
+1043|        } else {
+1044|            let new_len = self.prefix.len() - 4;
+1045|            self.prefix.truncate(new_len);
+1046|        }
+1047|        Ok(())
+1048|    }
+1049|
+1050|    fn format_footnote_reference(&mut self, r: &str, entering: bool) -> fmt::Result {
+1051|        if entering {
+1052|            self.write_str("[^")?;
+1053|            self.write_str(r)?;
+1054|            self.write_str("]")?;
+1055|        }
+1056|        Ok(())
+1057|    }
+1058|
+1059|    fn format_math(&mut self, math: &NodeMath, entering: bool) -> fmt::Result {
+1060|        if entering {
+1061|            let literal = &math.literal;
+1062|            let start_fence = if math.dollar_math {
+1063|                if math.display_math { "$$" } else { "$" }
+1064|            } else {
+1065|                "$`"
+1066|            };
+1067|
+1068|            let end_fence = if start_fence == "$`" {
+1069|                "`$"
+1070|            } else {
+1071|                start_fence
+1072|            };
+1073|
+1074|            self.output(start_fence, false, Escaping::Literal)?;
+1075|            self.output(literal, true, Escaping::Literal)?;
+1076|            self.output(end_fence, false, Escaping::Literal)?;
+1077|        }
+1078|        Ok(())
+1079|    }
+1080|
+1081|    fn format_alert(&mut self, alert: &NodeAlert, entering: bool) -> fmt::Result {
+1082|        if entering {
+1083|            write!(
+1084|                self,
+1085|                "> [!{}]",
+1086|                alert.alert_type.default_title().to_uppercase()
+1087|            )?;
+1088|            if let Some(ref title) = alert.title {
+1089|                write!(self, " {title}")?;
+1090|            }
+1091|            writeln!(self)?;
+1092|            write!(self, "> ")?;
+1093|            self.begin_content = true;
+1094|            write!(self.prefix, "> ")?;
+1095|        } else {
+1096|            let new_len = self.prefix.len() - 2;
+1097|            self.prefix.truncate(new_len);
+1098|            self.blankline();
+1099|        }
+1100|        Ok(())
+1101|    }
+1102|
+1103|    fn format_subtext(&mut self, entering: bool) -> fmt::Result {
+1104|        if entering {
+1105|            write!(self, "-# ")?;
+1106|            self.begin_content = true;
+1107|            self.no_linebreaks = true;
+1108|        } else {
+1109|            self.no_linebreaks = false;
+1110|            self.blankline();
+1111|        }
+1112|        Ok(())
+1113|    }
+1114|}
+1115|
+1116|fn longest_byte_sequence(buffer: &[u8], ch: u8) -> usize {
+1117|    let mut longest = 0;
+1118|    let mut current = 0;
+1119|    for c in buffer {
+1120|        if *c == ch {
+1121|            current += 1;
+1122|        } else {
+1123|            if current > longest {
+1124|                longest = current;
+1125|            }
+1126|            current = 0;
+1127|        }
+1128|    }
+1129|    if current > longest {
+1130|        longest = current;
+1131|    }
+1132|    longest
+1133|}
+1134|
+1135|fn shortest_unused_sequence(buffer: &[u8], f: u8) -> usize {
+1136|    let mut used = HashSet::<usize>::new();
+1137|    let mut current = 0;
+1138|    for c in buffer {
+1139|        if *c == f {
+1140|            current += 1;
+1141|        } else {
+1142|            if current > 0 {
+1143|                used.insert(current);
+1144|            }
+1145|            current = 0;
+1146|        }
+1147|    }
+1148|
+1149|    if current > 0 {
+1150|        used.insert(current);
+1151|    }
+1152|
+1153|    let mut i = 1;
+1154|    while used.contains(&i) {
+1155|        i += 1;
+1156|    }
+1157|    i
+1158|}
+1159|
+1160|fn is_autolink(node: Node<'_>, nl: &NodeLink) -> bool {
+1161|    if nl.url.is_empty() || scanners::scheme(&nl.url).is_none() {
+1162|        return false;
+1163|    }
+1164|
+1165|    if !nl.title.is_empty() {
+1166|        return false;
+1167|    }
+1168|
+1169|    let link_text = match node.first_child() {
+1170|        None => return false,
+1171|        Some(child) => match child.data().value {
+1172|            NodeValue::Text(ref t) => t.clone(),
+1173|            _ => return false,
+1174|        },
+1175|    };
+1176|
+1177|    trim_start_match(&nl.url, "mailto:") == link_text
+1178|}
+1179|
+1180|fn table_escape(node: Node<'_>, c: char) -> bool {
+1181|    match node.data().value {
+1182|        NodeValue::Table(..) | NodeValue::TableRow(..) | NodeValue::TableCell => false,
+1183|        _ => c == '|',
+1184|    }
+1185|}
+1186|
+1187|fn minimize_commonmark(text: &mut String, original_options: &Options) {
+1188|    let mut options_without = original_options.clone();
+1189|    options_without.render.experimental_minimize_commonmark = false;
+1190|
+1191|    let ixs: Vec<usize> = text
+1192|        .as_bytes()
+1193|        .iter()
+1194|        .enumerate()
+1195|        .filter_map(|(ix, &c)| if c == b'\\' { Some(ix) } else { None })
+1196|        .collect();
+1197|    let original = text.clone();
+1198|
+1199|    let mut adjust = 0;
+1200|    for ix in ixs {
+1201|        text.remove(ix - adjust);
+1202|
+1203|        let arena = Arena::new();
+1204|        let root = crate::parse_document(&arena, text, &options_without);
+1205|
+1206|        let mut out = String::new();
+1207|        format_document(root, &options_without, &mut out).unwrap();
+1208|
+1209|        if original == out {
+1210|            // Removed character is guaranteed to be 1 byte wide, since it's
+1211|            // always '\\'.
+1212|            adjust += 1;
+1213|        } else {
+1214|            text.insert(ix - adjust, '\\');
+1215|        }
+1216|    }
+1217|}
+1218|
+1219|/// Escapes the input, rendering it suitable for inclusion in a CommonMark
+1220|/// document in a place where regular inline parsing is occurring. Note that
+1221|/// this is not minimal --- there will be more escaping backslashes in the
+1222|/// output than is strictly necessary. The rendering will not be affected,
+1223|/// however.
+1224|pub fn escape_inline(text: &str) -> String {
+1225|    let mut result = String::with_capacity(text.len() * 3 / 2);
+1226|
+1227|    for c in text.chars() {
+1228|        if c < '\x20'
+1229|            || c == '*'
+1230|            || c == '_'
+1231|            || c == '['
+1232|            || c == ']'
+1233|            || c == '#'
+1234|            || c == '<'
+1235|            || c == '>'
+1236|            || c == '\\'
+1237|            || c == '`'
+1238|            || c == '!'
+1239|            || c == '&'
+1240|            || c == '!'
+1241|            || c == '-'
+1242|            || c == '+'
+1243|            || c == '='
+1244|            || c == '.'
+1245|            || c == '('
+1246|            || c == ')'
+1247|            || c == '"'
+1248|        {
+1249|            if ispunct(c as u8) {
+1250|                write!(&mut result, "\\{}", c).unwrap();
+1251|            } else {
+1252|                write!(&mut result, "&#{};", c as u8).unwrap();
+1253|            }
+1254|        } else {
+1255|            result.push(c);
+1256|        }
+1257|    }
+1258|
+1259|    result
+1260|}
+1261|
+1262|/// Escapes the input URL, rendering it suitable for inclusion as a [link
+1263|/// destination] per the CommonMark spec.
+1264|///
+1265|/// [link destination]: https://spec.commonmark.org/0.31.2/#link-destination
+1266|pub fn escape_link_destination(url: &str) -> String {
+1267|    let mut result = String::with_capacity(url.len() * 3 / 2);
+1268|
+1269|    result.push('<');
+1270|    for c in url.chars() {
+1271|        match c {
+1272|            '<' | '>' => {
+1273|                result.push('\\');
+1274|                result.push(c);
+1275|            }
+1276|            '\n' => result.push_str("%0A"),
+1277|            '\r' => result.push_str("%0D"),
+1278|            _ => result.push(c),
+1279|        }
+1280|    }
+1281|    result.push('>');
+1282|
+1283|    result
+1284|}

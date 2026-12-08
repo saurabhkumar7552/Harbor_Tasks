@@ -1,0 +1,313 @@
+Read text file `/workspace/repo/src/parser/mod.rs`.
+(329 line(s) above)
+330|                    }
+331|                }
+332|                NodeValue::MultilineBlockQuote(..) => {
+333|                    self.parse_multiline_block_quote_prefix(line, container, ast)?;
+334|                }
+335|                NodeValue::Alert(ref alert) => {
+336|                    if alert.multiline {
+337|                        self.parse_multiline_block_quote_prefix(line, container, ast)?;
+338|                    } else if !self.parse_block_quote_prefix(line) {
+339|                        break;
+340|                    }
+341|                }
+342|                _ => {}
+343|            }
+344|        }
+345|
+346|        Some((all_matched, container))
+347|    }
+348|
+349|    fn find_first_nonspace(&mut self, line: &str) {
+350|        let mut chars_to_tab = TAB_STOP - (self.column % TAB_STOP);
+351|        let bytes = line.as_bytes();
+352|
+353|        if self.first_nonspace <= self.offset {
+354|            self.first_nonspace = self.offset;
+355|            self.first_nonspace_column = self.column;
+356|
+357|            loop {
+358|                match bytes.get(self.first_nonspace) {
+359|                    Some(b' ') => {
+360|                        self.first_nonspace += 1;
+361|                        self.first_nonspace_column += 1;
+362|                        chars_to_tab -= 1;
+363|                        if chars_to_tab == 0 {
+364|                            chars_to_tab = TAB_STOP;
+365|                        }
+366|                    }
+367|                    Some(b'\t') => {
+368|                        self.first_nonspace += 1;
+369|                        self.first_nonspace_column += chars_to_tab;
+370|                        chars_to_tab = TAB_STOP;
+371|                    }
+372|                    _ => break,
+373|                }
+374|            }
+375|        }
+376|
+377|        self.indent = self.first_nonspace_column - self.column;
+378|        self.blank = bytes
+379|            .get(self.first_nonspace)
+380|            .is_none_or(|&b| strings::is_line_end_char(b));
+381|    }
+382|
+383|    fn parse_block_quote_prefix(&mut self, line: &str) -> bool {
+384|        let bytes = line.as_bytes();
+385|        let indent = self.indent;
+386|        if indent <= 3 && bytes.get(self.first_nonspace) == Some(&b'>') && !self.is_greentext(line)
+387|        {
+388|            self.advance_offset(line, indent + 1, true);
+389|
+390|            if byte_matches(bytes, self.offset, strings::is_space_or_tab) {
+391|                self.advance_offset(line, 1, true);
+392|            }
+393|
+394|            return true;
+395|        }
+396|
+397|        false
+398|    }
+399|
+400|    fn is_greentext(&self, line: &str) -> bool {
+401|        if !self.options.extension.greentext {
+402|            return false;
+403|        }
+404|
+405|        !byte_matches(
+406|            line.as_bytes(),
+407|            self.first_nonspace + 1,
+408|            strings::is_space_or_tab,
+409|        )
+410|    }
+411|
+412|    fn parse_node_item_prefix(&mut self, line: &str, container: Node<'a>, nl: &NodeList) -> bool {
+413|        if self.indent >= nl.marker_offset + nl.padding {
+414|            self.advance_offset(line, nl.marker_offset + nl.padding, true);
+415|            true
+416|        } else if self.blank && container.first_child().is_some() {
+417|            let offset = self.first_nonspace - self.offset;
+418|            self.advance_offset(line, offset, false);
+419|            true
+420|        } else {
+421|            false
+422|        }
+423|    }
+424|
+425|    fn parse_description_item_prefix(
+426|        &mut self,
+427|        line: &str,
+428|        container: Node<'a>,
+429|        di: &NodeDescriptionItem,
+430|    ) -> bool {
+431|        if self.indent >= di.marker_offset + di.padding {
+432|            self.advance_offset(line, di.marker_offset + di.padding, true);
+433|            true
+434|        } else if self.blank && container.first_child().is_some() {
+435|            let offset = self.first_nonspace - self.offset;
+436|            self.advance_offset(line, offset, false);
+437|            true
+438|        } else {
+439|            false
+440|        }
+441|    }
+442|
+443|    fn parse_code_block_prefix(
+444|        &mut self,
+445|        line: &str,
+446|        container: Node<'a>,
+447|        ast: &mut Ast,
+448|    ) -> Option<bool> {
+449|        let (fenced, fence_char, fence_length, fence_offset) = match ast.value {
+450|            NodeValue::CodeBlock(ref ncb) => (
+451|                ncb.fenced,
+452|                ncb.fence_char,
+453|                ncb.fence_length,
+454|                ncb.fence_offset,
+455|            ),
+456|            _ => unreachable!(),
+457|        };
+458|
+459|        if !fenced {
+460|            if self.indent >= CODE_INDENT {
+461|                self.advance_offset(line, CODE_INDENT, true);
+462|                return Some(true);
+463|            } else if self.blank {
+464|                let offset = self.first_nonspace - self.offset;
+465|                self.advance_offset(line, offset, false);
+466|                return Some(true);
+467|            }
+468|            return Some(false);
+469|        }
+470|
+471|        let bytes = line.as_bytes();
+472|        let matched = if self.indent <= 3 && bytes.get(self.first_nonspace) == Some(&fence_char) {
+473|            scanners::close_code_fence(&line[self.first_nonspace..]).unwrap_or(0)
+474|        } else {
+475|            0
+476|        };
+477|
+478|        if matched >= fence_length {
+479|            let NodeValue::CodeBlock(ref mut ncb) = ast.value else {
+480|                unreachable!();
+481|            };
+482|            ncb.closed = true;
+483|            self.advance_offset(line, matched, false);
+484|            self.current = self.finalize_borrowed(container, ast).unwrap();
+485|            return None;
+486|        }
+487|
+488|        let mut i = fence_offset;
+489|        while i > 0 && byte_matches(bytes, self.offset, strings::is_space_or_tab) {
+490|            self.advance_offset(line, 1, true);
+491|            i -= 1;
+492|        }
+493|        Some(true)
+494|    }
+495|
+496|    fn parse_html_block_prefix(&self, t: u8) -> bool {
+497|        match t {
+498|            1..=5 => true,
+499|            6 | 7 => !self.blank,
+500|            _ => unreachable!(),
+501|        }
+502|    }
+503|
+504|    fn parse_footnote_definition_block_prefix(&mut self, line: &str) -> bool {
+505|        if self.indent >= 4 {
+506|            self.advance_offset(line, 4, true);
+507|            true
+508|        } else {
+509|            line == "\n" || line == "\r\n"
+510|        }
+511|    }
+512|
+513|    fn parse_multiline_block_quote_prefix(
+514|        &mut self,
+515|        line: &str,
+516|        container: Node<'a>,
+517|        ast: &mut Ast,
+518|    ) -> Option<()> {
+519|        // XXX: refactoring revealed that, unlike parse_code_block_prefix, this
+520|        // function never fails to match without signalling 'should_continue'
+521|        // (which is a `Some(false)` in that function). Is that odd?
+522|
+523|        let (fence_length, fence_offset) = match ast.value {
+524|            NodeValue::MultilineBlockQuote(ref node_value) => {
+525|                (node_value.fence_length, node_value.fence_offset)
+526|            }
+527|            NodeValue::Alert(ref node_value) => (node_value.fence_length, node_value.fence_offset),
+528|            _ => unreachable!(),
+529|        };
+530|
+531|        let bytes = line.as_bytes();
+532|        let matched = if self.indent <= 3 && bytes.get(self.first_nonspace) == Some(&b'>') {
+533|            scanners::close_multiline_block_quote_fence(&line[self.first_nonspace..]).unwrap_or(0)
+534|        } else {
+535|            0
+536|        };
+537|
+538|        if matched >= fence_length {
+539|            self.advance_offset(line, matched, false);
+540|
+541|            // The last child, like an indented codeblock, could be left open.
+542|            // Make sure it's finalized.
+543|            if container.last_child_is_open() {
+544|                let mut child = container.last_child().unwrap();
+545|                // Descend to the deepest-last open child before finalizing it.
+546|                // Stop descending when encountering a `List` node because
+547|                // list structure must be finalized at the item level. This
+548|                // ensures nested open children (e.g. indented code blocks)
+549|                // are closed first while avoiding descending into lists.
+550|                while child.last_child_is_open() && !node_matches!(child, NodeValue::List(..)) {
+551|                    child = child.last_child().unwrap();
+552|                }
+553|                let child_ast = &mut child.data_mut();
+554|
+555|                self.finalize_borrowed(child, child_ast).unwrap();
+556|            }
+557|
+558|            self.fix_zero_end_columns(container);
+559|
+560|            self.current = self.finalize_borrowed(container, ast).unwrap();
+561|            return None;
+562|        }
+563|
+564|        let mut i = fence_offset;
+565|        while i > 0 && byte_matches(bytes, self.offset, strings::is_space_or_tab) {
+566|            self.advance_offset(line, 1, true);
+567|            i -= 1;
+568|        }
+569|        Some(())
+570|    }
+571|
+572|    // Walk the subtree rooted at each child of `container` in post-order
+573|    // and, where a node's end column is zero, attempt to adopt a
+574|    // non-zero end column from its deepest-last descendant; otherwise
+575|    // fall back to the node's start position.
+576|    // Returns a candidate end position for `container` if found.
+577|    fn fix_zero_end_columns(&mut self, container: Node<'a>) -> Option<nodes::LineColumn> {
+578|        // explicit stack for post-order traversal: (node, visited)
+579|        let mut stack: Vec<(Node<'a>, bool)> = Vec::new();
+580|
+581|        for ch in container.children() {
+582|            stack.push((ch, false));
+583|
+584|            while let Some((node, visited)) = stack.pop() {
+585|                if !visited {
+586|                    stack.push((node, true));
+587|                    for c in node.children() {
+588|                        stack.push((c, false));
+589|                    }
+590|                } else {
+591|                    let end_col = node.data().sourcepos.end.column;
+592|                    if end_col == 0 {
+593|                        if let Some(mut last_desc) = node.last_child() {
+594|                            while let Some(ld) = last_desc.last_child() {
+595|                                last_desc = ld;
+596|                            }
+597|                            let pos = last_desc.data().sourcepos.end;
+598|                            if pos.column != 0 {
+599|                                node.data_mut().sourcepos.end = pos;
+600|                                continue;
+601|                            }
+602|                        }
+603|                        // fallback to start position (better than column 0)
+604|                        let mut ast = node.data_mut();
+605|                        ast.sourcepos.end = ast.sourcepos.start;
+606|                    }
+607|                }
+608|            }
+609|        }
+610|
+611|        // Compute a candidate end position for the container by looking at
+612|        // its last child. Return it only if it has a non-zero column; the
+613|        // caller can fall back to the container's start position if desired.
+614|        //
+615|        // We originally looked at the deepest-last descendant, but there
+616|        // may be intermediate containers that are larger than it, which we
+617|        // should use instead. If looking just at the last child isn't
+618|        // enough in some circumstances, we should consider using the widest
+619|        // of the last descendants.
+620|        if let Some(last_desc) = container.last_child() {
+621|            let last_end = last_desc.data().sourcepos.end;
+622|            if last_end.column != 0 {
+623|                return Some(last_end);
+624|            }
+625|        }
+626|        None
+627|    }
+628|
+629|    /////////////////////
+630|    // Open new blocks //
+631|    /////////////////////
+632|
+633|    fn open_new_blocks(&mut self, container: &mut Node<'a>, line: &str, all_matched: bool) {
+634|        let mut maybe_lazy = node_matches!(self.current, NodeValue::Paragraph);
+635|        let mut depth = 0;
+636|
+637|        while !node_matches!(
+638|            container,
+639|            NodeValue::CodeBlock(..) | NodeValue::HtmlBlock(..)
+(more lines below)
