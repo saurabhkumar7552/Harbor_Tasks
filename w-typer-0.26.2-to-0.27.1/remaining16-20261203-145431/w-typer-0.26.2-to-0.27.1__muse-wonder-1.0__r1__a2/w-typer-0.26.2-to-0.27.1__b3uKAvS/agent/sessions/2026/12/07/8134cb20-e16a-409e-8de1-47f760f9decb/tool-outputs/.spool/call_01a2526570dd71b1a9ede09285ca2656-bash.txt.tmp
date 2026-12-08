@@ -1,0 +1,62 @@
+['PacifyFlushWrapper', 'TextIOWrapper', 'app', 'test_app_dir_force_posix', 'test_app_dir_windows_fallback', 'test_jupyter_wrapped_stream', 'test_pacify_flush_wrapper']
+            self._pos += len(chunk)
+            return chunk
+
+    binary_stdin = BinaryStdinNoRead1(b"hello")
+    monkeypatch.setattr(sys, "stdin", binary_stdin)
+    text_stream = typer.get_text_stream("stdin", encoding="utf-8", errors=None)
+    assert text_stream._stream.read1(4) == b"hell"
+
+
+def test_binary_stream(monkeypatch) -> None:
+    binary_stdin = BytesIO(b"hello")
+    binary_stdout = BytesIO()
+    monkeypatch.setattr(sys, "stdin", binary_stdin)
+    monkeypatch.setattr(sys, "stdout", binary_stdout)
+
+    assert typer.get_binary_stream("stdin") is binary_stdin
+    assert typer.get_binary_stream("stdout") is binary_stdout
+
+
+def test_binary_stream_raises(monkeypatch) -> None:
+    class TextOnlyStdin:
+        def read(self, n: int = -1) -> str:
+            return "hello"
+
+    monkeypatch.setattr(sys, "stdin", TextOnlyStdin())
+    with pytest.raises(RuntimeError, match="Was not able to determine binary stream"):
+        typer.get_binary_stream("stdin")
+
+
+def test_stream_unknown() -> None:
+    with pytest.raises(TypeError, match="Unknown standard stream 'Plumbus'"):
+        typer.get_binary_stream("Plumbus")  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="Unknown standard stream 'Fleeb'"):
+        typer.get_text_stream("Fleeb")  # type: ignore[arg-type]
+
+
+def test_format_filename() -> None:
+    filename = b"folder/subdir/demo.txt"
+    assert typer.format_filename(filename, shorten=True) == "demo.txt"
+
+
+def test_file_error(monkeypatch, tmp_path: Path) -> None:
+    file_path = tmp_path / "cannot-open.txt"
+
+    def fake_open(path, *args, **kwargs):
+        if Path(path) == file_path:
+            raise OSError()
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    result = runner.invoke(app, ["write-text", f"--file-out={file_path}"])
+    assert result.exit_code == 1
+    assert "Could not open file" in result.output
+    assert "cannot-open.txt" in result.output
+    assert "unknown error" in result.output
+
+
+@needs_windows
+def test_app_dir_windows_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:

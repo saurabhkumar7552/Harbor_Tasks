@@ -1,0 +1,1129 @@
+# Extracted and modified from https://github.com/ewels/rich-click
+
+import inspect
+import io
+from collections import defaultdict
+from collections.abc import Iterable
+from gettext import gettext as _
+from os import getenv
+from typing import Any, Literal
+
+from rich import box
+from rich.align import Align
+from rich.columns import Columns
+from rich.console import Console, RenderableType, group
+from rich.emoji import Emoji
+from rich.highlighter import RegexHighlighter
+from rich.markdown import Markdown
+from rich.markup import escape
+from rich.padding import Padding
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+from rich.theme import Theme
+from rich.traceback import Traceback
+from typer.models import DeveloperExceptionConfig
+
+from . import _click
+from ._click import types
+from .core import TyperArgument, TyperGroup, TyperOption
+
+# Default styles
+STYLE_OPTION = "bold cyan"
+STYLE_SWITCH = "bold green"
+STYLE_NEGATIVE_OPTION = "bold magenta"
+STYLE_NEGATIVE_SWITCH = "bold red"
+STYLE_METAVAR = "bold yellow"
+STYLE_METAVAR_SEPARATOR = "dim"
+STYLE_USAGE = "yellow"
+STYLE_USAGE_COMMAND = "bold"
+STYLE_DEPRECATED = "red"
+STYLE_DEPRECATED_COMMAND = "dim"
+STYLE_HELPTEXT_FIRST_LINE = ""
+STYLE_HELPTEXT = "dim"
+STYLE_OPTION_HELP = ""
+STYLE_OPTION_DEFAULT = "dim"
+STYLE_OPTION_ENVVAR = "dim yellow"
+STYLE_REQUIRED_SHORT = "red"
+STYLE_REQUIRED_LONG = "dim red"
+STYLE_OPTIONS_PANEL_BORDER = "dim"
+ALIGN_OPTIONS_PANEL: Literal["left", "center", "right"] = "left"
+STYLE_OPTIONS_TABLE_SHOW_LINES = False
+STYLE_OPTIONS_TABLE_LEADING = 0
+STYLE_OPTIONS_TABLE_PAD_EDGE = False
+STYLE_OPTIONS_TABLE_PADDING = (0, 1)
+STYLE_OPTIONS_TABLE_BOX = ""
+STYLE_OPTIONS_TABLE_ROW_STYLES = None
+STYLE_OPTIONS_TABLE_BORDER_STYLE = None
+STYLE_COMMANDS_PANEL_BORDER = "dim"
+ALIGN_COMMANDS_PANEL: Literal["left", "center", "right"] = "left"
+STYLE_COMMANDS_TABLE_SHOW_LINES = False
+STYLE_COMMANDS_TABLE_LEADING = 0
+STYLE_COMMANDS_TABLE_PAD_EDGE = False
+STYLE_COMMANDS_TABLE_PADDING = (0, 1)
+STYLE_COMMANDS_TABLE_BOX = ""
+STYLE_COMMANDS_TABLE_ROW_STYLES = None
+STYLE_COMMANDS_TABLE_BORDER_STYLE = None
+STYLE_COMMANDS_TABLE_FIRST_COLUMN = "bold cyan"
+STYLE_ERRORS_PANEL_BORDER = "red"
+ALIGN_ERRORS_PANEL: Literal["left", "center", "right"] = "left"
+STYLE_ERRORS_SUGGESTION = "dim"
+STYLE_ABORTED = "red"
+_TERMINAL_WIDTH = getenv("TERMINAL_WIDTH")
+MAX_WIDTH = int(_TERMINAL_WIDTH) if _TERMINAL_WIDTH else None
+COLOR_SYSTEM: Literal["auto", "standard", "256", "truecolor", "windows"] | None = (
+    "auto"  # Set to None to disable colors
+)
+_TYPER_FORCE_DISABLE_TERMINAL = getenv("_TYPER_FORCE_DISABLE_TERMINAL")
+FORCE_TERMINAL = (
+    True
+    if getenv("GITHUB_ACTIONS") or getenv("FORCE_COLOR") or getenv("PY_COLORS")
+    else None
+)
+if _TYPER_FORCE_DISABLE_TERMINAL:
+    FORCE_TERMINAL = False
+
+# Fixed strings
+DEPRECATED_STRING = _("(deprecated) ")
+DEFAULT_STRING = _("[default: {}]")
+ENVVAR_STRING = _("[env var: {}]")
+REQUIRED_SHORT_STRING = "*"
+REQUIRED_LONG_STRING = _("[required]")
+RANGE_STRING = " [{}]"
+ARGUMENTS_PANEL_TITLE = _("Arguments")
+OPTIONS_PANEL_TITLE = _("Options")
+COMMANDS_PANEL_TITLE = _("Commands")
+ERRORS_PANEL_TITLE = _("Error")
+ABORTED_TEXT = _("Aborted.")
+RICH_HELP = _("Try [blue]'{command_path} {help_option}'[/] for help.")
+
+MARKUP_MODE_MARKDOWN = "markdown"
+MARKUP_MODE_RICH = "rich"
+_RICH_HELP_PANEL_NAME = "rich_help_panel"
+ANSI_PREFIX = "\033["
+
+MarkupModeStrict = Literal["markdown", "rich"]
+
+
+# Rich regex highlighter
+class OptionHighlighter(RegexHighlighter):
+    """Highlights our special options."""
+
+    highlights = [
+        r"(^|\W)(?P<switch>\-\w+)(?![a-zA-Z0-9])",
+        r"(^|\W)(?P<option>\-\-[\w\-]+)(?![a-zA-Z0-9])",
+        r"(?P<metavar>\<[^\>]+\>)",
+        r"(?P<usage>Usage: )",
+    ]
+
+
+class NegativeOptionHighlighter(RegexHighlighter):
+    highlights = [
+        r"(^|\W)(?P<negative_switch>\-\w+)(?![a-zA-Z0-9])",
+        r"(^|\W)(?P<negative_option>\-\-[\w\-]+)(?![a-zA-Z0-9])",
+    ]
+
+
+# Highlighter to make [ | ] and <> dim
+class MetavarHighlighter(RegexHighlighter):
+    highlights = [
+        r"^(?P<metavar_sep>(\[|<))",
+        r"(?P<metavar_sep>\|)",
+        r"(?P<metavar_sep>(\]|>))(\.\.\.)?$",
+    ]
+
+
+highlighter = OptionHighlighter()
+negative_highlighter = NegativeOptionHighlighter()
+metavar_highlighter = MetavarHighlighter()
+
+
+def _has_ansi_character(text: str) -> bool:
+    return ANSI_PREFIX in text
+
+
+def _get_rich_console(stderr: bool = False) -> Console:
+    return Console(
+        theme=Theme(
+            {
+                "option": STYLE_OPTION,
+                "switch": STYLE_SWITCH,
+                "negative_option": STYLE_NEGATIVE_OPTION,
+                "negative_switch": STYLE_NEGATIVE_SWITCH,
+                "metavar": STYLE_METAVAR,
+                "metavar_sep": STYLE_METAVAR_SEPARATOR,
+                "usage": STYLE_USAGE,
+            },
+        ),
+        highlighter=highlighter,
+        color_system=COLOR_SYSTEM,
+        force_terminal=FORCE_TERMINAL,
+        width=MAX_WIDTH,
+        stderr=stderr,
+    )
+
+
+def _make_rich_text(
+    *, text: str, style: str = "", markup_mode: MarkupModeStrict
+) -> Markdown | Text:
+    """Take a string, remove indentations, and return styled text.
+
+    If `markup_mode` is `"rich"`, the text is parsed for Rich markup strings.
+    If `markup_mode` is `"markdown"`, parse as Markdown.
+    """
+    # Remove indentations from input text
+    text = inspect.cleandoc(text)
+    if markup_mode == MARKUP_MODE_MARKDOWN:
+        text = Emoji.replace(text)
+        return Markdown(text, style=style)
+    else:
+        assert markup_mode == MARKUP_MODE_RICH
+        if _has_ansi_character(text):
+            return highlighter(Text.from_ansi(text, style=style))
+        else:
+            return highlighter(Text.from_markup(text, style=style))
+
+
+@group()
+def _get_help_text(
+    *,
+    obj: _click.Command | TyperGroup,
+    markup_mode: MarkupModeStrict,
+) -> Iterable[Markdown | Text]:
+    """Build primary help text for a click command or group.
+
+    Returns the prose help text for a command or group, rendered either as a
+    Rich Text object or as Markdown.
+    If the command is marked as deprecated, the deprecated string will be prepended.
+    """
+    # Prepend deprecated status
+    if obj.deprecated:
+        yield Text(DEPRECATED_STRING, style=STYLE_DEPRECATED)
+
+    # Fetch and dedent the help text
+    help_text = inspect.cleandoc(obj.help or "")
+
+    # Trim off anything that comes after \f on its own line
+    help_text = help_text.partition("\f")[0]
+
+    # Get the first paragraph
+    first_line, *remaining_paragraphs = help_text.split("\n\n")
+
+    # Remove single linebreaks
+    if markup_mode != MARKUP_MODE_MARKDOWN and not first_line.startswith("\b"):
+        first_line = first_line.replace("\n", " ")
+    yield _make_rich_text(
+        text=first_line.strip(),
+        style=STYLE_HELPTEXT_FIRST_LINE,
+        markup_mode=markup_mode,
+    )
+
+    # Get remaining lines, remove single line breaks and format as dim
+    if remaining_paragraphs:
+        # Add a newline inbetween the header and the remaining paragraphs
+        yield Text("")
+        # Join with double linebreaks for markdown and Rich markup
+        remaining_lines = "\n\n".join(remaining_paragraphs)
+
+        yield _make_rich_text(
+            text=remaining_lines,
+            style=STYLE_HELPTEXT,
+            markup_mode=markup_mode,
+        )
+
+
+def _get_parameter_help(
+    *,
+    param: TyperOption | TyperArgument | _click.Parameter,
+    ctx: _click.Context,
+    markup_mode: MarkupModeStrict,
+) -> Columns:
+    """Build primary help text for a click option or argument.
+
+    Returns the prose help text for an option or argument, rendered either
+    as a Rich Text object or as Markdown.
+    Additional elements are appended to show the default and required status if
+    applicable.
+    """
+    # import here to avoid cyclic imports
+    from .core import TyperArgument, TyperOption
+
+    items: list[Text | Markdown] = []
+
+    # Get the environment variable first
+
+    envvar = getattr(param, "envvar", None)
+    var_str = ""
+    # https://github.com/pallets/click/blob/0aec1168ac591e159baf6f61026d6ae322c53aaf/src/click/core.py#L2720-L2726
+    if envvar is None:
+        if (
+            getattr(param, "allow_from_autoenv", None)
+            and getattr(ctx, "auto_envvar_prefix", None) is not None
+            and param.name is not None
+        ):
+            envvar = f"{ctx.auto_envvar_prefix}_{param.name.upper()}"
+    if envvar is not None:
+        var_str = (
+            envvar if isinstance(envvar, str) else ", ".join(str(d) for d in envvar)
+        )
+
+    # Main help text
+    help_value: str | None = getattr(param, "help", None)
+    if help_value:
+        paragraphs = help_value.split("\n\n")
+        # Remove single linebreaks
+        if markup_mode != MARKUP_MODE_MARKDOWN:
+            paragraphs = [
+                x.replace("\n", " ").strip()
+                if not x.startswith("\b")
+                else "{}\n".format(x.strip("\b\n"))
+                for x in paragraphs
+            ]
+        items.append(
+            _make_rich_text(
+                text="\n".join(paragraphs).strip(),
+                style=STYLE_OPTION_HELP,
+                markup_mode=markup_mode,
+            )
+        )
+
+    # Environment variable AFTER help text
+    if envvar and getattr(param, "show_envvar", None):
+        items.append(Text(ENVVAR_STRING.format(var_str), style=STYLE_OPTION_ENVVAR))
+
+    # Default value
+    # This uses Typer's specific param._get_default_string
+    if isinstance(param, (TyperOption, TyperArgument)):
+        default_value = param._extract_default_help_str(ctx=ctx)
+        show_default_is_str = isinstance(param.show_default, str)
+        if show_default_is_str or (
+            default_value is not None and (param.show_default or ctx.show_default)
+        ):
+            default_str = param._get_default_string(
+                ctx=ctx,
+                show_default_is_str=show_default_is_str,
+                default_value=default_value,
+            )
+            if default_str:
+                items.append(
+                    Text(
+                        DEFAULT_STRING.format(default_str),
+                        style=STYLE_OPTION_DEFAULT,
+                    )
+                )
+
+    # Required?
+    if param.required:
+        items.append(Text(REQUIRED_LONG_STRING, style=STYLE_REQUIRED_LONG))
+
+    # Use Columns - this allows us to group different renderable types
+    # (Text, Markdown) onto a single line.
+    return Columns(items)
+
+
+def _make_command_help(
+    *,
+    help_text: str,
+    markup_mode: MarkupModeStrict,
+) -> Text | Markdown:
+    """Build cli help text for a click group command.
+
+    That is, when calling help on groups with multiple subcommands
+    (not the main help text when calling the subcommand help).
+
+    Returns the first paragraph of help text for a command, rendered either as a
+    Rich Text object or as Markdown.
+    Ignores single newlines as paragraph markers, looks for double only.
+    """
+    paragraphs = inspect.cleandoc(help_text).split("\n\n")
+    # Remove single linebreaks
+    if markup_mode != MARKUP_MODE_RICH and not paragraphs[0].startswith("\b"):
+        paragraphs[0] = paragraphs[0].replace("\n", " ")
+    elif paragraphs[0].startswith("\b"):
+        paragraphs[0] = paragraphs[0].replace("\b\n", "")
+    return _make_rich_text(
+        text=paragraphs[0].strip(),
+        style=STYLE_OPTION_HELP,
+        markup_mode=markup_mode,
+    )
+
+
+def _print_options_panel(
+    *,
+    name: str,
+    params: list[TyperOption] | list[TyperArgument],
+    ctx: _click.Context,
+    markup_mode: MarkupModeStrict,
+    console: Console,
+) -> None:
+    options_rows: list[list[RenderableType]] = []
+    required_rows: list[str | Text] = []
+    for param in params:
+        # Short and long form
+        opt_long_strs = []
+        opt_short_strs = []
+        secondary_opt_long_strs = []
+        secondary_opt_short_strs = []
+        for opt_str in param.opts:
+            if "--" in opt_str:
+                opt_long_strs.append(opt_str)
+            else:
+                opt_short_strs.append(opt_str)
+        for opt_str in param.secondary_opts:
+            if "--" in opt_str:
+                secondary_opt_long_strs.append(opt_str)
+            else:
+                secondary_opt_short_strs.append(opt_str)
+
+        # Column for a metavar, if we have one
+        metavar = Text(style=STYLE_METAVAR, overflow="fold")
+        metavar_str = param.make_metavar(ctx=ctx)
+        # Do it ourselves if this is a positional argument
+        if (
+            isinstance(param, TyperArgument)
+            and param.name
+            and metavar_str == param.name.upper()
+        ):
+            metavar_str = param.type.name.upper()
+
+        # Skip booleans and choices (handled above)
+        if metavar_str != "BOOLEAN":
+            metavar.append(metavar_str)
+
+        # Range - from
+        # https://github.com/pallets/click/blob/c63c70dabd3f86ca68678b4f00951f78f52d0270/src/click/core.py#L2698-L2706  # noqa: E501
+        # skip count with default range type
+        if (
+            isinstance(param.type, types._NumberRangeBase)
+            and isinstance(param, TyperOption)
+            and not (param.count and param.type.min == 0 and param.type.max is None)
+        ):
+            range_str = param.type._describe_range()
+            if range_str:
+                metavar.append(RANGE_STRING.format(range_str))
+
+        # Required asterisk
+        required: str | Text = ""
+        if param.required:
+            required = Text(REQUIRED_SHORT_STRING, style=STYLE_REQUIRED_SHORT)
+
+        required_rows.append(required)
+        options_rows.append(
+            [
+                highlighter(",".join(opt_long_strs)),
+                highlighter(",".join(opt_short_strs)),
+                negative_highlighter(",".join(secondary_opt_long_strs)),
+                negative_highlighter(",".join(secondary_opt_short_strs)),
+                metavar_highlighter(metavar),
+                _get_parameter_help(
+                    param=param,
+                    ctx=ctx,
+                    markup_mode=markup_mode,
+                ),
+            ]
+        )
+    rows_with_required: list[list[RenderableType]] = []
+    if any(required_rows):
+        for required, row in zip(required_rows, options_rows, strict=True):
+            rows_with_required.append([required, *row])
+    else:
+        rows_with_required = options_rows
+    if options_rows:
+        t_styles: dict[str, Any] = {
+            "show_lines": STYLE_OPTIONS_TABLE_SHOW_LINES,
+            "leading": STYLE_OPTIONS_TABLE_LEADING,
+            "box": STYLE_OPTIONS_TABLE_BOX,
+            "border_style": STYLE_OPTIONS_TABLE_BORDER_STYLE,
+            "row_styles": STYLE_OPTIONS_TABLE_ROW_STYLES,
+            "pad_edge": STYLE_OPTIONS_TABLE_PAD_EDGE,
+            "padding": STYLE_OPTIONS_TABLE_PADDING,
+        }
+        box_style = getattr(box, t_styles.pop("box"), None)
+
+        options_table = Table(
+            highlight=True,
+            show_header=False,
+            expand=True,
+            box=box_style,
+            **t_styles,
+        )
+        for row in rows_with_required:
+            options_table.add_row(*row)
+        console.print(
+            Panel(
+                options_table,
+                border_style=STYLE_OPTIONS_PANEL_BORDER,
+                title=name,
+                title_align=ALIGN_OPTIONS_PANEL,
+            )
+        )
+
+
+def _print_commands_panel(
+    *,
+    name: str,
+    commands: list[_click.Command],
+    markup_mode: MarkupModeStrict,
+    console: Console,
+    cmd_len: int,
+) -> None:
+    t_styles: dict[str, Any] = {
+        "show_lines": STYLE_COMMANDS_TABLE_SHOW_LINES,
+        "leading": STYLE_COMMANDS_TABLE_LEADING,
+        "box": STYLE_COMMANDS_TABLE_BOX,
+        "border_style": STYLE_COMMANDS_TABLE_BORDER_STYLE,
+        "row_styles": STYLE_COMMANDS_TABLE_ROW_STYLES,
+        "pad_edge": STYLE_COMMANDS_TABLE_PAD_EDGE,
+        "padding": STYLE_COMMANDS_TABLE_PADDING,
+    }
+    box_style = getattr(box, t_styles.pop("box"), None)
+
+    commands_table = Table(
+        highlight=False,
+        show_header=False,
+        expand=True,
+        box=box_style,
+        **t_styles,
+    )
+    # Define formatting in first column, as commands don't match highlighter
+    # regex
+    commands_table.add_column(
+        style=STYLE_COMMANDS_TABLE_FIRST_COLUMN,
+        no_wrap=True,
+        width=cmd_len,
+    )
+
+    # A big ratio makes the description column be greedy and take all the space
+    # available instead of allowing the command column to grow and misalign with
+    # other panels.
+    commands_table.add_column("Description", justify="left", no_wrap=False, ratio=10)
+    rows: list[list[RenderableType | None]] = []
+    deprecated_rows: list[RenderableType | None] = []
+    for command in commands:
+        helptext = command.short_help or command.help or ""
+        command_name = command.name or ""
+        if command.deprecated:
+            command_name_text = Text(f"{command_name}", style=STYLE_DEPRECATED_COMMAND)
+            deprecated_rows.append(Text(DEPRECATED_STRING, style=STYLE_DEPRECATED))
+        else:
+            command_name_text = Text(command_name)
+            deprecated_rows.append(None)
+        rows.append(
+            [
+                command_name_text,
+                _make_command_help(
+                    help_text=helptext,
+                    markup_mode=markup_mode,
+                ),
+            ]
+        )
+    rows_with_deprecated = rows
+    if any(deprecated_rows):
+        rows_with_deprecated = []
+        for row, deprecated_text in zip(rows, deprecated_rows, strict=True):
+            rows_with_deprecated.append([*row, deprecated_text])
+    for row in rows_with_deprecated:
+        commands_table.add_row(*row)
+    if commands_table.row_count:
+        console.print(
+            Panel(
+                commands_table,
+                border_style=STYLE_COMMANDS_PANEL_BORDER,
+                title=name,
+                title_align=ALIGN_COMMANDS_PANEL,
+            )
+        )
+
+
+def rich_format_help(
+    *,
+    obj: _click.Command | TyperGroup,
+    ctx: _click.Context,
+    markup_mode: MarkupModeStrict,
+) -> None:
+    """Print nicely formatted help text using rich.
+
+    Based on original code from rich-cli, by @willmcgugan.
+    https://github.com/Textualize/rich-cli/blob/8a2767c7a340715fc6fbf4930ace717b9b2fc5e5/src/rich_cli/__main__.py#L162-L236
+
+    Replacement for the click function format_help().
+    Takes a command or group and builds the help text output.
+    """
+    console = _get_rich_console()
+
+    # Print usage
+    console.print(
+        Padding(highlighter(obj.get_usage(ctx)), 1), style=STYLE_USAGE_COMMAND
+    )
+
+    # Print command / group help if we have some
+    if obj.help:
+        # Print with some padding
+        console.print(
+            Padding(
+                Align(
+                    _get_help_text(
+                        obj=obj,
+                        markup_mode=markup_mode,
+                    ),
+                    pad=False,
+                ),
+                (0, 1, 1, 1),
+            )
+        )
+    panel_to_arguments: defaultdict[str, list[TyperArgument]] = defaultdict(list)
+    panel_to_options: defaultdict[str, list[TyperOption]] = defaultdict(list)
+    for param in obj.get_params(ctx):
+        # Skip if option is hidden
+        if getattr(param, "hidden", False):
+            continue
+        if isinstance(param, TyperArgument):
+            panel_name = (
+                getattr(param, _RICH_HELP_PANEL_NAME, None) or ARGUMENTS_PANEL_TITLE
+            )
+            panel_to_arguments[panel_name].append(param)
+        elif isinstance(param, TyperOption):
+            panel_name = (
+                getattr(param, _RICH_HELP_PANEL_NAME, None) or OPTIONS_PANEL_TITLE
+            )
+            panel_to_options[panel_name].append(param)
+    default_arguments = panel_to_arguments.get(ARGUMENTS_PANEL_TITLE, [])
+    _print_options_panel(
+        name=ARGUMENTS_PANEL_TITLE,
+        params=default_arguments,
+        ctx=ctx,
+        markup_mode=markup_mode,
+        console=console,
+    )
+    for panel_name, arguments in panel_to_arguments.items():
+        if panel_name == ARGUMENTS_PANEL_TITLE:
+            # Already printed above
+            continue
+        _print_options_panel(
+            name=panel_name,
+            params=arguments,
+            ctx=ctx,
+            markup_mode=markup_mode,
+            console=console,
+        )
+    default_options = panel_to_options.get(OPTIONS_PANEL_TITLE, [])
+    _print_options_panel(
+        name=OPTIONS_PANEL_TITLE,
+        params=default_options,
+        ctx=ctx,
+        markup_mode=markup_mode,
+        console=console,
+    )
+    for panel_name, options in panel_to_options.items():
+        if panel_name == OPTIONS_PANEL_TITLE:
+            # Already printed above
+            continue
+        _print_options_panel(
+            name=panel_name,
+            params=options,
+            ctx=ctx,
+            markup_mode=markup_mode,
+            console=console,
+        )
+
+    if isinstance(obj, TyperGroup):
+        panel_to_commands: defaultdict[str, list[_click.Command]] = defaultdict(list)
+        for command_name in obj.list_commands(ctx):
+            command = obj.get_command(ctx, command_name)
+            if command and not command.hidden:
+                panel_name = (
+                    getattr(command, _RICH_HELP_PANEL_NAME, None)
+                    or COMMANDS_PANEL_TITLE
+                )
+                panel_to_commands[panel_name].append(command)
+
+        # Identify the longest command name in all panels
+        max_cmd_len = max(
+            [
+                len(command.name or "")
+                for commands in panel_to_commands.values()
+                for command in commands
+            ],
+            default=0,
+        )
+
+        # Print each command group panel
+        default_commands = panel_to_commands.get(COMMANDS_PANEL_TITLE, [])
+        _print_commands_panel(
+            name=COMMANDS_PANEL_TITLE,
+            commands=default_commands,
+            markup_mode=markup_mode,
+            console=console,
+            cmd_len=max_cmd_len,
+        )
+        for panel_name, commands in panel_to_commands.items():
+            if panel_name == COMMANDS_PANEL_TITLE:
+                # Already printed above
+                continue
+            _print_commands_panel(
+                name=panel_name,
+                commands=commands,
+                markup_mode=markup_mode,
+                console=console,
+                cmd_len=max_cmd_len,
+            )
+
+    # Epilogue if we have it
+    if obj.epilog:
+        # Remove single linebreaks, replace double with single
+        lines = obj.epilog.split("\n\n")
+        epilogue = "\n".join([x.replace("\n", " ").strip() for x in lines])
+        epilogue_text = _make_rich_text(text=epilogue, markup_mode=markup_mode)
+        console.print(Padding(Align(epilogue_text, pad=False), 1))
+
+
+def rich_format_error(self: _click.ClickException) -> None:
+    """Print richly formatted click errors.
+
+    Called by custom exception handler to print richly formatted click errors.
+    Mimics original _click.ClickException.echo() function but with rich formatting.
+    """
+    # Don't do anything when it's a NoArgsIsHelpError (without importing it, cf. #1278)
+    if self.__class__.__name__ == "NoArgsIsHelpError":
+        return
+
+    console = _get_rich_console(stderr=True)
+    ctx: _click.Context | None = getattr(self, "ctx", None)
+    if ctx is not None:
+        console.print(ctx.get_usage())
+
+    if ctx is not None and ctx.command.get_help_option(ctx) is not None:
+        console.print(
+            RICH_HELP.format(
+                command_path=ctx.command_path, help_option=ctx.help_option_names[0]
+            ),
+            style=STYLE_ERRORS_SUGGESTION,
+        )
+
+    console.print(
+        Panel(
+            highlighter(self.format_message()),
+            border_style=STYLE_ERRORS_PANEL_BORDER,
+            title=ERRORS_PANEL_TITLE,
+            title_align=ALIGN_ERRORS_PANEL,
+        )
+    )
+
+
+def rich_abort_error() -> None:
+    """Print richly formatted abort error."""
+    console = _get_rich_console(stderr=True)
+    console.print(ABORTED_TEXT, style=STYLE_ABORTED)
+
+
+def escape_before_html_export(input_text: str) -> str:
+    """Ensure that the input string can be used for HTML export."""
+    return escape(input_text).strip()
+
+
+def rich_to_html(input_text: str) -> str:
+    """Print the HTML version of a rich-formatted input string.
+
+    This function does not provide a full HTML page, but can be used to insert
+    HTML-formatted text spans into a markdown file.
+    """
+    console = Console(record=True, highlight=False, file=io.StringIO())
+
+    console.print(input_text, overflow="ignore", crop=False)
+
+    return console.export_html(inline_styles=True, code_format="{code}").strip()
+
+
+def rich_render_text(text: str) -> str:
+    """Remove rich tags and render a pure text representation"""
+    console = _get_rich_console()
+    return "".join(segment.text for segment in console.render(text)).rstrip("\n")
+
+
+def get_traceback(
+    exc: BaseException,
+    exception_config: DeveloperExceptionConfig,
+    internal_dir_names: list[str],
+) -> Traceback:
+    rich_tb = Traceback.from_exception(
+        type(exc),
+        exc,
+        exc.__traceback__,
+        show_locals=exception_config.pretty_exceptions_show_locals,
+        suppress=internal_dir_names,
+        width=MAX_WIDTH,
+        code_width=None,
+        word_wrap=True,
+    )
+    return rich_tb
+from collections.abc import Sequence
+from typing import IO, TYPE_CHECKING, Any, Union
+
+from ._compat import get_text_stderr
+from .globals import resolve_color_default
+from .utils import echo, format_filename
+
+if TYPE_CHECKING:
+    from .core import Command, Context, Parameter
+
+
+def _join_param_hints(param_hint: Sequence[str] | str | None) -> str | None:
+    if param_hint is not None and not isinstance(param_hint, str):
+        return " / ".join(repr(x) for x in param_hint)
+
+    return param_hint
+
+
+class ClickException(Exception):
+    """An exception that Click can handle and show to the user."""
+
+    exit_code = 1
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        # The context will be removed by the time we print the message, so cache
+        # the color settings here to be used later on (in `show`)
+        self.show_color: bool | None = resolve_color_default()
+        self.message = message
+
+    def format_message(self) -> str:
+        return self.message
+
+    def __str__(self) -> str:
+        return self.message
+
+    def show(self, file: IO[Any] | None = None) -> None:
+        if file is None:
+            file = get_text_stderr()
+
+        echo(
+            f"Error: {self.format_message()}",
+            file=file,
+            color=self.show_color,
+        )
+
+
+class UsageError(ClickException):
+    """An internal exception that signals a usage error.  This typically
+    aborts any further handling.
+    """
+
+    exit_code = 2
+
+    def __init__(self, message: str, ctx: Union["Context", None] = None) -> None:
+        super().__init__(message)
+        self.ctx = ctx
+        self.cmd: Command | None = self.ctx.command if self.ctx else None
+
+    def show(self, file: IO[Any] | None = None) -> None:
+        if file is None:
+            file = get_text_stderr()
+        color = None
+        hint = ""
+        if (
+            self.ctx is not None
+            and self.ctx.command.get_help_option(self.ctx) is not None
+        ):
+            command = self.ctx.command_path
+            option = self.ctx.help_option_names[0]
+            hint = f"Try '{command} {option}' for help.\n"
+        if self.ctx is not None:
+            color = self.ctx.color
+            echo(f"{self.ctx.get_usage()}\n{hint}", file=file, color=color)
+        echo(
+            f"Error: {self.format_message()}",
+            file=file,
+            color=color,
+        )
+
+
+class BadParameter(UsageError):
+    """An exception that formats out a standardized error message for a
+    bad parameter.  This is useful when thrown from a callback or type as
+    Click will attach contextual information to it (for instance, which
+    parameter it is).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        ctx: Union["Context", None] = None,
+        param: Union["Parameter", None] = None,
+        param_hint: Sequence[str] | str | None = None,
+    ) -> None:
+        super().__init__(message, ctx)
+        self.param = param
+        self.param_hint = param_hint
+
+    def format_message(self) -> str:
+        if self.param_hint is not None:
+            param_hint = self.param_hint
+        elif self.param is not None:
+            param_hint = self.param.get_error_hint(self.ctx)  # type: ignore
+        else:
+            return f"Invalid value: {self.message}"
+
+        hint = _join_param_hints(param_hint)
+        return f"Invalid value for {hint}: {self.message}"
+
+
+class MissingParameter(BadParameter):
+    """Raised if click required an option or argument but it was not
+    provided when invoking the script.
+    """
+
+    def __init__(
+        self,
+        message: str | None = None,
+        ctx: Union["Context", None] = None,
+        param: Union["Parameter", None] = None,
+        param_hint: Sequence[str] | str | None = None,
+        param_type: str | None = None,
+    ) -> None:
+        super().__init__(message or "", ctx, param, param_hint)
+        self.param_type = param_type
+
+    def format_message(self) -> str:
+        if self.param_hint is not None:
+            param_hint: Sequence[str] | str | None = self.param_hint
+        elif self.param is not None:
+            param_hint = self.param.get_error_hint(self.ctx)  # type: ignore
+        else:
+            param_hint = None
+
+        param_hint = _join_param_hints(param_hint)
+        param_hint = f" {param_hint}" if param_hint else ""
+
+        param_type = self.param_type
+        if param_type is None and self.param is not None:
+            param_type = self.param.param_type_name
+
+        msg = self.message
+        if self.param is not None:
+            msg_extra = self.param.type.get_missing_message(
+                param=self.param, ctx=self.ctx
+            )
+            if msg_extra:
+                if msg:
+                    msg += f". {msg_extra}"
+                else:
+                    msg = msg_extra
+
+        msg = f" {msg}" if msg else ""
+
+        # Translate param_type for known types.
+        if param_type == "argument":
+            missing = "Missing argument"
+        elif param_type == "option":
+            missing = "Missing option"
+        elif param_type == "parameter":
+            missing = "Missing parameter"
+        else:
+            missing = f"Missing {param_type}"
+
+        return f"{missing}{param_hint}.{msg}"
+
+    def __str__(self) -> str:
+        if not self.message:
+            param_name = self.param.name if self.param else None
+            return f"Missing parameter: {param_name}"
+        else:
+            return self.message
+
+
+class NoSuchOption(UsageError):
+    """Raised if click attempted to handle an option that does not
+    exist.
+    """
+
+    def __init__(
+        self,
+        option_name: str,
+        message: str | None = None,
+        possibilities: Sequence[str] | None = None,
+        ctx: Union["Context", None] = None,
+    ) -> None:
+        if message is None:
+            message = f"No such option: {option_name}"
+
+        super().__init__(message, ctx)
+        self.option_name = option_name
+        self.possibilities = possibilities
+
+    def format_message(self) -> str:
+        if not self.possibilities:
+            return self.message
+
+        possibility_str = ", ".join(sorted(self.possibilities))
+        suggest = (f"(Possible options: {possibility_str})",)
+        return f"{self.message} {suggest}"
+
+
+class BadOptionUsage(UsageError):
+    """Raised if an option is generally supplied but the use of the option
+    was incorrect.  This is for instance raised if the number of arguments
+    for an option is not correct.
+    """
+
+    def __init__(
+        self, option_name: str, message: str, ctx: Union["Context", None] = None
+    ) -> None:
+        super().__init__(message, ctx)
+        self.option_name = option_name
+
+
+class BadArgumentUsage(UsageError):
+    """Raised if an argument is generally supplied but the use of the argument
+    was incorrect.  This is for instance raised if the number of values
+    for an argument is not correct.
+    """
+
+
+class NoArgsIsHelpError(UsageError):
+    def __init__(self, ctx: "Context") -> None:
+        self.ctx: Context
+        super().__init__(ctx.get_help(), ctx=ctx)
+
+    def show(self, file: IO[Any] | None = None) -> None:
+        echo(self.format_message(), file=file, err=True, color=self.ctx.color)
+
+
+class FileError(ClickException):
+    """Raised if a file cannot be opened."""
+
+    def __init__(self, filename: str, hint: str | None = None) -> None:
+        if hint is None:
+            hint = "unknown error"
+
+        super().__init__(hint)
+        self.ui_filename: str = format_filename(filename)
+        self.filename = filename
+
+    def format_message(self) -> str:
+        return f"Could not open file {self.ui_filename!r}: {self.message}"
+
+
+class Abort(RuntimeError):
+    """An internal signalling exception that signals Click to abort."""
+
+
+class Exit(RuntimeError):
+    """An exception that indicates that the application should exit with some
+    status code.
+    """
+
+    __slots__ = ("exit_code",)
+
+    def __init__(self, code: int = 0) -> None:
+        self.exit_code: int = code
+42:def _complete_visible_commands(
+62:def augment_usage_errors(
+80:def iter_params_for_processing(
+96:    def sort_key(item: Parameter) -> tuple[bool, float]:
+107:class ParameterSource(enum.Enum):
+124:class Context:
+139:    def __init__(
+270:    def __enter__(self) -> "Context":
+275:    def __exit__(
+290:    def scope(self, cleanup: bool = True) -> Iterator["Context"]:
+310:    def meta(self) -> dict[str, Any]:
+324:    def make_formatter(self) -> HelpFormatter:
+332:    def with_resource(self, context_manager: AbstractContextManager[V]) -> V:
+348:    def call_on_close(self, f: Callable[..., Any]) -> Callable[..., Any]:
+358:    def close(self) -> None:
+364:    def _close_with_exception_info(
+381:    def command_path(self) -> str:
+399:    def find_root(self) -> "Context":
+406:    def find_object(self, object_type: type[V]) -> V | None:
+418:    def ensure_object(self, object_type: type[V]) -> V:
+428:    def lookup_default(self, name: str, call: Literal[True] = True) -> Any | None: ...
+431:    def lookup_default(
+435:    def lookup_default(self, name: str, call: bool = True) -> Any | None:
+447:    def fail(self, message: str) -> NoReturn:
+453:    def abort(self) -> NoReturn:
+457:    def exit(self, code: int = 0) -> NoReturn:
+462:    def get_usage(self) -> str:
+468:    def get_help(self) -> str:
+474:    def invoke(self, callback: Callable[..., V], /, *args: Any, **kwargs: Any) -> V:
+491:    def set_parameter_source(self, name: str, source: ParameterSource) -> None:
+497:    def get_parameter_source(self, name: str) -> ParameterSource | None:
+509:class Command(ABC):
+520:    def __init__(
+529:        options_metavar: str | None = "[OPTIONS]",
+546:        self.options_metavar = options_metavar
+554:    def __repr__(self) -> str:
+557:    def get_usage(self, ctx: Context) -> str:
+563:    def get_params(self, ctx: Context) -> list["Parameter"]:
+572:    def format_usage(self, ctx: Context, formatter: HelpFormatter) -> None:
+577:    def collect_usage_pieces(self, ctx: Context) -> list[str]:
+581:        rv = [self.options_metavar] if self.options_metavar else []
+588:    def get_help_option_names(self, ctx: Context) -> list[str]:
+596:    def get_help_option(self, ctx: Context) -> Union["TyperOption", None]:
+617:    def make_parser(self, ctx: Context) -> _OptionParser:
+624:    def get_help(self, ctx: Context) -> str:
+630:    def get_short_help_str(self, limit: int = 45) -> str:
+651:    def format_help(self, ctx: Context, formatter: HelpFormatter) -> None:
+658:    def format_help_text(self, ctx: Context, formatter: HelpFormatter) -> None:
+681:    def format_options(self, ctx: Context, formatter: HelpFormatter) -> None:
+684:    def format_epilog(self, ctx: Context, formatter: HelpFormatter) -> None:
+693:    def make_context(
+717:    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+734:    def invoke(self, ctx: Context) -> Any:
+748:    def shell_complete(self, ctx: Context, incomplete: str) -> list["CompletionItem"]:
+785:    def main(
+797:    def _main_shell_completion(
+805:    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+810:class Parameter(ABC):
+819:    def __init__(
+826:        nargs: int | None = None,
+828:        metavar: str | None = None,
+845:        # Default nargs to what the type tells us if we have that
+847:        if nargs is None:
+849:                nargs = self.type.arity
+851:                nargs = 1
+855:        self.nargs = nargs
+860:        self.metavar = metavar
+864:    def __repr__(self) -> str:
+868:    def _parse_decls(
+874:    def human_readable_name(self) -> str:
+876:        same as the name for options, but the metavar for arguments.
+881:    def make_metavar(self, ctx: Context) -> str:
+882:        if self.metavar is not None:
+883:            return self.metavar
+885:        metavar = self.type.get_metavar(param=self, ctx=ctx)
+887:        if metavar is None:
+888:            metavar = self.type.name.upper()
+890:        if self.nargs != 1:
+891:            metavar += "..."
+893:        return metavar
+896:    def get_default(self, ctx: Context, call: Literal[True] = True) -> Any | None: ...
+899:    def get_default(
+903:    def get_default(
+918:    def add_to_parser(self, parser: _OptionParser, ctx: Context) -> None:
+921:    def consume_value(
+941:    def type_cast_value(self, ctx: Context, value: Any) -> Any:
+943:        `type`, `multiple`, and `nargs`.
+946:            return () if self.multiple or self.nargs == -1 else None
+948:        def check_iter(value: Any) -> Iterator[Any]:
+954:        # Define the conversion function based on nargs and type.
+955:        if self.nargs == 1 or self.type.is_composite:
+957:            def convert(value: Any) -> Any:
+960:        elif self.nargs == -1:
+962:            def convert(value: Any) -> Any:  # tuple[t.Any, ...]
+966:        else:  # nargs > 1
+968:            def convert(value: Any) -> Any:  # tuple[t.Any, ...]
+971:                if len(value) != self.nargs:
+973:                        f"Takes {self.nargs} values but {len(value)} given.",
+986:    def value_is_missing(self, value: Any) -> bool:
+989:    def process_value(self, ctx: Context, value: Any) -> Any:
+991:        value = self.type_cast_value(ctx, value)
+1001:    def resolve_envvar_value(self, ctx: Context) -> str | None:
+1038:    def value_from_envvar(self, ctx: Context) -> str | Sequence[str] | None:
+1042:        parameter is expecting multiple values (i.e. its `nargs` property is set
+1047:        if rv is not None and self.nargs != 1:
+1052:    def handle_parse_result(
+1083:    def get_help_record(self, ctx: Context) -> tuple[str, str] | None:
+1086:    def get_usage_pieces(self, ctx: Context) -> list[str]:
+1089:    def get_error_hint(self, ctx: Context) -> str:
+1093:        hint_list = self.opts or [self.human_readable_name]
+1096:    def shell_complete(self, ctx: Context, incomplete: str) -> list["CompletionItem"]:
