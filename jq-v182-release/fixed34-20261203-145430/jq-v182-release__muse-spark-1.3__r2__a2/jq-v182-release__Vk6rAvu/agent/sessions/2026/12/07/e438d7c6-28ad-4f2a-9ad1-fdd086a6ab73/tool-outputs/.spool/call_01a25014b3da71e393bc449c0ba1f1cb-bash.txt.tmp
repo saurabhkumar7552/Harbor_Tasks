@@ -1,0 +1,112 @@
+    return out;
+  } else {
+    return type_error2(a, b, "cannot be subtracted");
+  }
+}
+
+jv binop_multiply(jv a, jv b) {
+  jv_kind ak = jv_get_kind(a);
+  jv_kind bk = jv_get_kind(b);
+  if (ak == JV_KIND_NUMBER && bk == JV_KIND_NUMBER) {
+    jv r = jv_number(jv_number_value(a) * jv_number_value(b));
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else if ((ak == JV_KIND_STRING && bk == JV_KIND_NUMBER) ||
+             (ak == JV_KIND_NUMBER && bk == JV_KIND_STRING)) {
+    jv str = a;
+    jv num = b;
+    if (ak == JV_KIND_NUMBER) {
+      str = b;
+      num = a;
+    }
+    jv res;
+    double d = jv_number_value(num);
+    if (d < 0 || isnan(d)) {
+      res = jv_null();
+    } else {
+      int n = d;
+      size_t alen = jv_string_length_bytes(jv_copy(str));
+      res = jv_string_empty(alen * n);
+      for (; n > 0; n--) {
+        res = jv_string_append_buf(res, jv_string_value(str), alen);
+      }
+    }
+    jv_free(str);
+    jv_free(num);
+    return res;
+  } else if (ak == JV_KIND_OBJECT && bk == JV_KIND_OBJECT) {
+    return jv_object_merge_recursive(a, b);
+  } else {
+    return type_error2(a, b, "cannot be multiplied");
+  }
+}
+
+jv binop_divide(jv a, jv b) {
+  if (jv_get_kind(a) == JV_KIND_NUMBER && jv_get_kind(b) == JV_KIND_NUMBER) {
+    if (jv_number_value(b) == 0.0)
+      return type_error2(a, b, "cannot be divided because the divisor is zero");
+    jv r = jv_number(jv_number_value(a) / jv_number_value(b));
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else if (jv_get_kind(a) == JV_KIND_STRING && jv_get_kind(b) == JV_KIND_STRING) {
+    return jv_string_split(a, b);
+  } else {
+    return type_error2(a, b, "cannot be divided");
+  }
+}
+
+#define dtoi(n) ((n) < INTMAX_MIN ? INTMAX_MIN : -(n) < INTMAX_MIN ? INTMAX_MAX : (intmax_t)(n))
+jv binop_mod(jv a, jv b) {
+  if (jv_get_kind(a) == JV_KIND_NUMBER && jv_get_kind(b) == JV_KIND_NUMBER) {
+    double na = jv_number_value(a);
+    double nb = jv_number_value(b);
+    if (isnan(na) || isnan(nb)) {
+      jv_free(a);
+      jv_free(b);
+      return jv_number(NAN);
+    }
+    intmax_t bi = dtoi(nb);
+    if (bi == 0)
+      return type_error2(a, b, "cannot be divided (remainder) because the divisor is zero");
+    // Check if the divisor is -1 to avoid overflow when the dividend is INTMAX_MIN.
+    jv r = jv_number(bi == -1 ? 0 : dtoi(na) % bi);
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else {
+    return type_error2(a, b, "cannot be divided (remainder)");
+  }
+}
+===RANGE_RECURSE===
+339:        if (jv_equal(jv_copy(x), y)) {
+433:jv binop_equal(jv a, jv b) {
+434:  return jv_bool(jv_equal(a, b));
+437:jv binop_notequal(jv a, jv b) {
+438:  return jv_bool(!jv_equal(a, b));
+472:static jv f_contains(jq_state *jq, jv a, jv b) {
+474:    return jv_bool(jv_contains(a, b));
+788:static jv f_keys_unsorted(jq_state *jq, jv input) {
+790:    return jv_keys_unsorted(input);
+796:static jv f_sort(jq_state *jq, jv input){
+798:    return jv_sort(input, jv_copy(input));
+800:    return type_error(input, "cannot be sorted, as it is not an array");
+804:static jv f_sort_by_impl(jq_state *jq, jv input, jv keys) {
+808:    return jv_sort(input, keys);
+810:    return type_error2(input, keys, "cannot be sorted, as they are not both arrays");
+814:static jv f_group_by_impl(jq_state *jq, jv input, jv keys) {
+820:    return type_error2(input, keys, "cannot be sorted, as they are not both arrays");
+842:  int test = jv_equal(testmode, jv_true());
+1246:static jv f_setpath(jq_state *jq, jv a, jv b, jv c) { return jv_setpath(a, b, c); }
+1248:static jv f_getpath(jq_state *jq, jv a, jv b) {
+1249:  return _jq_path_append(jq, a, b, jv_getpath(jv_copy(a), jv_copy(b)));
+1251:static jv f_delpaths(jq_state *jq, jv a, jv b) { return jv_delpaths(a, b); }
+1736:  {f_keys_unsorted, "keys_unsorted", 1},
+1745:  {f_setpath, "setpath", 3}, // FIXME typechecking
+1746:  {f_getpath, "getpath", 2},
+1747:  {f_delpaths, "delpaths", 2},
+1749:  {f_contains, "contains", 2},
+1758:  {f_sort, "sort", 1},
+1759:  {f_sort_by_impl, "_sort_by_impl", 2},
+1760:  {f_group_by_impl, "_group_by_impl", 2},

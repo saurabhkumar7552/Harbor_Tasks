@@ -1,0 +1,84 @@
+27:  jq_msg_cb err_cb;
+28:  void *err_cb_data;
+52:  jq_msg_cb stderr_cb;
+53:  void *stderr_cb_data;
+328:  assert(jq->err_cb);
+330:  jq->err_cb(jq->err_cb_data, value);
+1046:static void default_err_cb(void *data, jv msg) {
+1077:  jq->stderr_cb = NULL;
+1078:  jq->stderr_cb_data = NULL;
+1080:  jq->err_cb = default_err_cb;
+1081:  jq->err_cb_data = stderr;
+1094:    jq->err_cb = default_err_cb;
+1095:    jq->err_cb_data = stderr;
+1097:    jq->err_cb = cb;
+1098:    jq->err_cb_data = data;
+1103:  *cb = jq->err_cb;
+1104:  *data = jq->err_cb_data;
+1312:void jq_set_stderr_cb(jq_state *jq, jq_msg_cb cb, void *data) {
+1313:  jq->stderr_cb = cb;
+1314:  jq->stderr_cb_data = data;
+1317:void jq_get_stderr_cb(jq_state *jq, jq_msg_cb *cb, void **data) {
+1318:  *cb = jq->stderr_cb;
+1319:  *data = jq->stderr_cb_data;
+      break;
+    }
+    case ON_BACKTRACK(RET): {
+      // resumed after top-level return
+      goto do_backtrack;
+    }
+    }
+  }
+}
+
+jv jq_format_error(jv msg) {
+  if (jv_get_kind(msg) == JV_KIND_NULL ||
+      (jv_get_kind(msg) == JV_KIND_INVALID && !jv_invalid_has_msg(jv_copy(msg)))) {
+    jv_free(msg);
+    fprintf(stderr, "jq: error: out of memory\n");
+    return jv_null();
+  }
+
+  if (jv_get_kind(msg) == JV_KIND_STRING)
+    return msg;                         // expected to already be formatted
+
+  if (jv_get_kind(msg) == JV_KIND_INVALID)
+    msg = jv_invalid_get_msg(msg);
+
+  if (jv_get_kind(msg) == JV_KIND_NULL)
+    return jq_format_error(msg);        // ENOMEM
+
+  // Invalid with msg; prefix with "jq: error: "
+
+  if (jv_get_kind(msg) != JV_KIND_INVALID) {
+    if (jv_get_kind(msg) == JV_KIND_STRING)
+      return jv_string_fmt("jq: error: %s", jv_string_value(msg));
+
+    msg = jv_dump_string(msg, JV_PRINT_INVALID);
+    if (jv_get_kind(msg) == JV_KIND_STRING)
+      return jv_string_fmt("jq: error: %s", jv_string_value(msg));
+    return jq_format_error(jv_null());  // ENOMEM
+  }
+
+  // An invalid inside an invalid!
+  return jq_format_error(jv_invalid_get_msg(msg));
+}
+
+// XXX Refactor into a utility function that returns a jv and one that
+// uses it and then prints that jv's string as the complete error
+// message.
+static void default_err_cb(void *data, jv msg) {
+  msg = jq_format_error(msg);
+  fprintf((FILE *)data, "%s\n", jv_string_value(msg));
+  jv_free(msg);
+}
+
+jq_state *jq_init(void) {
+  jq_state *jq;
+  jq = jv_mem_alloc_unguarded(sizeof(*jq));
+  if (jq == NULL)
+    return NULL;
+
+  jq->bc = 0;
+  jq->next_label = 0;
+

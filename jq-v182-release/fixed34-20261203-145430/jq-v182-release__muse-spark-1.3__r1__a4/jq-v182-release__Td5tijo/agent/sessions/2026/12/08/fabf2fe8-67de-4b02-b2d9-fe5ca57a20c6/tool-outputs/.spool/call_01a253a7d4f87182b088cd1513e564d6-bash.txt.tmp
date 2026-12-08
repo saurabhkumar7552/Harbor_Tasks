@@ -1,0 +1,183 @@
+RELEASE-NOTES.md
+---
+
+### C source files to be built and distributed.
+
+LIBJQ_INCS = src/builtin.h src/bytecode.h src/compile.h                 \
+        src/exec_stack.h src/jq_parser.h src/jv_alloc.h src/jv_dtoa.h   \
+        src/jv_unicode.h src/jv_utf8_tables.h src/lexer.l src/libm.h    \
+        src/linker.h src/locfile.h src/opcode_list.h src/parser.y       \
+        src/util.h src/decNumber/decContext.h src/decNumber/decNumber.h \
+        src/decNumber/decNumberLocal.h src/jv_dtoa_tsd.h src/jv_thread.h \
+        src/jv_private.h
+
+LIBJQ_SRC = src/builtin.c src/bytecode.c src/compile.c src/execute.c    \
+        src/jq_test.c src/jv.c src/jv_alloc.c src/jv_aux.c              \
+        src/jv_dtoa.c src/jv_file.c src/jv_parse.c src/jv_print.c       \
+        src/jv_unicode.c src/linker.c src/locfile.c src/util.c          \
+        src/decNumber/decContext.c src/decNumber/decNumber.c            \
+        src/jv_dtoa_tsd.c                                               \
+        ${LIBJQ_INCS}
+
+### C build options
+
+AM_CFLAGS = -Wextra -Wall -Wno-unused-parameter -Wno-unused-function
+
+if WIN32
+AM_CFLAGS += -municode
+endif
+
+ACLOCAL_AMFLAGS = -I config/m4
+
+### Generating the lexer and parser
+
+# While there is some autoconf macro support for lex/flex, it doesn't support
+# header file creation so we'll use good old make
+if MAINTAINER_MODE
+BUILT_SOURCES = src/lexer.h src/lexer.c src/parser.h src/parser.c 	\
+		src/builtin.inc src/config_opts.inc src/version.h
+src/lexer.c: src/lexer.l
+	$(AM_V_LEX) flex -o src/lexer.c --header-file=src/lexer.h $<
+src/lexer.h: src/lexer.c
+else
+BUILT_SOURCES = src/builtin.inc src/config_opts.inc src/version.h
+.y.c:
+	$(AM_V_YACC) echo "NOT building parser.c!"
+.l.c:
+	$(AM_V_LEX) echo "NOT building lexer.c!"
+endif
+
+# Tell YACC (Bison) autoconf macros that you want a header file created.
+# If the --warnings=all fails, you probably have an old version of Bison
+# macOS ships an old Bison, so update with Homebrew or MacPorts.
+AM_YFLAGS = --warnings=all -Wno-yacc -d
+
+### libjq
+
+lib_LTLIBRARIES = libjq.la
+libjq_la_SOURCES = ${LIBJQ_SRC}
+libjq_la_LIBADD = -lm
+libjq_la_LDFLAGS = $(onig_LDFLAGS) -export-symbols-regex '^j[qv]_' -version-info 1:4:0
+
+if WIN32
+libjq_la_LIBADD += -lshlwapi
+libjq_la_LDFLAGS += -no-undefined
+endif
+
+include_HEADERS = src/jv.h src/jq.h
+
+if ENABLE_UBSAN
+AM_CFLAGS += -fsanitize=undefined
+endif
+
+AM_CPPFLAGS = -I$(srcdir)/src
+
+### Running tests under Valgrind
+
+if ENABLE_ASAN
+AM_CFLAGS += -fsanitize=address
+NO_VALGRIND = 1
+else
+if ENABLE_VALGRIND
+NO_VALGRIND =
+else
+NO_VALGRIND = 1
+endif
+endif
+
+### Code coverage with gcov
+
+if ENABLE_GCOV
+AM_CFLAGS += --coverage --no-inline
+endif
+
+### Error injection for testing
+
+if ENABLE_ERROR_INJECTION
+lib_LTLIBRARIES += libinject_errors.la
+libinject_errors_la_SOURCES = src/inject_errors.c
+libinject_errors_la_LIBADD = -ldl
+libinject_errors_la_LDFLAGS = -module
+endif
+
+### Building the jq binary
+
+# Remake the version.h header file if, and only if, the git ID has changed
+.PHONY: .FORCE
+.FORCE:
+generate_ver = ver="`{ $(srcdir)/scripts/version || echo '$(VERSION)' ; } | sed 's/.*/\#define JQ_VERSION \"&\"/'`"
+.remake-version-h: .FORCE
+	@ $(generate_ver); test "x`cat src/version.h 2>/dev/null`" = "x$$ver" || touch .remake-version-h
+src/version.h: .remake-version-h
+	mkdir -p src
+	$(AM_V_GEN) $(generate_ver); echo "$$ver" > $@
+src/config_opts.inc:
+	mkdir -p src
+	$(AM_V_GEN) if test -x ./config.status; then \
+	  ./config.status --config; \
+	else echo "(unknown)"; \
+	fi | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/"/' -e 's/^/#define JQ_CONFIG /' > $@
+src/main.c: src/version.h src/config_opts.inc
+
+src/builtin.inc: $(srcdir)/src/builtin.jq
+	mkdir -p src
+	$(AM_V_GEN) sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $(srcdir)/src/builtin.jq > $@
+src/builtin.o: src/builtin.inc
+
+CLEANFILES = src/version.h .remake-version-h src/builtin.inc src/config_opts.inc
+
+bin_PROGRAMS = jq
+jq_SOURCES = src/main.c src/version.h
+jq_LDFLAGS = -static-libtool-libs
+jq_LDADD = libjq.la -lm
+
+if ENABLE_ALL_STATIC
+jq_LDFLAGS += -all-static
+endif
+
+### Tests (make check)
+
+TESTS = tests/mantest tests/jqtest tests/shtest tests/utf8test tests/base64test
+if !WIN32
+TESTS += tests/optionaltest
+endif
+AM_TESTS_ENVIRONMENT = JQ=$(abs_builddir)/jq NO_VALGRIND=$(NO_VALGRIND)
+
+# This is a magic make variable that causes it to treat tests/man.test as a
+# DATA-type dependency for the check target. As a result, it will attempt to
+# run any defined targets for tests/man.test as a dependency for check. This
+# allows us to ensure that the tests are up-to-date if the manual has been updated
+check_DATA = tests/man.test
+
+### Building the man tests
+===
+commit 0447c0a47c086e8a464b0909bbad161f224e5cc2
+Author: j <j@localhost>
+Date:   Sun Dec 6 12:13:40 2026 +0000
+
+    jq 1.7.1 (branch point)
+
+ .github/ISSUE_TEMPLATE/bug_report.md               |    30 +
+ .github/dependabot.yml                             |     6 +
+ .github/workflows/ci.yml                           |   401 +
+ .github/workflows/decnum.yml                       |    32 +
+ .github/workflows/manpage.yml                      |    51 +
+ .github/workflows/oniguruma.yml                    |    73 +
+ .github/workflows/scanbuild.yml                    |    75 +
+ .github/workflows/valgrind.yml                     |    41 +
+ .github/workflows/website.yml                      |    40 +
+ .gitmodules                                        |     3 +
+ AUTHORS                                            |   180 +
+ COPYING                                            |   136 +
+ ChangeLog                                          |  1349 +
+ Dockerfile                                         |    35 +
+ KEYS                                               |     8 +
+ Makefile.am                                        |   249 +
+ NEWS.md                                            |   391 +
+ README.md                                          |    60 +
+ SECURITY.md                                        |     7 +
+ compile-ios.sh                                     |   106 +
+ config/m4/check-math-func.m4                       |     9 +
+ config/m4/find-func-no-libs.m4                     |     8 +
+ config/m4/find-func-no-libs2.m4                    |    62 +
+ config/m4/find-func.m4                             |     9 +

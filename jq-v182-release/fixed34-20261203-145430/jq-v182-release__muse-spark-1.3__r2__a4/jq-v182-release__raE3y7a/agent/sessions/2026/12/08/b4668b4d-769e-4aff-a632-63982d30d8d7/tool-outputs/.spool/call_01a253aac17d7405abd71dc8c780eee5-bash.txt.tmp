@@ -1,0 +1,291 @@
+/workspace/repo/src/decNumber/decNumber.h:43:  #define DECDPUN 3           /* DECimal Digits Per UNit [must be >0  */
+/workspace/repo/src/decNumber/decNumber.h:46:  /* DECNUMDIGITS is the default number of digits that can be held in */
+/workspace/repo/src/decNumber/decNumber.h:49:  /* as required.  DECNUMDIGITS is always >0.                         */
+/workspace/repo/src/decNumber/decNumber.h:50:  #if !defined(DECNUMDIGITS)
+/workspace/repo/src/decNumber/decNumber.h:51:    #define DECNUMDIGITS 1
+/workspace/repo/src/decNumber/decNumber.h:56:  #if   DECDPUN<=2
+/workspace/repo/src/decNumber/decNumber.h:58:  #elif DECDPUN<=4
+/workspace/repo/src/decNumber/decNumber.h:63:  /* The number of units needed is ceil(DECNUMDIGITS/DECDPUN)         */
+/workspace/repo/src/decNumber/decNumber.h:64:  #define DECNUMUNITS ((DECNUMDIGITS+DECDPUN-1)/DECDPUN)
+/workspace/repo/src/decNumber/decNumber.h:77:  /* 1. If digits is > DECDPUN then there will one or more            */
+/workspace/repo/src/decNumber/decNumber.h:86:  /*    contains DECDPUN digits (e.g., a value in the range 0 through */
+/workspace/repo/src/decNumber/decNumber.h:87:  /*    99999999 if DECDPUN is 8, or 0 through 999 if DECDPUN is 3).  */
+/workspace/repo/src/jv.c:201:#define DECNUMDIGITS 1
+/workspace/repo/src/jv.c:218:#define DEC_NUBMER_DOUBLE_EXTRA_UNITS ((DEC_NUBMER_DOUBLE_PRECISION - DECNUMDIGITS + DECDPUN - 1)/DECDPUN)
+/workspace/repo/src/jv.c:522:      decContextDefault(ctx, DEC_INIT_BASE);
+/workspace/repo/src/jv.c:524:      ctx->digits = MIN(DEC_MAX_DIGITS,
+/workspace/repo/src/jv.c:525:          INT32_MAX - (DECDPUN - 1) - (ctx->emax - ctx->emin - 1));
+/workspace/repo/src/jv.c:566:  /* The number of units needed is ceil(DECNUMDIGITS/DECDPUN)         */
+/workspace/repo/src/jv.c:567:  int units = ((literal_length+DECDPUN-1)/DECDPUN);
+---NULPARSE---
+
+static int stream_is_top_num(struct jv_parser* p) {
+  return (p->stacklen == 0 && jv_get_kind(p->next) == JV_KIND_NUMBER);
+}
+
+#define check_done(p, o) \
+   (((p)->flags & JV_PARSE_STREAMING) ? stream_check_done((p), (o)) : parse_check_done((p), (o)))
+
+#define token(p, ch) \
+   (((p)->flags & JV_PARSE_STREAMING) ? stream_token((p), (ch)) : parse_token((p), (ch)))
+
+#define check_truncation(p) \
+   (((p)->flags & JV_PARSE_STREAMING) ? stream_seq_check_truncation((p)) : seq_check_truncation((p)))
+
+#define is_top_num(p) \
+   (((p)->flags & JV_PARSE_STREAMING) ? stream_is_top_num((p)) : parse_is_top_num((p)))
+
+static pfunc scan(struct jv_parser* p, char ch, jv* out) {
+  p->column++;
+  if (ch == '\n') {
+    p->line++;
+    p->column = 0;
+  }
+  if ((p->flags & JV_PARSE_SEQ)
+      && ch == '\036' /* ASCII RS; see draft-ietf-json-sequence-07 */) {
+    if (check_truncation(p)) {
+      if (check_literal(p) == 0 && is_top_num(p))
+        return "Potentially truncated top-level numeric value";
+      return "Truncated value";
+    }
+    TRY(check_literal(p));
+    if (p->st == JV_PARSER_NORMAL && check_done(p, out))
+      return OK;
+    // shouldn't happen?
+    assert(!jv_is_valid(*out));
+    parser_reset(p);
+    jv_free(*out);
+    *out = jv_invalid();
+    return OK;
+  }
+  presult answer = 0;
+  p->last_ch_was_ws = 0;
+  if (p->st == JV_PARSER_NORMAL) {
+    chclass cls = classify(ch);
+    if (cls == WHITESPACE)
+      p->last_ch_was_ws = 1;
+    if (cls != LITERAL) {
+      TRY(check_literal(p));
+      if (check_done(p, out)) answer = OK;
+    }
+    switch (cls) {
+    case LITERAL:
+      tokenadd(p, ch);
+      break;
+    case WHITESPACE:
+      break;
+    case QUOTE:
+      p->st = JV_PARSER_STRING;
+      break;
+    case STRUCTURE:
+      TRY(token(p, ch));
+      break;
+    case INVALID:
+      return "Invalid character";
+    }
+    if (check_done(p, out)) answer = OK;
+  } else {
+    if (ch == '"' && p->st == JV_PARSER_STRING) {
+      TRY(found_string(p));
+      p->st = JV_PARSER_NORMAL;
+      if (check_done(p, out)) answer = OK;
+    } else {
+      tokenadd(p, ch);
+      if (ch == '\\' && p->st == JV_PARSER_STRING) {
+        p->st = JV_PARSER_STRING_ESCAPE;
+      } else {
+        p->st = JV_PARSER_STRING;
+      }
+    }
+  }
+  return answer;
+}
+
+struct jv_parser* jv_parser_new(int flags) {
+  struct jv_parser* p = jv_mem_alloc(sizeof(struct jv_parser));
+  parser_init(p, flags);
+  p->flags = flags;
+  return p;
+}
+
+void jv_parser_free(struct jv_parser* p) {
+  parser_free(p);
+  jv_mem_free(p);
+}
+
+static const unsigned char UTF8_BOM[] = {0xEF,0xBB,0xBF};
+
+int jv_parser_remaining(struct jv_parser* p) {
+  if (p->curr_buf == 0)
+    return 0;
+  return (p->curr_buf_length - p->curr_buf_pos);
+}
+
+void jv_parser_set_buf(struct jv_parser* p, const char* buf, int length, int is_partial) {
+  assert((p->curr_buf == 0 || p->curr_buf_pos == p->curr_buf_length)
+         && "previous buffer not exhausted");
+---STRNEW---
+static jvp_string* jvp_string_ptr(jv a) {
+  assert(JVP_HAS_KIND(a, JV_KIND_STRING));
+  return (jvp_string*)a.u.ptr;
+}
+
+static jvp_string* jvp_string_alloc(uint32_t size) {
+  jvp_string* s = jv_mem_alloc(sizeof(jvp_string) + size + 1);
+  s->refcnt.count = 1;
+  s->alloc_length = size;
+  return s;
+}
+
+/* Copy a UTF8 string, replacing all badly encoded points with U+FFFD */
+static jv jvp_string_copy_replace_bad(const char* data, uint32_t length) {
+  const char* end = data + length;
+  const char* i = data;
+
+  uint32_t maxlength = length * 3 + 1; // worst case: all bad bytes, each becomes a 3-byte U+FFFD
+  jvp_string* s = jvp_string_alloc(maxlength);
+  char* out = s->data;
+  int c = 0;
+
+  while ((i = jvp_utf8_next(i, end, &c))) {
+    if (c == -1) {
+      c = 0xFFFD; // U+FFFD REPLACEMENT CHARACTER
+    }
+    out += jvp_utf8_encode(c, out);
+    assert(out < s->data + maxlength);
+  }
+  length = out - s->data;
+  s->data[length] = 0;
+  s->length_hashed = length << 1;
+  jv r = {JVP_FLAGS_STRING, 0, 0, 0, {&s->refcnt}};
+  return r;
+}
+
+/* Assumes valid UTF8 */
+static jv jvp_string_new(const char* data, uint32_t length) {
+  jvp_string* s = jvp_string_alloc(length);
+  s->length_hashed = length << 1;
+  if (data != NULL)
+    memcpy(s->data, data, length);
+  s->data[length] = 0;
+  jv r = {JVP_FLAGS_STRING, 0, 0, 0, {&s->refcnt}};
+  return r;
+}
+
+static jv jvp_string_empty_new(uint32_t length) {
+  jvp_string* s = jvp_string_alloc(length);
+  s->length_hashed = 0;
+  memset(s->data, 0, length);
+  jv r = {JVP_FLAGS_STRING, 0, 0, 0, {&s->refcnt}};
+  return r;
+}
+
+
+static void jvp_string_free(jv js) {
+  jvp_string* s = jvp_string_ptr(js);
+  if (jvp_refcnt_dec(&s->refcnt)) {
+    jv_mem_free(s);
+  }
+}
+
+static uint32_t jvp_string_length(jvp_string* s) {
+  return s->length_hashed >> 1;
+}
+
+static uint32_t jvp_string_remaining_space(jvp_string* s) {
+  assert(s->alloc_length >= jvp_string_length(s));
+  uint32_t r = s->alloc_length - jvp_string_length(s);
+  return r;
+}
+
+static jv jvp_string_append(jv string, const char* data, uint32_t len) {
+  jvp_string* s = jvp_string_ptr(string);
+  uint32_t currlen = jvp_string_length(s);
+
+  if (jvp_refcnt_unshared(string.u.ptr) &&
+      jvp_string_remaining_space(s) >= len) {
+    // the next string fits at the end of a
+    memcpy(s->data + currlen, data, len);
+    s->data[currlen + len] = 0;
+    s->length_hashed = (currlen + len) << 1;
+    return string;
+  } else {
+    // allocate a bigger buffer and copy
+    uint32_t allocsz = (currlen + len) * 2;
+    if (allocsz < 32) allocsz = 32;
+    jvp_string* news = jvp_string_alloc(allocsz);
+    news->length_hashed = (currlen + len) << 1;
+    memcpy(news->data, s->data, currlen);
+    memcpy(news->data + currlen, data, len);
+    news->data[currlen + len] = 0;
+    jvp_string_free(string);
+    jv r = {JVP_FLAGS_STRING, 0, 0, 0, {&news->refcnt}};
+    return r;
+  }
+}
+
+static const uint32_t HASH_SEED = 0x432A9843;
+
+static uint32_t rotl32 (uint32_t x, int8_t r){
+  return (x << r) | (x >> (32 - r));
+}
+
+---NAN---
+int jvp_number_is_nan(jv n) {
+  assert(JVP_HAS_KIND(n, JV_KIND_NUMBER));
+
+#ifdef USE_DECNUM
+  if (JVP_HAS_FLAGS(n, JVP_FLAGS_NUMBER_LITERAL)) {
+    decNumber *pdec = jvp_dec_number_ptr(n);
+    return decNumberIsNaN(pdec);
+  }
+#endif
+  return n.u.number != n.u.number;
+}
+
+int jvp_number_cmp(jv a, jv b) {
+  assert(JVP_HAS_KIND(a, JV_KIND_NUMBER));
+  assert(JVP_HAS_KIND(b, JV_KIND_NUMBER));
+
+#ifdef USE_DECNUM
+  if (JVP_HAS_FLAGS(a, JVP_FLAGS_NUMBER_LITERAL) && JVP_HAS_FLAGS(b, JVP_FLAGS_NUMBER_LITERAL)) {
+    struct {
+      decNumber number;
+      decNumberUnit units[1];
+    } res;
+
+    decNumberCompare(&res.number,
+                     jvp_dec_number_ptr(a),
+                     jvp_dec_number_ptr(b),
+                     DEC_CONTEXT()
+                     );
+    if (decNumberIsZero(&res.number)) {
+      return 0;
+    } else if (decNumberIsNegative(&res.number)) {
+      return -1;
+    } else {
+      return 1;
+    }
+  }
+#endif
+  double da = jv_number_value(a), db = jv_number_value(b);
+  if (da < db) {
+    return -1;
+  } else if (da == db) {
+    return 0;
+  } else {
+    return 1;
+  }
+}
+
+static int jvp_number_equal(jv a, jv b) {
+  return jvp_number_cmp(a, b) == 0;
+}
+
+/*
+ * Arrays (internal helpers)
+ */
+
+#define ARRAY_SIZE_ROUND_UP(n) (((n)*3)/2)
+#define JVP_FLAGS_ARRAY   JVP_MAKE_FLAGS(JV_KIND_ARRAY, JVP_PAYLOAD_ALLOCATED)
+

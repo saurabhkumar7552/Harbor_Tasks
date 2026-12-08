@@ -1,0 +1,177 @@
+total 296
+drwxr-xr-x  1 root root   4096 Dec  6 12:13 .
+drwxr-xr-x  1 root root   4096 Dec  6 12:13 ..
+drwxr-xr-x  8 root root   4096 Dec  6 12:13 .git
+drwxrwxr-x  4 root root   4096 Dec  6 12:12 .github
+-rwxrwxrwx  1 root root    103 Dec  1 05:34 .gitmodules
+-rwxrwxrwx  1 root root   8034 Dec  1 05:34 AUTHORS
+-rwxrwxrwx  1 root root   6026 Dec  1 05:34 COPYING
+-rwxrwxrwx  1 root root  33286 Dec  1 05:34 ChangeLog
+-rwxrwxrwx  1 root root    740 Dec  1 05:34 Dockerfile
+-rwxrwxrwx  1 root root    421 Dec  1 05:34 KEYS
+-rwxrwxrwx  1 root root   8954 Dec  1 05:34 Makefile.am
+-rwxrwxrwx  1 root root  14361 Dec  1 05:34 NEWS.md
+-rwxrwxrwx  1 root root   1791 Dec  1 05:34 README.md
+-rwxrwxrwx  1 root root    974 Dec  1 05:34 SECURITY.md
+-rwxrwxrwx  1 root root   3229 Dec  1 05:34 compile-ios.sh
+drwxrwxr-x  3 root root   4096 Dec  3 12:21 config
+-rwxrwxrwx  1 root root  10129 Dec  1 05:34 configure.ac
+drwxrwxr-x  5 root root   4096 Dec  3 12:21 docs
+-rwxrwxrwx  1 root root 119184 Dec  1 05:34 jq.1.prebuilt
+-rwxrwxrwx  1 root root   1418 Dec  1 05:34 jq.spec
+-rwxrwxrwx  1 root root    255 Dec  1 05:34 libjq.pc.in
+drwxrwxr-x  2 root root   4096 Dec  3 12:21 m4
+drwxrwxr-x  1 root root   4096 Dec  6 12:13 modules
+drwxrwxr-x  2 root root   4096 Dec  3 12:21 scripts
+drwxrwxr-x 11 root root   4096 Dec  3 12:21 sig
+drwxrwxr-x  3 root root   4096 Dec  3 12:21 src
+drwxrwxr-x  4 root root   4096 Dec  3 12:21 tests
+drwxr-xr-x  3 root root   4096 Dec  6 12:13 vendor
+---
+m4_define([jq_version], m4_esyscmd_s([scripts/version])))
+
+AC_INIT([jq],[jq_version],[https://github.com/jqlang/jq/issues],[jq],[https://jqlang.github.io/jq])
+
+dnl Created autoconf implementation thompson@dtosolutions, 26NOV12
+AC_PREREQ([2.65])
+AC_CONFIG_AUX_DIR([config])
+AC_USE_SYSTEM_EXTENSIONS
+AM_INIT_AUTOMAKE([1.11.2 subdir-objects parallel-tests foreign -Wall])
+AM_SILENT_RULES([yes])
+AM_PROG_AR
+AM_MAINTAINER_MODE([disable])
+AC_PROG_CC
+m4_version_prereq([2.70], [], [AC_PROG_CC_STDC])
+AC_PROG_CPP_WERROR
+AC_PROG_YACC
+AC_OBJEXT
+AC_EXEEXT
+LT_INIT([shared static win32-dll])
+AM_PROG_CC_C_O
+
+AC_SYS_LARGEFILE # issue 2167
+
+dnl couldn't use AM_PROG_LEX as it doesn't support header files like the
+dnl AC_PROG_YACC macros...
+
+dnl check bison version
+
+if test "$USE_MAINTAINER_MODE" = yes; then
+  if test "$YACC" != "bison -y"; then
+    AC_MSG_CHECKING([bison version])
+    AC_MSG_RESULT([not bison])
+  else
+    AX_PROG_BISON_VERSION([3],
+      [],
+      [AC_MSG_ERROR([You need bison version 3.0 or greater])])
+  fi
+
+  AC_CHECK_PROGS(LEX, flex lex)
+fi
+
+dnl Check for valgrind
+AC_CHECK_PROGS(valgrind_cmd, valgrind)
+if test "x$valgrind_cmd" = "x" ; then
+    AC_MSG_WARN([valgrind is required to test jq.])
+fi
+AC_CHECK_FUNCS(memmem)
+
+AC_CHECK_HEADER("sys/cygwin.h", [have_cygwin=1;])
+AC_CHECK_HEADER("shlwapi.h",[have_shlwapi=1;])
+AM_CONDITIONAL([WIN32], [test "x$have_shlwapi" = x1 && test ! "x$have_cygwin" = x1])
+
+dnl Running tests with Valgrind is slow. It is faster to iterate on
+dnl code without Valgrind until tests pass, then enable Valgrind and
+dnl fix leaks.
+AC_ARG_ENABLE([valgrind],
+   AS_HELP_STRING([--disable-valgrind],[do not run tests under Valgrind]))
+
+dnl Running tests with Valgrind is slow; address sanitizer (ASAN) is
+dnl faster.
+AC_ARG_ENABLE([asan],
+   AS_HELP_STRING([--enable-asan],[enable address sanitizer]))
+
+dnl Undefined Behavior Sanitizer
+AC_ARG_ENABLE([ubsan],
+   AS_HELP_STRING([--enable-ubsan],[enable undefined behavior sanitizer]))
+
+dnl Code coverage
+AC_ARG_ENABLE([gcov],
+   AS_HELP_STRING([--enable-gcov],[enable gcov code coverage tool]))
+
+dnl Don't attempt to build docs if python deps aren't installed
+AC_ARG_ENABLE([docs],
+   AS_HELP_STRING([--disable-docs],[do not build docs]), [], [enable_docs=yes])
+
+dnl Don't attempt to build the error injection object (if there is no LD_PRELOAD support)
+AC_ARG_ENABLE([error-injection],
+   AS_HELP_STRING([--enable-error-injection],[build and test with error injection]))
+
+dnl Enable building all static
+AC_ARG_ENABLE([all-static],
+   AS_HELP_STRING([--enable-all-static],[link jq with static libraries only]))
+
+dnl find pipenv
+AC_ARG_VAR([PIPENV], [pipenv command])
+AC_CHECK_PROGS([PIPENV], pipenv)
+
+AS_IF([test "x$enable_docs" != "xno"],[
+   AC_CACHE_CHECK([for Python dependencies], [jq_cv_python_deps],[
+      jq_cv_python_deps=yes
+      AS_IF([test "x$PIPENV" = "x" || \
+      ! bmsg="`cd ${srcdir}/docs; LC_ALL=$LANG "$PIPENV" --venv`"],[
+         jq_cv_python_deps=no
+      ])
+   ])
+
+   AS_IF([test "x$jq_cv_python_deps" != "xyes"], [
+      AC_MSG_WARN([Error checking python dependencies: $bmsg
+*****************************************************************
+*  Python dependencies for building jq documentation not found. *
+---
+builtin.c
+builtin.h
+builtin.jq
+bytecode.c
+bytecode.h
+compile.c
+compile.h
+decNumber
+exec_stack.h
+execute.c
+inject_errors.c
+jq.h
+jq_parser.h
+jq_test.c
+jv.c
+jv.h
+jv_alloc.c
+jv_alloc.h
+jv_aux.c
+jv_dtoa.c
+jv_dtoa.h
+jv_dtoa_tsd.c
+jv_dtoa_tsd.h
+jv_file.c
+jv_parse.c
+jv_print.c
+jv_private.h
+jv_thread.h
+jv_unicode.c
+jv_unicode.h
+jv_utf8_tables.h
+lexer.c
+lexer.h
+lexer.l
+libm.h
+linker.c
+linker.h
+locfile.c
+locfile.h
+main.c
+opcode_list.h
+parser.c
+parser.h
+parser.y
+util.c
+util.h

@@ -1,0 +1,267 @@
+#!/bin/sh
+
+. "${0%/*}/setup" "$@"
+
+$VALGRIND $Q $JQ -L "$mods" --run-tests $JQTESTDIR/base64.test
+#!/bin/sh
+
+. "${0%/*}/setup" "$@"
+
+$VALGRIND $Q $JQ -L "$mods" --run-tests $JQTESTDIR/jq.test
+#!/bin/sh
+
+# This is meant to be included by each test's shell script driver.
+
+if [ -n "$TRACE_TESTS" ]; then
+    set -x
+fi
+
+set -eu
+
+JQTESTDIR=$(cd "$(dirname "$0")" && pwd)
+JQBASEDIR=$JQTESTDIR/..
+JQ=${JQ:-$JQBASEDIR/jq}
+
+if [ -z "${NO_VALGRIND-}" ] && which valgrind > /dev/null; then
+    VALGRIND="valgrind --error-exitcode=1 --leak-check=full \
+                       --suppressions=$JQTESTDIR/onig.supp \
+                       --suppressions=$JQTESTDIR/local.supp"
+    VG_EXIT0=--error-exitcode=0
+    Q=-q
+else
+    VALGRIND=
+    VG_EXIT0=
+    Q=
+fi
+
+mods=$JQTESTDIR/modules
+
+clean=true
+d=
+clean () {
+    if ! $clean; then
+        echo "See temp files in $d!"
+    elif [ -n "$d" ]; then
+        rm -rf "$d"
+    fi
+}
+trap clean EXIT
+d=$(mktemp -d -t jqXXXXXX || true)
+if [ -z "$d" ]; then
+    echo "Your OS does not support mktemp(1) -d" 1>&2
+    exit 1
+fi
+===
+#ifndef COMPILE_H
+#define COMPILE_H
+#include <stdint.h>
+#include "jv.h"
+#include "bytecode.h"
+#include "locfile.h"
+
+struct inst;
+typedef struct inst inst;
+
+
+typedef struct block {
+  inst* first;
+  inst* last;
+} block;
+
+block gen_location(location, struct locfile*, block);
+
+block gen_noop();
+int block_is_noop(block b);
+block gen_op_simple(opcode op);
+block gen_error(jv constant);
+block gen_const(jv constant);
+block gen_const_global(jv constant, const char *name);
+int block_is_const(block b);
+jv_kind block_const_kind(block b);
+jv block_const(block b);
+block gen_op_target(opcode op, block target);
+block gen_op_unbound(opcode op, const char* name);
+block gen_op_bound(opcode op, block binder);
+block gen_op_var_fresh(opcode op, const char* name);
+block gen_op_pushk_under(jv constant);
+
+block gen_module(block metadata);
+jv block_module_meta(block b);
+block gen_import(const char* name, const char *as, int is_data);
+block gen_import_meta(block import, block metadata);
+block gen_function(const char* name, block formals, block body);
+block gen_param_regular(const char* name);
+block gen_param(const char* name);
+block gen_lambda(block body);
+block gen_call(const char* name, block body);
+block gen_subexp(block a);
+block gen_both(block a, block b);
+block gen_const_object(block expr);
+block gen_collect(block expr);
+block gen_reduce(block source, block matcher, block init, block body);
+block gen_foreach(block source, block matcher, block init, block update, block extract);
+block gen_definedor(block a, block b);
+block gen_condbranch(block iftrue, block iffalse);
+block gen_and(block a, block b);
+block gen_or(block a, block b);
+block gen_dictpair(block k, block v);
+
+block gen_var_binding(block var, const char* name, block body);
+block gen_array_matcher(block left, block curr);
+block gen_object_matcher(block name, block curr);
+block gen_destructure(block var, block matcher, block body);
+block gen_destructure_alt(block matcher);
+
+block gen_cond(block cond, block iftrue, block iffalse);
+block gen_try(block exp, block handler);
+block gen_label(const char *label, block exp);
+
+block gen_cbinding(const struct cfunction* functions, int nfunctions, block b);
+
+void block_append(block* b, block b2);
+block block_join(block a, block b);
+int block_has_only_binders_and_imports(block, int bindflags);
+int block_has_only_binders(block, int bindflags);
+int block_has_main(block);
+int block_is_funcdef(block b);
+int block_is_single(block b);
+block block_bind_library(block binder, block body, int bindflags, const char* libname);
+block block_bind_referenced(block binder, block body, int bindflags);
+block block_bind_self(block binder, int bindflags);
+block block_drop_unreferenced(block body);
+
+jv block_take_imports(block* body);
+jv block_list_funcs(block body, int omit_underscores);
+
+int block_compile(block, struct bytecode**, struct locfile*, jv);
+
+void block_free(block);
+
+
+
+// Here's some horrible preprocessor gunk so that code
+// sequences can be constructed as BLOCK(block1, block2, block3)
+
+#define BLOCK_1(b1) (b1)
+#define BLOCK_2(b1,b2) (block_join((b1),(b2)))
+#define BLOCK_3(b1,b2,b3) (block_join(BLOCK_2(b1,b2),(b3)))
+#define BLOCK_4(b1,b2,b3,b4) (block_join(BLOCK_3(b1,b2,b3),(b4)))
+#define BLOCK_5(b1,b2,b3,b4,b5) (block_join(BLOCK_4(b1,b2,b3,b4),(b5)))
+#define BLOCK_6(b1,b2,b3,b4,b5,b6) (block_join(BLOCK_5(b1,b2,b3,b4,b5),(b6)))
+#define BLOCK_7(b1,b2,b3,b4,b5,b6,b7) (block_join(BLOCK_6(b1,b2,b3,b4,b5,b6),(b7)))
+#define BLOCK_8(b1,b2,b3,b4,b5,b6,b7,b8) (block_join(BLOCK_7(b1,b2,b3,b4,b5,b6,b7),(b8)))
+
+#define BLOCK_IDX(_1,_2,_3,_4,_5,_6,_7,_8,NAME,...) NAME
+#define BLOCK(...) \
+  BLOCK_IDX(__VA_ARGS__, BLOCK_8, BLOCK_7, BLOCK_6, BLOCK_5, BLOCK_4, BLOCK_3, BLOCK_2, BLOCK_1)(__VA_ARGS__)
+
+
+#endif
+===
+#ifndef JV_THREAD_H
+#define JV_THREAD_H
+
+#ifdef WIN32
+#ifndef __MINGW32__
+#include <windows.h>
+#include <winnt.h>
+#include <errno.h>
+
+/* Copied from Heimdal: pthread-like mutexes for WIN32 -- see lib/base/heimbase.h in Heimdal */
+typedef struct pthread_mutex {
+    HANDLE      h;
+} pthread_mutex_t;
+
+#define PTHREAD_MUTEX_INITIALIZER { INVALID_HANDLE_VALUE }
+
+static inline int
+pthread_mutex_init(pthread_mutex_t *m)
+{
+    m->h = CreateSemaphore(NULL, 1, 1, NULL);
+    if (m->h == INVALID_HANDLE_VALUE)
+        return EAGAIN;
+    return 0;
+}
+
+static inline int
+pthread_mutex_lock(pthread_mutex_t *m)
+{
+    HANDLE h, new_h;
+    int created = 0;
+
+    h = InterlockedCompareExchangePointer(&m->h, m->h, m->h);
+    if (h == INVALID_HANDLE_VALUE || h == NULL) {
+        created = 1;
+        new_h = CreateSemaphore(NULL, 0, 1, NULL);
+        if (new_h == INVALID_HANDLE_VALUE)
+            return EAGAIN;
+        if (InterlockedCompareExchangePointer(&m->h, new_h, h) != h) {
+            created = 0;
+            CloseHandle(new_h);
+        }
+    }
+    if (!created)
+        WaitForSingleObject(m->h, INFINITE);
+    return 0;
+}
+
+static inline int
+pthread_mutex_unlock(pthread_mutex_t *m)
+{
+    if (ReleaseSemaphore(m->h, 1, NULL) == FALSE)
+        return EPERM;
+    return 0;
+}
+static inline int
+pthread_mutex_destroy(pthread_mutex_t *m)
+{
+    HANDLE h;
+
+    h = InterlockedCompareExchangePointer(&m->h, INVALID_HANDLE_VALUE, m->h);
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    return 0;
+}
+
+typedef unsigned long pthread_key_t;
+int pthread_key_create(pthread_key_t *, void (*)(void *));
+int pthread_setspecific(pthread_key_t, void *);
+void *pthread_getspecific(pthread_key_t);
+#else
+#include <pthread.h>
+#endif
+#else
+#include <pthread.h>
+#endif
+#endif /* JV_THREAD_H */
+===
+LIBM_DDD_NO(nexttoward)
+#endif
+#if defined(HAVE_POW10) && !defined(WIN32)
+LIBM_DD(pow10)
+#else
+LIBM_DD_NO(pow10)
+#endif
+#ifdef HAVE_RINT
+LIBM_DD(rint)
+#else
+LIBM_DD_NO(rint)
+#if defined(WIN32) && !defined(HAVE_STRPTIME)
+/* http://cvsweb.netbsd.org/bsdweb.cgi/~checkout~/src/lib/libc/time/strptime.c?only_with_tag=HEAD
+ * NetBSD implementation strptime().
+ * Format description: https://netbsd.gw.com/cgi-bin/man-cgi?strptime+3+NetBSD-current
+ * Adapted by https://github.com/res2001 (https://github.com/res2001/strptime).
+*/
+
+#include <ctype.h>
+#include <string.h>
+#include <time.h>
+#include <stdint.h>
+
+static const unsigned char *conv_num(const unsigned char *, int *, unsigned int, unsigned int);
+static const unsigned char *find_string(const unsigned char *, int *, const char * const *, const char * const *, int);
+
+/*
+ * We do not implement alternate representations. However, we always
+src/util.c:454:#if defined(WIN32) && !defined(HAVE_STRPTIME)
+src/builtin.c:1437:#ifndef HAVE_STRPTIME

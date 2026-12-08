@@ -1,0 +1,161 @@
+#!/bin/sh -x
+
+. "${0%/*}/setup" "$@"
+
+msys=false
+mingw=false
+case "$(uname -s)" in
+MSYS*)  msys=true;;
+MINGW*) mingw=true;;
+esac
+
+JQ_NO_B=$JQ
+JQ="$JQ -b"
+
+PATH=$JQBASEDIR:$PATH $JQBASEDIR/tests/jq-f-test.sh > /dev/null
+
+if [ -f "$JQBASEDIR/.libs/libinject_errors.so" ]; then
+  # Do some simple error injection tests to check that we're handling
+  # I/O errors correctly.
+  (
+  libinject=$JQBASEDIR/.libs/libinject_errors.so
+  cd $d
+  LD_PRELOAD=$libinject $JQ . /dev/null
+  touch fail_read
+  LD_PRELOAD=$libinject $JQ . fail_read && exit 2
+  touch fail_close
+  LD_PRELOAD=$libinject $JQ . fail_close && exit 2
+  true
+  )
+fi
+
+printf 'a\0b\nc\0d\ne' > $d/input
+$VALGRIND $Q $JQ -Rse '. == "a\u0000b\nc\u0000d\ne"' $d/input
+$VALGRIND $Q $JQ -Rne '[inputs] == ["a\u0000b", "c\u0000d", "e"]' $d/input
+
+## Test constant folding
+
+## XXX If we add a builtin to list the program's disassembly then we can
+## move all of these into tests/all.test
+
+# String constant folding (addition only)
+nref=$($VALGRIND $Q $JQ -n --debug-dump-disasm '"foo"' | wc -l)
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '"foo" + "bar"' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for strings didn't work"
+  exit 1
+fi
+
+# Numeric constant folding (binary operators)
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '1+1' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '1-1' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '2*3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9/3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9%3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9==3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9!=3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9<3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9>3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9<=3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '9>=3' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for numbers didn't work"
+  exit 1
+fi
+
+## Test JSON sequence support
+
+cat > $d/expected <<EOF
+jq: ignoring parse error: Truncated value at line 2, column 5
+jq: ignoring parse error: Truncated value at line 2, column 25
+jq: ignoring parse error: Truncated value at line 2, column 41
+EOF
+printf '1\0362 3\n[0,1\036[4,5]true"ab"{"c":4\036{}{"d":5,"e":6"\036false\n'|$VALGRIND $Q $JQ -ces --seq '. == [2,3,[4,5],true,"ab",{},false]' > /dev/null 2> $d/out
+cmp $d/out $d/expected
+
+cat > $d/expected <<EOF
+jq: ignoring parse error: Truncated value at line 2, column 5
+jq: ignoring parse error: Truncated value at line 2, column 25
+jq: ignoring parse error: Truncated value at line 3, column 1
+EOF
+=====
+425:# Check $JQ_COLORS
+426:unset JQ_COLORS
+428:## Default colors, null input
+429:$JQ -Ccn . > $d/color
+430:printf '\033[0;90mnull\033[0m\n' > $d/expect
+431:cmp $d/color $d/expect
+433:## Set non-default color, null input
+434:JQ_COLORS='4;31' $JQ -Ccn . > $d/color
+435:printf '\033[4;31mnull\033[0m\n' > $d/expect
+436:cmp $d/color $d/expect
+438:## Default colors, complex input
+439:$JQ -Ccn '[{"a":true,"b":false},123,null]' > $d/color
+441:  printf '\033[1;39m[\033[1;39m{'
+442:  printf '\033[0m\033[1;34m"a"\033['
+443:  printf '0m\033[1;39m:\033[0m\033['
+444:  printf '0;39mtrue\033[0m\033[1'
+445:  printf ';39m,\033[0m\033[1;34m'
+446:  printf '"b"\033[0m\033[1;39m:\033'
+447:  printf '[0m\033[0;39mfalse\033'
+448:  printf '[0m\033[1;39m\033[1;39'
+449:  printf 'm}\033[0m\033[1;39m,\033['
+450:  printf '0;39m123\033[0m\033[1;'
+451:  printf '39m,\033[0;90mnull\033'
+452:  printf '[0m\033[1;39m\033[1;39'
+453:  printf 'm]\033[0m\n'
+455:cmp $d/color $d/expect
+457:## Set non-default colors, complex input
+458:JQ_COLORS='0;30:0;31:0;32:0;33:0;34:1;35:1;36:1;37' \
+459:  $JQ -Ccn '[{"a":true,"b":false},123,null]' > $d/color
+462:  printf '\033[0m\033[1;37m"a"\033['
+463:  printf '0m\033[1;36m:\033[0m\033['
+464:  printf '0;32mtrue\033[0m\033[1'
+465:  printf ';36m,\033[0m\033[1;37m'
+466:  printf '"b"\033[0m\033[1;36m:\033'
+467:  printf '[0m\033[0;31mfalse\033'
+468:  printf '[0m\033[1;36m\033[1;36'
+469:  printf 'm}\033[0m\033[1;35m,\033['
+470:  printf '0;33m123\033[0m\033[1;'
+471:  printf '35m,\033[0;30mnull\033'
+472:  printf '[0m\033[1;35m\033[1;35'

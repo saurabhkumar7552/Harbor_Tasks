@@ -1,0 +1,94 @@
+/workspace/repo/src/builtin.c:297:static jv f_ltrimstr(jq_state *jq, jv input, jv left) {
+/workspace/repo/src/builtin.c:315:static jv f_rtrimstr(jq_state *jq, jv input, jv right) {
+/workspace/repo/src/builtin.c:1739:  {f_ltrimstr, "ltrimstr", 2},
+/workspace/repo/src/builtin.c:1740:  {f_rtrimstr, "rtrimstr", 2},
+exit:0
+---
+/workspace/repo/src/execute.c:409:      jv v = jv_array_get(jv_copy(frame_current(jq)->bc->constants), *pc++);
+/workspace/repo/src/execute.c:415:      jv v = jv_array_get(jv_copy(frame_current(jq)->bc->constants), *pc++);
+/workspace/repo/src/execute.c:469:      jv v = jv_array_get(jv_copy(frame_current(jq)->bc->constants), *pc++);
+/workspace/repo/src/execute.c:612:      jv val = jv_array_get(jv_copy(frame_current(jq)->bc->constants), *pc++);
+/workspace/repo/src/execute.c:761:          value = jv_array_get(jv_copy(container), idx);
+/workspace/repo/src/jv.c:943:      r = jv_array_append(r, jv_array_get(jv_copy(a), i));
+/workspace/repo/src/jv.c:972:jv jv_array_get(jv j, int idx) {
+/workspace/repo/src/jv.c:1031:      if (!jv_equal(jv_array_get(jv_copy(a), ai + bi), jv_copy(belem)))
+/workspace/repo/src/jv.c:1272:jv jv_string_indexes(jv j, jv k) {
+/workspace/repo/src/jv.c:1348:    jv n = jv_array_get(jv_copy(j), i);
+---
+jv binop_multiply(jv a, jv b) {
+  jv_kind ak = jv_get_kind(a);
+  jv_kind bk = jv_get_kind(b);
+  if (ak == JV_KIND_NUMBER && bk == JV_KIND_NUMBER) {
+    jv r = jv_number(jv_number_value(a) * jv_number_value(b));
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else if ((ak == JV_KIND_STRING && bk == JV_KIND_NUMBER) ||
+             (ak == JV_KIND_NUMBER && bk == JV_KIND_STRING)) {
+    jv str = a;
+    jv num = b;
+    if (ak == JV_KIND_NUMBER) {
+      str = b;
+      num = a;
+    }
+    jv res;
+    double d = jv_number_value(num);
+    if (d < 0 || isnan(d)) {
+      res = jv_null();
+    } else {
+      int n = d;
+      size_t alen = jv_string_length_bytes(jv_copy(str));
+      res = jv_string_empty(alen * n);
+      for (; n > 0; n--) {
+        res = jv_string_append_buf(res, jv_string_value(str), alen);
+      }
+    }
+    jv_free(str);
+    jv_free(num);
+    return res;
+  } else if (ak == JV_KIND_OBJECT && bk == JV_KIND_OBJECT) {
+    return jv_object_merge_recursive(a, b);
+  } else {
+    return type_error2(a, b, "cannot be multiplied");
+  }
+}
+
+jv binop_divide(jv a, jv b) {
+  if (jv_get_kind(a) == JV_KIND_NUMBER && jv_get_kind(b) == JV_KIND_NUMBER) {
+    if (jv_number_value(b) == 0.0)
+      return type_error2(a, b, "cannot be divided because the divisor is zero");
+    jv r = jv_number(jv_number_value(a) / jv_number_value(b));
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else if (jv_get_kind(a) == JV_KIND_STRING && jv_get_kind(b) == JV_KIND_STRING) {
+    return jv_string_split(a, b);
+  } else {
+    return type_error2(a, b, "cannot be divided");
+  }
+}
+
+#define dtoi(n) ((n) < INTMAX_MIN ? INTMAX_MIN : -(n) < INTMAX_MIN ? INTMAX_MAX : (intmax_t)(n))
+jv binop_mod(jv a, jv b) {
+  if (jv_get_kind(a) == JV_KIND_NUMBER && jv_get_kind(b) == JV_KIND_NUMBER) {
+    double na = jv_number_value(a);
+    double nb = jv_number_value(b);
+    if (isnan(na) || isnan(nb)) {
+      jv_free(a);
+      jv_free(b);
+      return jv_number(NAN);
+    }
+    intmax_t bi = dtoi(nb);
+    if (bi == 0)
+      return type_error2(a, b, "cannot be divided (remainder) because the divisor is zero");
+    // Check if the divisor is -1 to avoid overflow when the dividend is INTMAX_MIN.
+    jv r = jv_number(bi == -1 ? 0 : dtoi(na) % bi);
+    jv_free(a);
+    jv_free(b);
+    return r;
+  } else {
+    return type_error2(a, b, "cannot be divided (remainder)");
+  }
+}
+#undef dtoi
+

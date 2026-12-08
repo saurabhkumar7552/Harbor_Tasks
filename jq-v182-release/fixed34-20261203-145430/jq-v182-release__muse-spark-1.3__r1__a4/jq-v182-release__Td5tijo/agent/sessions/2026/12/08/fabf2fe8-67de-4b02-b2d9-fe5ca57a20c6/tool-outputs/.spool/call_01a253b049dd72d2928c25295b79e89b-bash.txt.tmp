@@ -1,0 +1,82 @@
+#!/bin/sh
+
+. "${0%/*}/setup" "$@"
+
+$VALGRIND $Q $JQ -L "$mods" --run-tests $JQTESTDIR/jq.test
+#!/bin/sh
+
+. "${0%/*}/setup" "$@"
+
+$VALGRIND $Q $JQ -L "$mods" --run-tests $JQTESTDIR/base64.test
+#!/bin/sh
+
+. "${0%/*}/setup" "$@"
+
+if [ "$($VALGRIND $Q $JQ -nf $JQTESTDIR/utf8-truncate.jq)" != "true" ]; then
+	echo "UTF-8 byte sequences that span the jv_load_file read buffer are mangled"
+	exit 1
+fi
+
+exit 0
+===
+#!/bin/sh -x
+
+. "${0%/*}/setup" "$@"
+
+msys=false
+mingw=false
+case "$(uname -s)" in
+MSYS*)  msys=true;;
+MINGW*) mingw=true;;
+esac
+
+JQ_NO_B=$JQ
+JQ="$JQ -b"
+
+PATH=$JQBASEDIR:$PATH $JQBASEDIR/tests/jq-f-test.sh > /dev/null
+
+if [ -f "$JQBASEDIR/.libs/libinject_errors.so" ]; then
+  # Do some simple error injection tests to check that we're handling
+  # I/O errors correctly.
+  (
+  libinject=$JQBASEDIR/.libs/libinject_errors.so
+  cd $d
+  LD_PRELOAD=$libinject $JQ . /dev/null
+  touch fail_read
+  LD_PRELOAD=$libinject $JQ . fail_read && exit 2
+  touch fail_close
+  LD_PRELOAD=$libinject $JQ . fail_close && exit 2
+  true
+  )
+fi
+
+printf 'a\0b\nc\0d\ne' > $d/input
+$VALGRIND $Q $JQ -Rse '. == "a\u0000b\nc\u0000d\ne"' $d/input
+$VALGRIND $Q $JQ -Rne '[inputs] == ["a\u0000b", "c\u0000d", "e"]' $d/input
+
+## Test constant folding
+
+## XXX If we add a builtin to list the program's disassembly then we can
+## move all of these into tests/all.test
+
+# String constant folding (addition only)
+nref=$($VALGRIND $Q $JQ -n --debug-dump-disasm '"foo"' | wc -l)
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '"foo" + "bar"' | wc -l)
+if [ $n -ne $nref ]; then
+  echo "Constant expression folding for strings didn't work"
+  exit 1
+fi
+
+# Numeric constant folding (binary operators)
+n=$($VALGRIND $Q $JQ -n --debug-dump-disasm '1+1' | wc -l)
+...
+425:# Check $JQ_COLORS
+426:unset JQ_COLORS
+428:## Default colors, null input
+429:$JQ -Ccn . > $d/color
+431:cmp $d/color $d/expect
+433:## Set non-default color, null input
+434:JQ_COLORS='4;31' $JQ -Ccn . > $d/color
+436:cmp $d/color $d/expect
+438:## Default colors, complex input
+439:$JQ -Ccn '[{"a":true,"b":false},123,null]' > $d/color

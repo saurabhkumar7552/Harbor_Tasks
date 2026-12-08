@@ -1,0 +1,145 @@
+28:#include <limits.h>
+===LOCFILE===
+#include <assert.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include "jq.h"
+#include "jv_alloc.h"
+#include "locfile.h"
+
+
+struct locfile* locfile_init(jq_state *jq, const char *fname, const char* data, int length) {
+  struct locfile* l = jv_mem_alloc(sizeof(struct locfile));
+  l->jq = jq;
+  l->fname = jv_string(fname);
+  l->data = jv_mem_alloc(length);
+  memcpy((char*)l->data,data,length);
+  l->length = length;
+  l->nlines = 1;
+  l->refct = 1;
+  for (int i=0; i<length; i++) {
+    if (data[i] == '\n') l->nlines++;
+  }
+  l->linemap = jv_mem_calloc(l->nlines + 1, sizeof(int));
+  l->linemap[0] = 0;
+  int line = 1;
+  for (int i=0; i<length; i++) {
+    if (data[i] == '\n') {
+      l->linemap[line] = i+1;   // at start of line, not of \n
+      line++;
+    }
+  }
+  l->linemap[l->nlines] = length+1;   // virtual last \n
+  return l;
+}
+
+struct locfile* locfile_retain(struct locfile* l) {
+  l->refct++;
+  return l;
+}
+void locfile_free(struct locfile* l) {
+  if (--(l->refct) == 0) {
+    jv_free(l->fname);
+    jv_mem_free(l->linemap);
+    jv_mem_free((char*)l->data);
+    jv_mem_free(l);
+  }
+}
+
+int locfile_get_line(struct locfile* l, int pos) {
+  assert(pos < l->length);
+  int line = 1;
+  while (l->linemap[line] <= pos) line++;   // == if pos at start (before, never ==, because pos never on \n)
+  assert(line-1 < l->nlines);
+  return line-1;
+}
+
+static int locfile_line_length(struct locfile* l, int line) {
+  assert(line < l->nlines);
+  return l->linemap[line+1] - l->linemap[line] -1;   // -1 to omit \n
+}
+
+void locfile_locate(struct locfile* l, location loc, const char* fmt, ...) {
+  va_list fmtargs;
+  va_start(fmtargs, fmt);
+  int startline;
+  int offset;
+
+  if (loc.start != -1) {
+    startline = locfile_get_line(l, loc.start);
+    offset = l->linemap[startline];
+  }
+
+  jv m1 = jv_string_vfmt(fmt, fmtargs);
+  va_end(fmtargs);
+  if (!jv_is_valid(m1)) {
+    jq_report_error(l->jq, m1);
+    return;
+  }
+  if (loc.start == -1) {
+    jq_report_error(l->jq, jv_string_fmt("jq: error: %s\n<unknown location>", jv_string_value(m1)));
+    jv_free(m1);
+    return;
+  }
+  jv m2 = jv_string_fmt("%s at %s, line %d:\n%.*s%*s", jv_string_value(m1),
+                        jv_string_value(l->fname), startline + 1,
+                        locfile_line_length(l, startline), l->data + offset,
+                        loc.start - offset, "");
+  jv_free(m1);
+  jq_report_error(l->jq, m2);
+  return;
+}
+===PARSER_Y_CARET===
+src/locfile.c:77:    jq_report_error(l->jq, m1);
+src/locfile.c:81:    jq_report_error(l->jq, jv_string_fmt("jq: error: %s\n<unknown location>", jv_string_value(m1)));
+src/locfile.c:90:  jq_report_error(l->jq, m2);
+src/locfile.h:18:  char *error;
+src/parser.y:30:%define parse.error verbose
+src/parser.y:41:%parse-param {int* errors}
+src/parser.y:45:%lex-param {int* errors}
+src/parser.y:135:    yyerror(&l, answer, errors, locations, lexer_param_ptr, msg);  \
+src/parser.y:139:void yyerror(YYLTYPE* loc, block* answer, int* errors,
+src/parser.y:141:  (*errors)++;
+src/parser.y:144:      locfile_locate(locations, *loc, "jq: error: %s (Windows cmd shell quoting issues?)", s);
+src/parser.y:146:      locfile_locate(locations, *loc, "jq: error: %s (Unix shell quoting issues?)", s);
+src/parser.y:149:      locfile_locate(locations, *loc, "jq: error: %s", s);
+src/parser.y:153:int yylex(YYSTYPE* yylval, YYLTYPE* yylloc, block* answer, int* errors,
+src/parser.y:230:  return gen_error(jv_invalid_get_msg(res));
+src/parser.y:354:"if" Exp "then" error {
+src/parser.y:365:"try" Exp "catch" error {
+src/parser.y:632:                    gen_call("error", gen_noop())));
+src/parser.y:636:BREAK error {
+src/parser.y:664:'.' error {
+src/parser.y:668:'.' IDENT error {
+src/parser.y:784:'(' error ')' { $$ = gen_noop(); } |
+src/parser.y:785:'[' error ']' { $$ = gen_noop(); } |
+src/parser.y:786:Term '[' error ']' { $$ = $1; } |
+src/parser.y:787:'{' error '}' { $$ = gen_noop(); }
+src/parser.y:870:error ':' Pattern {
+src/parser.y:937:| error ',' MkDict { $$ = $3; }
+src/parser.y:982:| error ':' ExpD {
+src/parser.y:993:  int errors = 0;
+src/parser.y:995:  yyparse(answer, &errors, locations, &scanner);
+src/parser.y:998:  if (errors > 0) {
+src/parser.y:1002:  return errors;
+src/parser.y:1009:    locfile_locate(locations, UNKNOWN_LOCATION, "jq: error: library should only have function definitions, not a main expression");
+src/compile.c:147:block gen_error(jv constant) {
+src/compile.c:774: * when we have errors.  The approach is as follows:
+src/compile.c:817:    // DESTRUCTURE_ALT to the end of this submatcher so we can skip to the next one on error
+src/compile.c:1078:                                   //               else error end
+src/compile.c:1086:                                                    gen_call("error", gen_noop())))));
+src/compile.c:1146:  int errors = 0;
+src/compile.c:1158:          locfile_locate(curr->locfile, curr->source, "jq: error: break used outside labeled control structure");
+src/compile.c:1160:          locfile_locate(curr->locfile, curr->source, "jq: error: $%s is not defined", curr->symbol);
+src/compile.c:1162:          locfile_locate(curr->locfile, curr->source, "jq: error: %s/%d is not defined", curr->symbol, curr->nactuals);
+src/compile.c:1163:        errors++;
+src/compile.c:1213:          errors += expand_call_arglist(&body, args, env);
+src/compile.c:1232:  return errors;
+src/compile.c:1236:  int errors = 0;
+src/compile.c:1240:  errors += expand_call_arglist(&b, args, env);
+src/compile.c:1280:    errors++;
+src/compile.c:1284:  if (bc->nsubfunctions && !errors) {
+src/compile.c:1303:        errors += compile(subfn, curr->subfn, lf, args, env);

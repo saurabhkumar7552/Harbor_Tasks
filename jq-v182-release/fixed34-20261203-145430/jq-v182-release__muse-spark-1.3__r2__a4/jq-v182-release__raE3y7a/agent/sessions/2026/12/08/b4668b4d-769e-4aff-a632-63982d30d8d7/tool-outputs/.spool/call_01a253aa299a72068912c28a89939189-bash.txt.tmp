@@ -1,0 +1,269 @@
+57:static const jv_refcnt JV_REFCNT_INIT = {1};
+59:static void jvp_refcnt_inc(jv_refcnt* c) {
+63:static int jvp_refcnt_dec(jv_refcnt* c) {
+68:static int jvp_refcnt_unshared(jv_refcnt* c) {
+80:} payload_flags;
+93:#define JVP_FLAGS_NULL      JVP_MAKE_FLAGS(JV_KIND_NULL, JVP_PAYLOAD_NONE)
+105:  case JV_KIND_NULL:    return "null";
+117:const jv JV_NULL = {JVP_FLAGS_NULL, 0, 0, 0, {0}};
+122:jv jv_true() {
+126:jv jv_false() {
+130:jv jv_null() {
+131:  return JV_NULL;
+134:jv jv_bool(int x) {
+149:jv jv_invalid_with_msg(jv err) {
+158:jv jv_invalid() {
+162:jv jv_invalid_get_msg(jv inv) {
+167:    x = jv_copy(((jvp_invalid*)inv.u.ptr)->errmsg);
+173:  jv_free(inv);
+177:int jv_invalid_has_msg(jv inv) {
+180:  jv_free(inv);
+184:static void jvp_invalid_free(jv x) {
+187:    jv_free(((jvp_invalid*)x.u.ptr)->errmsg);
+196:#ifdef USE_DECNUM
+201:#define DECNUMDIGITS 1
+202:#include "decNumber/decNumber.h"
+206:  JVP_NUMBER_DECIMAL = 1
+213:#define JVP_FLAGS_NUMBER_LITERAL      JVP_MAKE_FLAGS(JV_KIND_NUMBER, JVP_MAKE_PFLAGS(JVP_NUMBER_DECIMAL, 1))
+218:#define DEC_NUBMER_DOUBLE_EXTRA_UNITS ((DEC_NUBMER_DOUBLE_PRECISION - DECNUMDIGITS + DECDPUN - 1)/DECDPUN)
+253:static pthread_mutex_t tls_key_defs_lock = PTHREAD_MUTEX_INITIALIZER;
+254:static tls_keys *tls_key_defs;
+263:static __declspec(thread) struct nomem_handler nomem_handler;
+265:static __thread struct tls_values values;
+270:static void
+281:    if (key_defs == NULL)
+291:            assert(key_defs != NULL);
+296:        if (values.values[i] != NULL && dtor != NULL && dtor != DEAD_KEY)
+298:        values.values[i] = NULL;
+304:void jv_tsd_dec_ctx_fini();
+305:void jv_tsd_dec_ctx_init();
+323:        w32_service_thread_detach(NULL);
+337:    if (tls_key_defs == NULL) {
+340:        if (new_key_defs == NULL) {
+347:        if (new_key_defs->keys_dtors == NULL) {
+355:            new_key_defs->keys_dtors[i] = NULL;
+361:         key_defs != NULL;
+365:            if (key_defs->keys_dtors[i] == NULL) {
+373:        if (key_defs->keys_next != NULL)
+379:        if (new_key_defs == NULL)
+385:        if (new_key_defs->keys_dtors == NULL) {
+394:            new_key_defs->keys_dtors[i] = NULL;
+403:static void
+409:    if (kd != NULL)
+410:        *kd = NULL;
+411:    if (dtor_idx != NULL)
+413:    if (dtor != NULL)
+414:        *dtor = NULL;
+420:    while (key_defs != NULL) {
+423:            if (kd != NULL)
+425:            if (dtor_idx != NULL)
+427:            if (dtor != NULL)
+435:        assert(key_defs != NULL);
+448:    key_lookup(key, NULL, NULL, &dtor);
+449:    if (dtor == NULL)
+454:            values.values = NULL;
+460:        if (new_values == NULL)
+463:            new_values[i] = NULL;
+470:    if (values.values[key] != NULL && dtor != NULL && dtor != DEAD_KEY)
+477:void *
+481:        return NULL;
+491:static pthread_key_t dec_ctx_key;
+492:static pthread_once_t dec_ctx_once = PTHREAD_ONCE_INIT;
+498:void jv_tsd_dec_ctx_fini() {
+500:  pthread_setspecific(dec_ctx_key, NULL);
+503:void jv_tsd_dec_ctx_init() {
+511:static decContext* tsd_dec_ctx_get(pthread_key_t *key) {
+524:      ctx->digits = MIN(DEC_MAX_DIGITS,
+539:  char * literal_data;
+540:  decNumber num_decimal; // must be the last field in the structure for memory management
+541:} jvp_literal_number;
+544:  decNumber number;
+545:  decNumberUnit units[DEC_NUBMER_DOUBLE_EXTRA_UNITS];
+546:} decNumberDoublePrecision;
+549:static inline int jvp_number_is_literal(jv n) {
+554:static jvp_literal_number* jvp_literal_number_ptr(jv j) {
+556:  return (jvp_literal_number*)j.u.ptr;
+559:static decNumber* jvp_dec_number_ptr(jv j) {
+561:  return &(((jvp_literal_number*)j.u.ptr)->num_decimal);
+564:static jvp_literal_number* jvp_literal_number_alloc(unsigned literal_length) {
+566:  /* The number of units needed is ceil(DECNUMDIGITS/DECDPUN)         */
+567:  int units = ((literal_length+DECDPUN-1)/DECDPUN);
+569:  jvp_literal_number* n = jv_mem_alloc(
+570:    sizeof(jvp_literal_number)
+571:    + sizeof(decNumberUnit) * units
+577:static jv jvp_literal_number_new(const char * literal) {
+579:  jvp_literal_number * n = jvp_literal_number_alloc(strlen(literal));
+582:  n->literal_data = NULL;
+585:  decNumberFromString(&n->num_decimal, literal, ctx);
+597:static double jvp_literal_number_to_double(jv j) {
+602:  decContextDefault(&dblCtx, DEC_INIT_DECIMAL64);
+605:  decNumber *p_dec_number = jvp_dec_number_ptr(j);
+606:  decNumberDoublePrecision dec_double;
+607:  char literal[DEC_NUBMER_DOUBLE_PRECISION + DEC_NUMBER_STRING_GUARD + 1];
+611:  decNumberReduce(&dec_double.number, p_dec_number, &dblCtx);
+613:  decNumberToString(&dec_double.number, literal);
+616:  return jvp_strtod(tsd_dtoa_context_get(), literal, &end);
+619:static const char* jvp_literal_number_literal(jv n) {
+621:  decNumber *pdec = jvp_dec_number_ptr(n);
+622:  jvp_literal_number* plit = jvp_literal_number_ptr(n);
+624:  if (decNumberIsNaN(pdec)) {
+628:  if (decNumberIsInfinite(pdec)) {
+629:    // We cannot preserve the literal data of numbers outside the limited
+630:    // range of exponent. Since `decNumberToString` returns "Infinity"
+634:    return NULL;
+637:  if (plit->literal_data == NULL) {
+638:    int len = jvp_dec_number_ptr(n)->digits + 15 /* 14 + NUL */;
+639:    plit->literal_data = jv_mem_alloc(len);
+642:    // don't do decNumberTrim(pdec);
+644:    decNumberToString(pdec, plit->literal_data);
+647:  return plit->literal_data;
+650:int jv_number_has_literal(jv n) {
+655:const char* jv_number_get_literal(jv n) {
+659:    return jvp_literal_number_literal(n);
+661:    return NULL;
+665:jv jv_number_with_literal(const char * literal) {
+666:  return jvp_literal_number_new(literal);
+668:#endif /* USE_DECNUM */
+670:jv jv_number(double x) {
+672:#ifdef USE_DECNUM
+682:static void jvp_number_free(jv j) {
+684:#ifdef USE_DECNUM
+686:    jvp_literal_number* n = jvp_literal_number_ptr(j);
+687:    if (n->literal_data) {
+688:      jv_mem_free(n->literal_data);
+697:#ifdef USE_DECNUM
+699:    jvp_literal_number* n = jvp_literal_number_ptr(j);
+702:      n->num_double = jvp_literal_number_to_double(j);
+712:int jv_is_integer(jv j){
+725:int jvp_number_is_nan(jv n) {
+728:#ifdef USE_DECNUM
+730:    decNumber *pdec = jvp_dec_number_ptr(n);
+731:    return decNumberIsNaN(pdec);
+737:int jvp_number_cmp(jv a, jv b) {
+741:#ifdef USE_DECNUM
+744:      decNumber number;
+745:      decNumberUnit units[1];
+748:    decNumberCompare(&res.number,
+753:    if (decNumberIsZero(&res.number)) {
+755:    } else if (decNumberIsNegative(&res.number)) {
+772:static int jvp_number_equal(jv a, jv b) {
+783:static int imax(int a, int b) {
+795:static jvp_array* jvp_array_ptr(jv a) {
+800:static jvp_array* jvp_array_alloc(unsigned size) {
+808:static jv jvp_array_new(unsigned size) {
+813:static void jvp_array_free(jv a) {
+818:      jv_free(array->elements[i]);
+824:static int jvp_array_length(jv a) {
+829:static int jvp_array_offset(jv a) {
+834:static jv* jvp_array_read(jv a, int i) {
+845:static jv* jvp_array_write(jv* a, int i) {
+853:      array->elements[j] = JV_NULL;
+865:        jv_copy(array->elements[j + jvp_array_offset(*a)]);
+868:      new_array->elements[j] = JV_NULL;
+878:static int jvp_array_equal(jv a, jv b) {
+885:    if (!jv_equal(jv_copy(*jvp_array_read(a, i)),
+886:                  jv_copy(*jvp_array_read(b, i))))
+892:static void jvp_clamp_slice_params(int len, int *pstart, int *pend)
+904:static int jvp_array_contains(jv a, jv b) {
+909:      if (jv_contains(aelem, jv_copy(belem))) {
+914:    jv_free(belem);
+928:static jv jvp_array_slice(jv a, int start, int end) {
+936:    jv_free(a);
+943:      r = jv_array_append(r, jv_array_get(jv_copy(a), i));
+944:    jv_free(a);
+957:jv jv_array_sized(int n) {
+961:jv jv_array() {
+965:int jv_array_length(jv j) {
+968:  jv_free(j);
+972:jv jv_array_get(jv j, int idx) {
+977:    val = jv_copy(*slot);
+981:  jv_free(j);
+985:jv jv_array_set(jv j, int idx, jv val) {
+991:    jv_free(j);
+992:    jv_free(val);
+997:  jv_free(*slot);
+1002:jv jv_array_append(jv j, jv val) {
+1004:  return jv_array_set(j, jv_array_length(jv_copy(j)), val);
+1007:jv jv_array_concat(jv a, jv b) {
+1015:  jv_free(b);
+1019:jv jv_array_slice(jv a, int start, int end) {
+1025:jv jv_array_indexes(jv a, jv b) {
+1029:    jv_free(aelem);
+1031:      if (!jv_equal(jv_array_get(jv_copy(a), ai + bi), jv_copy(belem)))
+1035:      jv_free(belem);
+1041:  jv_free(a);
+1042:  jv_free(b);
+1054:  uint32_t hash;
+1056:  // indicating whether hash has been computed.
+1057:  uint32_t length_hashed;
+1062:static jvp_string* jvp_string_ptr(jv a) {
+1067:static jvp_string* jvp_string_alloc(uint32_t size) {
+---JVPARSE2---
+2:  TRY(value(p, jv_string_sized(p->tokenbuf, out - p->tokenbuf)));
+3:  p->tokenpos = 0;
+7:static pfunc check_literal(struct jv_parser* p) {
+8:  if (p->tokenpos == 0) return 0;
+13:  switch (p->tokenbuf[0]) {
+17:    // if it starts with 'n', it could be a literal "nan"
+18:    if (p->tokenbuf[1] == 'u') {
+23:    if (p->tokenpos != plen) return "Invalid literal";
+25:      if (p->tokenbuf[i] != pattern[i])
+26:        return "Invalid literal";
+30:    p->tokenbuf[p->tokenpos] = 0;
+31:#ifdef USE_DECNUM
+32:    jv number = jv_number_with_literal(p->tokenbuf);
+34:      return "Invalid numeric literal";
+39:    double d = jvp_strtod(&p->dtoa, p->tokenbuf, &end);
+41:      return "Invalid numeric literal";
+43:    TRY(value(p, jv_number(d)));
+46:  p->tokenpos = 0;
+82:static int parse_check_done(struct jv_parser* p, jv* out) {
+92:static int stream_check_done(struct jv_parser* p, jv* out) {
+114:static int seq_check_truncation(struct jv_parser* p) {
+115:  return (!p->last_ch_was_ws && (p->stackpos > 0 || p->tokenpos > 0 || jv_get_kind(p->next) == JV_KIND_NUMBER));
+118:static int stream_seq_check_truncation(struct jv_parser* p) {
+120:  return (p->stacklen > 0 || k == JV_KIND_NUMBER || k == JV_KIND_TRUE || k == JV_KIND_FALSE || k == JV_KIND_NULL);
+131:#define check_done(p, o) \
+132:   (((p)->flags & JV_PARSE_STREAMING) ? stream_check_done((p), (o)) : parse_check_done((p), (o)))
+134:#define token(p, ch) \
+135:   (((p)->flags & JV_PARSE_STREAMING) ? stream_token((p), (ch)) : parse_token((p), (ch)))
+137:#define check_truncation(p) \
+138:   (((p)->flags & JV_PARSE_STREAMING) ? stream_seq_check_truncation((p)) : seq_check_truncation((p)))
+151:    if (check_truncation(p)) {
+152:      if (check_literal(p) == 0 && is_top_num(p))
+156:    TRY(check_literal(p));
+157:    if (p->st == JV_PARSER_NORMAL && check_done(p, out))
+173:      TRY(check_literal(p));
+174:      if (check_done(p, out)) answer = OK;
+178:      tokenadd(p, ch);
+186:      TRY(token(p, ch));
+191:    if (check_done(p, out)) answer = OK;
+196:      if (check_done(p, out)) answer = OK;
+198:      tokenadd(p, ch);
+278:  if ((p->flags & JV_PARSE_STREAMING) && stream_check_done(p, &value))
+334:    if ((msg = check_literal(p))) {
+---SIZES---
+/workspace/repo/src/jv.c:40:#include <limits.h>
+/workspace/repo/src/jv.c:209:#define JV_NUMBER_SIZE_INIT      (0)
+/workspace/repo/src/jv.c:210:#define JV_NUMBER_SIZE_CONVERTED (1)
+/workspace/repo/src/jv.c:524:      ctx->digits = MIN(DEC_MAX_DIGITS,
+/workspace/repo/src/jv.c:593:  jv r = {JVP_FLAGS_NUMBER_LITERAL, 0, 0, JV_NUMBER_SIZE_INIT, {&n->refcnt}};
+/workspace/repo/src/jv.c:629:    // We cannot preserve the literal data of numbers outside the limited
+/workspace/repo/src/jv.c:701:    if (j.size != JV_NUMBER_SIZE_CONVERTED) {
+/workspace/repo/src/jv.c:703:      j.size = JV_NUMBER_SIZE_CONVERTED;
+/workspace/repo/src/jv.c:780:#define ARRAY_SIZE_ROUND_UP(n) (((n)*3)/2)
+/workspace/repo/src/jv.c:861:    jvp_array* new_array = jvp_array_alloc(ARRAY_SIZE_ROUND_UP(new_length));
+/workspace/repo/src/jv.c:1739:#define DEFAULT_OBJECT_SIZE 8
+/workspace/repo/src/jv_parse.c:13:#ifndef MAX_PARSING_DEPTH
+/workspace/repo/src/jv_parse.c:14:#define MAX_PARSING_DEPTH (256)
+/workspace/repo/src/jv_parse.c:159:    if (p->stackpos >= MAX_PARSING_DEPTH) return "Exceeds depth limit for parsing";
+/workspace/repo/src/jv_parse.c:165:    if (p->stackpos >= MAX_PARSING_DEPTH) return "Exceeds depth limit for parsing";
+/workspace/repo/src/jv_parse.c:424:    p->tokenlen = p->tokenlen*2 + 256;
+/workspace/repo/src/jv_parse.c:484:          codepoint = 0x10000 + (((codepoint - 0xD800) << 10)
+/workspace/repo/src/jv_print.c:19:#ifndef MAX_PRINT_DEPTH
+/workspace/repo/src/jv_print.c:20:#define MAX_PRINT_DEPTH (256)
+/workspace/repo/src/jv_print.c:171:        c -= 0x10000;
+/workspace/repo/src/jv_print.c:184:  char buf[JVP_DTOA_FMT_MAX_LEN];
+/workspace/repo/src/jv_print.c:192:  char buf[JVP_DTOA_FMT_MAX_LEN];
+/workspace/repo/src/jv_print.c:199:  if (indent > MAX_PRINT_DEPTH) {
+/workspace/repo/src/jv_print.c:200:    put_str("<skipped: too deep>", F, S, flags & JV_PRINT_ISATTY);

@@ -1,0 +1,122 @@
+  }
+  if (pattern) {
+    if (p->tokenpos != plen) return "Invalid literal";
+    for (int i=0; i<plen; i++)
+      if (p->tokenbuf[i] != pattern[i])
+        return "Invalid literal";
+    TRY(value(p, v));
+  } else {
+    // FIXME: better parser
+    p->tokenbuf[p->tokenpos] = 0;
+#ifdef USE_DECNUM
+    jv number = jv_number_with_literal(p->tokenbuf);
+    if (jv_get_kind(number) == JV_KIND_INVALID) {
+      return "Invalid numeric literal";
+    }
+    TRY(value(p, number));
+#else
+    char *end = 0;
+    double d = jvp_strtod(&p->dtoa, p->tokenbuf, &end);
+    if (end == 0 || *end != 0) {
+      return "Invalid numeric literal";
+    }
+    TRY(value(p, jv_number(d)));
+#endif
+  }
+  p->tokenpos = 0;
+  return 0;
+}
+
+typedef enum {
+  LITERAL,
+  WHITESPACE,
+  STRUCTURE,
+  QUOTE,
+  INVALID
+} chclass;
+
+static chclass classify(char c) {
+  switch (c) {
+  case ' ':
+  case '\t':
+  case '\r':
+  case '\n':
+    return WHITESPACE;
+  case '"':
+    return QUOTE;
+  case '[':
+  case ',':
+  case ']':
+  case '{':
+  case ':':
+  case '}':
+    return STRUCTURE;
+  default:
+    return LITERAL;
+  }
+}
+
+
+static const presult OK = "output produced";
+
+static int parse_check_done(struct jv_parser* p, jv* out) {
+  if (p->stackpos == 0 && jv_is_valid(p->next)) {
+    *out = p->next;
+    p->next = jv_invalid();
+    return 1;
+  } else {
+    return 0;
+  }
+}
+
+static int stream_check_done(struct jv_parser* p, jv* out) {
+  if (p->stacklen == 0 && jv_is_valid(p->next)) {
+    *out = JV_ARRAY(jv_copy(p->path),p->next);
+    p->next = jv_invalid();
+    return 1;
+  } else if (jv_is_valid(p->output)) {
+    if (jv_array_length(jv_copy(p->output)) > 2) {
+      // At end of an array or object, necessitating one more output by
+      // which to indicate this
+      *out = jv_array_slice(jv_copy(p->output), 0, 2);
+===
+src/jv.c:196:#ifdef USE_DECNUM
+src/jv.c:201:#define DECNUMDIGITS 1
+src/jv.c:202:#include "decNumber/decNumber.h"
+src/jv.c:218:#define DEC_NUBMER_DOUBLE_EXTRA_UNITS ((DEC_NUBMER_DOUBLE_PRECISION - DECNUMDIGITS + DECDPUN - 1)/DECDPUN)
+src/jv.c:539:  char * literal_data;
+src/jv.c:540:  decNumber num_decimal; // must be the last field in the structure for memory management
+src/jv.c:541:} jvp_literal_number;
+src/jv.c:544:  decNumber number;
+src/jv.c:545:  decNumberUnit units[DEC_NUBMER_DOUBLE_EXTRA_UNITS];
+src/jv.c:546:} decNumberDoublePrecision;
+src/jv.c:549:static inline int jvp_number_is_literal(jv n) {
+src/jv.c:554:static jvp_literal_number* jvp_literal_number_ptr(jv j) {
+src/jv.c:556:  return (jvp_literal_number*)j.u.ptr;
+src/jv.c:559:static decNumber* jvp_dec_number_ptr(jv j) {
+src/jv.c:561:  return &(((jvp_literal_number*)j.u.ptr)->num_decimal);
+src/jv.c:564:static jvp_literal_number* jvp_literal_number_alloc(unsigned literal_length) {
+src/jv.c:566:  /* The number of units needed is ceil(DECNUMDIGITS/DECDPUN)         */
+src/jv.c:567:  int units = ((literal_length+DECDPUN-1)/DECDPUN);
+src/jv.c:569:  jvp_literal_number* n = jv_mem_alloc(
+src/jv.c:570:    sizeof(jvp_literal_number)
+src/jv.c:571:    + sizeof(decNumberUnit) * units
+src/jv.c:577:static jv jvp_literal_number_new(const char * literal) {
+src/jv.c:579:  jvp_literal_number * n = jvp_literal_number_alloc(strlen(literal));
+src/jv.c:582:  n->literal_data = NULL;
+src/jv.c:585:  decNumberFromString(&n->num_decimal, literal, ctx);
+src/jv.c:597:static double jvp_literal_number_to_double(jv j) {
+src/jv.c:605:  decNumber *p_dec_number = jvp_dec_number_ptr(j);
+src/jv.c:606:  decNumberDoublePrecision dec_double;
+src/jv.c:607:  char literal[DEC_NUBMER_DOUBLE_PRECISION + DEC_NUMBER_STRING_GUARD + 1];
+src/jv.c:611:  decNumberReduce(&dec_double.number, p_dec_number, &dblCtx);
+src/jv.c:613:  decNumberToString(&dec_double.number, literal);
+src/jv.c:616:  return jvp_strtod(tsd_dtoa_context_get(), literal, &end);
+src/jv.c:619:static const char* jvp_literal_number_literal(jv n) {
+src/jv.c:621:  decNumber *pdec = jvp_dec_number_ptr(n);
+src/jv.c:622:  jvp_literal_number* plit = jvp_literal_number_ptr(n);
+src/jv.c:624:  if (decNumberIsNaN(pdec)) {
+src/jv.c:628:  if (decNumberIsInfinite(pdec)) {
+src/jv.c:629:    // We cannot preserve the literal data of numbers outside the limited
+src/jv.c:630:    // range of exponent. Since `decNumberToString` returns "Infinity"
+src/jv.c:637:  if (plit->literal_data == NULL) {

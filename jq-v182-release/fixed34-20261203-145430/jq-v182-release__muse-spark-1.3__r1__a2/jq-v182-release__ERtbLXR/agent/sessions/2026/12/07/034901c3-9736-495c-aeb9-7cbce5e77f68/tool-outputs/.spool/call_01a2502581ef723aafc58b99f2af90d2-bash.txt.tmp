@@ -1,0 +1,250 @@
+diff --git a/src/builtin.c b/src/builtin.c
+index 902490d..87695c7 100755
+--- a/src/builtin.c
++++ b/src/builtin.c
+@@ -57,7 +57,7 @@ BINOPS
+ 
+ 
+ static jv type_error(jv bad, const char* msg) {
+-  char errbuf[15];
++  char errbuf[30];
+   const char *badkind = jv_kind_name(jv_get_kind(bad));
+   jv err = jv_invalid_with_msg(jv_string_fmt("%s (%s) %s", badkind,
+                                              jv_dump_string_trunc(bad, errbuf, sizeof(errbuf)),
+@@ -66,7 +66,7 @@ static jv type_error(jv bad, const char* msg) {
+ }
+ 
+ static jv type_error2(jv bad1, jv bad2, const char* msg) {
+-  char errbuf1[15],errbuf2[15];
++  char errbuf1[30],errbuf2[30];
+   const char *badkind1 = jv_kind_name(jv_get_kind(bad1));
+   const char *badkind2 = jv_kind_name(jv_get_kind(bad2));
+   jv err = jv_invalid_with_msg(jv_string_fmt("%s (%s) and %s (%s) %s",
+@@ -254,11 +254,68 @@ static jv f_negate(jq_state *jq, jv input) {
+   if (jv_get_kind(input) != JV_KIND_NUMBER) {
+     return type_error(input, "cannot be negated");
+   }
++#ifdef USE_DECNUM
++  if (jv_number_has_literal(input)) {
++    const char *literal = jv_number_get_literal(input);
++    jv ret;
++    if (literal == NULL) {
++      // NaN or Infinity: no literal to preserve, fall back to double
++      ret = jv_number(-jv_number_value(input));
++    } else if (literal[0] == '-') {
++      ret = jv_number_with_literal(literal + 1);
++    } else {
++      size_t len = strlen(literal);
++      char *neg = jv_mem_alloc(len + 2);
++      neg[0] = '-';
++      memcpy(neg + 1, literal, len + 1);
++      ret = jv_number_with_literal(neg);
++      jv_mem_free(neg);
++    }
++    jv_free(input);
++    return ret;
++  }
++#endif
+   jv ret = jv_number(-jv_number_value(input));
+   jv_free(input);
+   return ret;
+ }
+ 
++static int is_jq_space(unsigned char c) {
++  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
++}
++
++static jv f_trim_generic(jq_state *jq, jv input, int do_left, int do_right) {
++  if (jv_get_kind(input) != JV_KIND_STRING) {
++    return ret_error(input, jv_string("trim input must be a string"));
++  }
++  const char *s = jv_string_value(input);
++  int len = jv_string_length_bytes(jv_copy(input));
++  int start = 0, end = len;
++  if (do_left) {
++    while (start < end && is_jq_space((unsigned char)s[start]))
++      start++;
++  }
++  if (do_right) {
++    while (end > start && is_jq_space((unsigned char)s[end - 1]))
++      end--;
++  }
++  jv res = jv_string_sized(s + start, end - start);
++  jv_free(input);
++  return res;
++}
++
++static jv f_trim(jq_state *jq, jv input) {
++  return f_trim_generic(jq, input, 1, 1);
++}
++
++static jv f_ltrim(jq_state *jq, jv input) {
++  return f_trim_generic(jq, input, 1, 0);
++}
++
++static jv f_rtrim(jq_state *jq, jv input) {
++  return f_trim_generic(jq, input, 0, 1);
++}
++
+ static jv f_startswith(jq_state *jq, jv a, jv b) {
+   if (jv_get_kind(a) != JV_KIND_STRING || jv_get_kind(b) != JV_KIND_STRING)
+     return ret_error2(a, b, jv_string("startswith() requires string inputs"));
+@@ -295,32 +352,46 @@ static jv f_endswith(jq_state *jq, jv a, jv b) {
+ }
+ 
+ static jv f_ltrimstr(jq_state *jq, jv input, jv left) {
+-  jv startswith = f_startswith(jq, jv_copy(input), jv_copy(left));
+-  if (jv_get_kind(startswith) != JV_KIND_TRUE) {
+-    jv_free(startswith);
++  if (jv_get_kind(input) != JV_KIND_STRING || jv_get_kind(left) != JV_KIND_STRING) {
++    jv_free(input);
+     jv_free(left);
+-    return input;
++    return jv_invalid_with_msg(jv_string("startswith() requires string inputs"));
+   }
+   /*
+    * FIXME It'd be better to share the suffix with the original input --
+    * that we could do, we just can't share prefixes.
+    */
+-  int prefixlen = jv_string_length_bytes(left);
+-  jv res = jv_string_sized(jv_string_value(input) + prefixlen,
+-                           jv_string_length_bytes(jv_copy(input)) - prefixlen);
+-  jv_free(input);
+-  return res;
++  int prefixlen = jv_string_length_bytes(jv_copy(left));
++  int inlen = jv_string_length_bytes(jv_copy(input));
++  if (prefixlen <= inlen && memcmp(jv_string_value(input), jv_string_value(left), prefixlen) == 0) {
++    jv res = jv_string_sized(jv_string_value(input) + prefixlen, inlen - prefixlen);
++    jv_free(input);
++    jv_free(left);
++    return res;
++  }
++  jv_free(left);
++  return input;
+ }
+ 
+ static jv f_rtrimstr(jq_state *jq, jv input, jv right) {
+-  jv endswith = f_endswith(jq, jv_copy(input), jv_copy(right));
+-  if (jv_get_kind(endswith) == JV_KIND_TRUE) {
+-    jv res = jv_string_sized(jv_string_value(input),
+-                             jv_string_length_bytes(jv_copy(input)) - jv_string_length_bytes(right));
++  if (jv_get_kind(input) != JV_KIND_STRING || jv_get_kind(right) != JV_KIND_STRING) {
++    jv_free(input);
++    jv_free(right);
++    return jv_invalid_with_msg(jv_string("endswith() requires string inputs"));
++  }
++  int suffixlen = jv_string_length_bytes(jv_copy(right));
++  int inlen = jv_string_length_bytes(jv_copy(input));
++  if (suffixlen == 0) {
++    jv_free(right);
++    return input;
++  }
++  if (suffixlen <= inlen &&
++      memcmp(jv_string_value(input) + inlen - suffixlen, jv_string_value(right), suffixlen) == 0) {
++    jv res = jv_string_sized(jv_string_value(input), inlen - suffixlen);
+     jv_free(input);
++    jv_free(right);
+     return res;
+   }
+-  jv_free(endswith);
+   jv_free(right);
+   return input;
+ }
+@@ -495,7 +566,15 @@ static jv f_tonumber(jq_state *jq, jv input) {
+     return input;
+   }
+   if (jv_get_kind(input) == JV_KIND_STRING) {
+-    jv parsed = jv_parse(jv_string_value(input));
++    const char *s = jv_string_value(input);
++    int len = jv_string_length_bytes(jv_copy(input));
++    if (memchr(s, '\0', len) != NULL) {
++      return type_error(input, "cannot be parsed as a number");
++    }
++    if (len > 0 && (is_jq_space((unsigned char)s[0]) || is_jq_space((unsigned char)s[len - 1]))) {
++      return type_error(input, "cannot be parsed as a number");
++    }
++    jv parsed = jv_parse(s);
+     if (!jv_is_valid(parsed) || jv_get_kind(parsed) == JV_KIND_NUMBER) {
+       jv_free(input);
+       return parsed;
+@@ -504,6 +583,37 @@ static jv f_tonumber(jq_state *jq, jv input) {
+   return type_error(input, "cannot be parsed as a number");
+ }
+ 
++static jv f_toboolean(jq_state *jq, jv input) {
++  if (jv_get_kind(input) == JV_KIND_TRUE || jv_get_kind(input) == JV_KIND_FALSE) {
++    return input;
++  }
++  if (jv_get_kind(input) == JV_KIND_NUMBER) {
++    double d = jv_number_value(input);
++    jv_free(input);
++    if (d == 1.0)
++      return jv_true();
++    if (d == 0.0)
++      return jv_false();
++    return jv_invalid_with_msg(jv_string("cannot be parsed as a boolean"));
++  }
++  if (jv_get_kind(input) == JV_KIND_STRING) {
++    const char *s = jv_string_value(input);
++    int len = jv_string_length_bytes(jv_copy(input));
++    if (memchr(s, '\0', len) != NULL) {
++      return type_error(input, "cannot be parsed as a boolean");
++    }
++    if (!strcmp(s, "true") || !strcmp(s, "1")) {
++      jv_free(input);
++      return jv_true();
++    }
++    if (!strcmp(s, "false") || !strcmp(s, "0")) {
++      jv_free(input);
++      return jv_false();
++    }
++  }
++  return type_error(input, "cannot be parsed as a boolean");
++}
++
+ static jv f_length(jq_state *jq, jv input) {
+   if (jv_get_kind(input) == JV_KIND_ARRAY) {
+     return jv_number(jv_array_length(input));
+@@ -512,6 +622,17 @@ static jv f_length(jq_state *jq, jv input) {
+   } else if (jv_get_kind(input) == JV_KIND_STRING) {
+     return jv_number(jv_string_length_codepoints(input));
+   } else if (jv_get_kind(input) == JV_KIND_NUMBER) {
++#ifdef USE_DECNUM
++    if (jv_number_has_literal(input)) {
++      const char *literal = jv_number_get_literal(input);
++      if (literal != NULL && literal[0] == '-') {
++        jv ret = jv_number_with_literal(literal + 1);
++        jv_free(input);
++        return ret;
++      }
++      return input;
++    }
++#endif
+     jv r = jv_number(fabs(jv_number_value(input)));
+     jv_free(input);
+     return r;
+@@ -539,6 +660,13 @@ static jv f_utf8bytelength(jq_state *jq, jv input) {
+ 
+ #define CHARS_ALPHANUM "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+ 
++static int hexval(char c) {
++  if (c >= '0' && c <= '9') return c - '0';
++  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++  return -1;
++}
++
+ static const unsigned char BASE64_ENCODE_TABLE[64 + 1] = CHARS_ALPHANUM "+/";
+ static const unsigned char BASE64_INVALID_ENTRY = 0xFF;
+ static const unsigned char BASE64_DECODE_TABLE[255] = {
+@@ -728,12 +856,49 @@ static jv f_format(jq_state *jq, jv input, jv fmt) {
+     }
+     jv_free(input);
+     return line;
++  } else if (!strcmp(fmt_s, "urid")) {
++    jv_free(fmt);
++    input = f_tostring(jq, input);
++    const char* s = jv_string_value(input);
++    int len = jv_string_length_bytes(jv_copy(input));
++    char *decoded = jv_mem_alloc(len + 1);
++    int di = 0;
