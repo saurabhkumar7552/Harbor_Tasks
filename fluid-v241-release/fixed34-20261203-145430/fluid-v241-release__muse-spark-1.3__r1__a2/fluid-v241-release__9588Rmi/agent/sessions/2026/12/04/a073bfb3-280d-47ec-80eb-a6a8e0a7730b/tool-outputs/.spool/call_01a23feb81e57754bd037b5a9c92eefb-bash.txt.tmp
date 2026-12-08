@@ -1,0 +1,35 @@
+    static (string attr, string rest, CSharpGeneratorDriver driver, Compilation outComp) RunGen(string userCode, string fileName = "User.cs")
+    {
+        var fluidAsm = typeof(FluidValue).Assembly.Location;
+        var refs = new List<MetadataReference>
+        {
+            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Console).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Task).Assembly.Location),
+            MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location),
+            MetadataReference.CreateFromFile(fluidAsm),
+        };
+        // add runtime assemblies dir
+        var rtDir = Path.GetDirectoryName(typeof(object).Assembly.Location);
+        foreach (var dll in new[] { "System.Runtime.dll", "System.Collections.dll", "netstandard.dll" })
+        {
+            var p = Path.Combine(rtDir, dll);
+            if (File.Exists(p)) refs.Add(MetadataReference.CreateFromFile(p));
+        }
+        var tree = CSharpSyntaxTree.ParseText(userCode, new CSharpParseOptions(LanguageVersion.Latest), fileName);
+        var comp = CSharpCompilation.Create("GenTest",
+            new[] { tree },
+            refs,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var genType = typeof(Fluid.SourceGenerator.MemberAccessorGenerator);
+        IIncrementalGenerator gen = (IIncrementalGenerator)Activator.CreateInstance(genType);
+        var driver = CSharpGeneratorDriver.Create(new[] { gen.AsSourceGenerator() }, parseOptions: (CSharpParseOptions)tree.Options);
+        driver = (CSharpGeneratorDriver)driver.RunGenerators(comp);
+        var result = driver.GetRunResult();
+        foreach (var t in result.GeneratedTrees) { if (!t.FilePath.Contains("FluidMemberAccessors")) continue; Console.WriteLine("TREE " + t.FilePath); var lines = t.GetText().ToString().Split('\n'); for (var i = 58; i < Math.Min(lines.Length, 70); i++) Console.WriteLine((i + 1) + ": " + lines[i]); break; }
+        var texts = result.GeneratedTrees.ToDictionary(t => Path.GetFileName(t.FilePath), t => t.GetText().ToString());
+        var attr = texts.FirstOrDefault(kv => kv.Key.Contains("FluidRegisterAttribute")).Value;
+        var rest = string.Join("\n//----\n", texts.Where(kv => !kv.Key.Contains("FluidRegisterAttribute")).Select(kv => kv.Value));
+        // compile check: add generated trees
+        var outComp = comp.AddSyntaxTrees(result.GeneratedTrees);
+        return (attr, rest, driver, outComp);

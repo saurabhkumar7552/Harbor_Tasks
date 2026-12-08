@@ -1,0 +1,2643 @@
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class ArrayValue : FluidValue
+    {
+        public static readonly ArrayValue Empty = new ArrayValue([]);
+
+        public override FluidValues Type => FluidValues.Array;
+
+        public ArrayValue(IReadOnlyList<FluidValue> values)
+        {
+            Values = values ?? [];
+        }
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.IsNil())
+            {
+                return Values.Count == 0;
+            }
+
+            if (other is ArrayValue arrayValue)
+            {
+                if (Values.Count != arrayValue.Values.Count)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < Values.Count; i++)
+                {
+                    var item = Values[i];
+                    var otherItem = arrayValue.Values[i];
+
+                    if (!item.Equals(otherItem))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            else if (other.Type == FluidValues.Empty)
+            {
+                return Values.Count == 0;
+            }
+
+            return false;
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            switch (name)
+            {
+                case "size":
+                    return NumberValue.Create(Values.Count);
+
+                case "first":
+                    if (Values.Count > 0)
+                    {
+                        return Values[0];
+                    }
+                    break;
+
+                case "last":
+                    if (Values.Count > 0)
+                    {
+                        return Values[Values.Count - 1];
+                    }
+                    break;
+
+            }
+
+            return NilValue.Instance;
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            var i = (int)index.ToNumberValue();
+
+            if (i >= 0 && i < Values.Count)
+            {
+                return FluidValue.Create(Values[i], context.Options);
+            }
+
+            return NilValue.Instance;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return Values.Count;
+        }
+
+        public IReadOnlyList<FluidValue> Values { get; }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+
+            foreach (var v in Values)
+            {
+                writer.Write(v.ToStringValue());
+            }
+        }
+
+        public override async ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+
+            foreach (var v in Values)
+            {
+                await writer.WriteAsync(v.ToStringValue());
+            }
+        }
+
+        public override string ToStringValue()
+        {
+            return String.Join("", Values.Select(x => x.ToStringValue()));
+        }
+
+        public override object ToObjectValue()
+        {
+            return Values.Select(x => x.ToObjectValue()).ToArray();
+        }
+
+        public override bool Contains(FluidValue value)
+        {
+            return Values.Contains(value);
+        }
+
+        public override IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            return Values;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is ArrayValue otherValue)
+            {
+                return Equals(otherValue);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            var hc = new HashCode();
+
+            IReadOnlyList<FluidValue> values = Values;
+            int count = values.Count;
+            for (int i = 0; i < count; ++i)
+            {
+                hc.Add(values[i]);
+            }
+
+            return hc.ToHashCode();
+        }
+    }
+}
+using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    /// <summary>
+    /// A FluidValue that wraps a binary expression result.
+    /// It returns the comparison result when used in a boolean context (e.g., {% if %})
+    /// and returns the left operand when rendered (e.g., {{ }}).
+    /// </summary>
+    public sealed class BinaryExpressionFluidValue : FluidValue
+    {
+        private readonly FluidValue _leftOperand;
+        private readonly bool _comparisonResult;
+
+        public BinaryExpressionFluidValue(FluidValue leftOperand, bool comparisonResult)
+        {
+            _leftOperand = leftOperand ?? NilValue.Instance;
+            _comparisonResult = comparisonResult;
+        }
+
+        public override FluidValues Type => _leftOperand.Type;
+
+        public override bool Equals(FluidValue other)
+        {
+            return _leftOperand.Equals(other);
+        }
+
+        public override bool ToBooleanValue()
+        {
+            // Return the comparison result for conditional logic
+            return _comparisonResult;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _leftOperand.ToNumberValue();
+        }
+
+        public override string ToStringValue()
+        {
+            // When converted to string (e.g., for filters), return the boolean result as string
+            return _comparisonResult ? "true" : "false";
+        }
+
+        public override object ToObjectValue()
+        {
+            return _leftOperand.ToObjectValue();
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            // Delegate rendering to the left operand
+            return _leftOperand.WriteToAsync(writer, encoder, cultureInfo);
+        }
+
+        public override bool IsNil()
+        {
+            return _leftOperand.IsNil();
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            return _leftOperand.GetValueAsync(name, context);
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            return _leftOperand.GetIndexAsync(index, context);
+        }
+
+        public override bool Contains(FluidValue value)
+        {
+            return _leftOperand.Contains(value);
+        }
+
+        public override IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            return _leftOperand.Enumerate(context);
+        }
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class BlankValue : FluidValue
+    {
+        public static readonly BlankValue Instance = new BlankValue();
+
+        private BlankValue()
+        {
+        }
+
+        public override FluidValues Type => FluidValues.Empty;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other == this) return true;
+            if (other == BooleanValue.False) return true;
+            if (other == EmptyValue.Instance) return true;
+            if (other.ToObjectValue() == null) return true;
+            if (other.Type == FluidValues.String && string.IsNullOrWhiteSpace(other.ToStringValue())) return true;
+
+            return false;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            // The only values that are falsy in Liquid are nil and false
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return 0;
+        }
+
+        public override object ToObjectValue()
+        {
+            return "";
+        }
+
+        public override string ToStringValue()
+        {
+            return "";
+        }
+
+        public override bool IsNil()
+        {
+            return true;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            return obj is NilValue;
+        }
+
+        public override int GetHashCode()
+        {
+            return GetType().GetHashCode();
+        }
+    }
+}
+﻿using Fluid.Utils;
+using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class BooleanValue : FluidValue
+    {
+        public static readonly BooleanValue False = new BooleanValue(false);
+        public static readonly BooleanValue True = new BooleanValue(true);
+
+        private static readonly object BoxedTrue = true;
+        private static readonly object BoxedFalse = false;
+
+        private readonly bool _value;
+
+        private BooleanValue(bool value)
+        {
+            _value = value;
+        }
+
+        public override FluidValues Type => FluidValues.Boolean;
+
+        public static BooleanValue Create(bool value)
+        {
+            return value ? True : False;
+        }
+
+        public override bool Equals(FluidValue other)
+        {
+            // blank == false -> true
+            if (other.Type == FluidValues.Blank) return !_value;
+
+            return _value == other.ToBooleanValue();
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return _value;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _value ? 1 : 0;
+        }
+
+        public override string ToStringValue()
+        {
+            return _value ? "true" : "false";
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            writer.Write(encoder.Encode(ToStringValue()));
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            var task = writer.WriteAsync(encoder.Encode(ToStringValue()));
+
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value ? BoxedTrue : BoxedFalse;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is BooleanValue otherValue)
+            {
+                return _value.Equals(otherValue._value);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            return _value.GetHashCode();
+        }
+    }
+}
+﻿using Fluid.Utils;
+using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class DateTimeValue : FluidValue
+    {
+        private readonly DateTimeOffset _value;
+
+        public DateTimeValue(DateTimeOffset value)
+        {
+            _value = value;
+        }
+
+        public DateTimeValue(DateTime value)
+        {
+            // Handle edge cases where DateTime cannot be safely converted to DateTimeOffset
+            // with local timezone offset due to overflow (e.g., DateTime.MinValue with positive offset)
+            
+            // Check if the value is within one day of the boundaries where overflow might occur
+            if (value <= DateTime.MinValue.AddDays(1))
+            {
+                // Value is close to MinValue - attempt conversion with try-catch
+                try
+                {
+                    _value = value;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // Offset caused underflow - use minimum boundary
+                    _value = DateTimeOffset.MinValue;
+                }
+            }
+            else if (value >= DateTime.MaxValue.AddDays(-1))
+            {
+                // Value is close to MaxValue - attempt conversion with try-catch
+                try
+                {
+                    _value = value;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // Offset caused overflow - use maximum boundary
+                    _value = DateTimeOffset.MaxValue;
+                }
+            }
+            else
+            {
+                // Normal case - direct conversion without try-catch overhead
+                _value = value;
+            }
+        }
+
+        public override FluidValues Type => FluidValues.DateTime;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.IsNil())
+            {
+                return false;
+            }
+
+            if (other.Type != FluidValues.DateTime)
+            {
+                return false;
+            }
+
+            return _value.Equals(((DateTimeValue)other)._value);
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _value.Ticks;
+        }
+
+        public override string ToStringValue()
+        {
+            return _value.ToString("u", CultureInfo.InvariantCulture);
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            writer.Write(_value.ToString("u", cultureInfo));
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            var task = writer.WriteAsync(_value.ToString("u", cultureInfo));
+
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is DateTimeOffset otherValue)
+            {
+                return _value.Equals(otherValue);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            return _value.GetHashCode();
+        }
+    }
+}
+﻿using System.Collections;
+
+namespace Fluid.Values
+{
+    public sealed class DictionaryDictionaryFluidIndexable : IFluidIndexable
+    {
+        private readonly IDictionary _dictionary;
+        private readonly TemplateOptions _options;
+
+        public DictionaryDictionaryFluidIndexable(IDictionary dictionary, TemplateOptions options)
+        {
+            _dictionary = dictionary;
+            _options = options;
+        }
+
+        public int Count => _dictionary.Count;
+
+        public IEnumerable<string> Keys
+        {
+            get
+            {
+                foreach (var key in _dictionary.Keys)
+                {
+                    // Only handle string keys since this is what TryGetValue returns
+                    if (key is string)
+                    {
+                        yield return key.ToString();
+                    }
+                }
+            }
+        }
+
+        public bool TryGetValue(string name, out FluidValue value)
+        {
+            if (_dictionary.Contains(name))
+            {
+                var obj = _dictionary[name];
+                value = FluidValue.Create(obj, _options);
+                return true;
+            }
+
+            value = NilValue.Instance;
+            return false;
+        }
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class DictionaryValue : FluidValue
+    {
+        private readonly IFluidIndexable _value;
+
+        public DictionaryValue(IFluidIndexable value)
+        {
+            _value = value;
+        }
+
+        public override FluidValues Type => FluidValues.Dictionary;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.IsNil())
+            {
+                return _value.Count == 0;
+            }
+
+            if (other is DictionaryValue otherDictionary)
+            {
+                if (_value.Count != otherDictionary._value.Count)
+                {
+                    return false;
+                }
+
+                foreach (var key in _value.Keys)
+                {
+                    if (!otherDictionary._value.TryGetValue(key, out var otherItem))
+                    {
+                        return false;
+                    }
+
+                    _value.TryGetValue(key, out var item);
+
+                    if (!item.Equals(otherItem))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            else if (other.Type == FluidValues.Empty)
+            {
+                return _value.Count == 0;
+            }
+
+            return false;
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            if (name == "size")
+            {
+                return NumberValue.Create(_value.Count);
+            }
+
+            if (!_value.TryGetValue(name, out var fluidValue))
+            {
+                return NilValue.Instance;
+            }
+
+            return fluidValue;
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            var name = index.ToStringValue();
+
+            if (!_value.TryGetValue(name, out var value))
+            {
+                return NilValue.Instance;
+            }
+
+            return value;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return 0;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+
+        public override string ToStringValue()
+        {
+            return "";
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value;
+        }
+
+        public override bool Contains(FluidValue value)
+        {
+            foreach (var key in _value.Keys)
+            {
+                if (_value.TryGetValue(key, out var item) && item.Equals(value.ToObjectValue()))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public override IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            foreach (var key in _value.Keys)
+            {
+                _value.TryGetValue(key, out var value);
+                yield return new ArrayValue([new StringValue(key), value]);
+            }
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is DictionaryValue otherValue)
+            {
+                return Equals(otherValue);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            var hc = new HashCode();
+            foreach (var key in _value.Keys.OrderBy(k => k))
+            {
+                hc.Add(key);
+                if (_value.TryGetValue(key, out var v))
+                    hc.Add(v);
+            }
+
+            return hc.ToHashCode();
+        }
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class EmptyValue : FluidValue
+    {
+        public static readonly EmptyValue Instance = new();
+
+        private EmptyValue()
+        {
+        }
+
+        public override FluidValues Type => FluidValues.Empty;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.Type == FluidValues.String && other.ToStringValue() == "") return true;
+            if (other.Type == FluidValues.Array && other.ToNumberValue() == 0) return true;
+            if (other.Type == FluidValues.Dictionary && other.ToNumberValue() == 0) return true;
+            if (other == BlankValue.Instance) return true;
+            if (other == EmptyValue.Instance) return true;
+            if (other == NilValue.Instance) return false;
+            if (other == UndefinedValue.Instance) return false;
+
+            return false;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return 0;
+        }
+
+        public override object ToObjectValue()
+        {
+            return "";
+        }
+
+        public override string ToStringValue()
+        {
+            return "";
+        }
+
+        public override bool IsNil()
+        {
+            return true;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            return obj is NilValue;
+        }
+
+        public override int GetHashCode()
+        {
+            return GetType().GetHashCode();
+        }
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class FactoryValue : FluidValue
+    {
+        private readonly Lazy<FluidValue> _factory;
+
+        public FactoryValue(Func<FluidValue> factory)
+        {
+            _factory = new Lazy<FluidValue>(() => factory());
+        }
+
+        public override FluidValues Type => _factory.Value.Type;
+
+        public override bool Equals(FluidValue other)
+        {
+            return _factory.Value.Equals(other);
+        }
+
+        public override bool Contains(FluidValue value)
+        {
+            return _factory.Value.Contains(value);
+        }
+
+        public override IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            return _factory.Value.Enumerate(context);
+        }
+
+        public override bool Equals(object obj)
+        {
+            return _factory.Value.Equals(obj);
+        }
+
+        public override int GetHashCode()
+        {
+            return _factory.Value.GetHashCode();
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            return _factory.Value.GetIndexAsync(index, context);
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            return _factory.Value.GetValueAsync(name, context);
+        }
+
+        public override bool IsNil()
+        {
+            return _factory.Value.IsNil();
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return _factory.Value.ToBooleanValue();
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _factory.Value.ToNumberValue();
+        }
+
+        public override object ToObjectValue()
+        {
+            return _factory.Value.ToObjectValue();
+        }
+
+        public override string ToString()
+        {
+            return _factory.Value.ToString();
+        }
+
+        public override string ToStringValue()
+        {
+            return _factory.Value.ToStringValue();
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            _factory.Value.WriteTo(writer, encoder, cultureInfo);
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            var task = _factory.Value.WriteToAsync(writer, encoder, cultureInfo);
+
+            if (task.IsCompletedSuccessfully)
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(ValueTask t)
+            {
+                await t;
+                return;
+            }
+        }
+    }
+}
+﻿using System.Collections;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Encodings.Web;
+using System.Text.Json.Serialization;
+
+namespace Fluid.Values
+{
+#pragma warning disable CA1067 // should override Equals because it implements IEquatable<T>
+    [JsonConverter(typeof(FluidValueJsonConverter))]
+    public abstract class FluidValue : IEquatable<FluidValue>
+#pragma warning restore CA1067
+    {
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public virtual void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public virtual ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+#pragma warning disable CS0618 // Type or member is obsolete
+            WriteTo(writer, encoder, cultureInfo);
+#pragma warning restore CS0618 // Type or member is obsolete
+            return default;
+        }
+
+        private static Dictionary<Type, Type> _genericDictionaryTypeCache = new();
+
+        [Conditional("DEBUG")]
+        protected static void AssertWriteToParameters(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            if (writer == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(writer));
+            }
+
+            if (encoder == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(encoder));
+            }
+
+            if (cultureInfo == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(cultureInfo));
+            }
+        }
+
+        public abstract bool Equals(FluidValue other);
+
+        public abstract bool ToBooleanValue();
+
+        public abstract decimal ToNumberValue();
+
+        public abstract string ToStringValue();
+
+        public abstract object ToObjectValue();
+
+        public virtual ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+#pragma warning disable CS0618 // Use obsolete method for backward compatibility
+            return GetValue(name, context);
+#pragma warning restore CS0618
+        }
+
+        public virtual ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+#pragma warning disable CS0618 // Use obsolete method for backward compatibility
+            return GetIndex(index, context);
+#pragma warning restore CS0618
+        }
+
+        public virtual ValueTask<FluidValue> InvokeAsync(FunctionArguments arguments, TemplateContext context)
+        {
+            return NilValue.Instance;
+        }
+
+        public abstract FluidValues Type { get; }
+
+        public virtual bool IsNil()
+        {
+            return false;
+        }
+
+        public bool IsInteger()
+        {
+            // Maps to https://github.com/Shopify/liquid/blob/1feaa6381300d56e2c71b49ad8fee0d4b625147b/lib/liquid/utils.rb#L38
+
+            if (Type == FluidValues.Number)
+            {
+                return NumberValue.GetScale(ToNumberValue()) == 0;
+            }
+
+            if (IsNil())
+            {
+                return false;
+            }
+
+            var s = ToStringValue();
+
+            if (String.IsNullOrWhiteSpace(s))
+            {
+                return false;
+            }
+
+            return int.TryParse(s, out var _);
+        }
+
+        public static FluidValue Create(object value, TemplateOptions options)
+        {
+            if (value == null)
+            {
+                return NilValue.Instance;
+            }
+
+            if (value is FluidValue fluidValue)
+            {
+                return fluidValue;
+            }
+
+            var converters = options.ValueConverters;
+            var length = converters.Count;
+
+            for (var i = 0; i < length; i++)
+            {
+                var valueConverter = converters[i];
+                var result = valueConverter(value);
+
+                if (result != null)
+                {
+                    // If a converter returned a FluidValue instance use it directly
+                    if (result is FluidValue resultFluidValue)
+                    {
+                        return resultFluidValue;
+                    }
+
+                    // Otherwise stop custom conversions
+
+                    value = result;
+                    break;
+                }
+            }
+
+            var typeOfValue = value.GetType();
+
+            switch (System.Type.GetTypeCode(typeOfValue))
+            {
+                case TypeCode.Boolean:
+                    return BooleanValue.Create(Convert.ToBoolean(value));
+                case TypeCode.Byte:
+                case TypeCode.UInt16:
+                case TypeCode.UInt32:
+                    return NumberValue.Create(Convert.ToUInt32(value));
+                case TypeCode.SByte:
+                case TypeCode.Int16:
+                case TypeCode.Int32:
+                    return NumberValue.Create(Convert.ToInt32(value));
+                case TypeCode.UInt64:
+                case TypeCode.Int64:
+                case TypeCode.Decimal:
+                case TypeCode.Double:
+                case TypeCode.Single:
+                    return NumberValue.Create(Convert.ToDecimal(value));
+                case TypeCode.Empty:
+                    return NilValue.Instance;
+                case TypeCode.Object:
+
+                    switch (value)
+                    {
+                        case DateTimeOffset dateTimeOffset:
+                            return new DateTimeValue(dateTimeOffset);
+
+                        case TimeSpan timeSpan:
+                            var baseDateTime = DateTimeOffset.FromUnixTimeMilliseconds((long)timeSpan.TotalMilliseconds).ToOffset(options.TimeZone.BaseUtcOffset);
+                            return new DateTimeValue(baseDateTime);
+
+                        case IConvertible convertible:
+                            var typeCode = convertible.GetTypeCode();
+                            return typeCode switch
+                            {
+                                TypeCode.Boolean => BooleanValue.Create(convertible.ToBoolean(options.CultureInfo)),
+                                TypeCode.Char => new StringValue(convertible.ToString(options.CultureInfo)),
+                                TypeCode.SByte => NumberValue.Create(convertible.ToInt32(options.CultureInfo)),
+                                TypeCode.Byte => NumberValue.Create(convertible.ToUInt32(options.CultureInfo)),
+                                TypeCode.Int16 => NumberValue.Create(convertible.ToInt32(options.CultureInfo)),
+                                TypeCode.UInt16 => NumberValue.Create(convertible.ToUInt32(options.CultureInfo)),
+                                TypeCode.Int32 => NumberValue.Create(convertible.ToInt32(options.CultureInfo)),
+                                TypeCode.UInt32 => NumberValue.Create(convertible.ToUInt32(options.CultureInfo)),
+                                TypeCode.Int64 => NumberValue.Create(convertible.ToDecimal(options.CultureInfo)),
+                                TypeCode.UInt64 => NumberValue.Create(convertible.ToDecimal(options.CultureInfo)),
+                                TypeCode.Single => NumberValue.Create(convertible.ToDecimal(options.CultureInfo)),
+                                TypeCode.Double => NumberValue.Create(convertible.ToDecimal(options.CultureInfo)),
+                                TypeCode.Decimal => NumberValue.Create(convertible.ToDecimal(options.CultureInfo)),
+                                TypeCode.DateTime => new DateTimeValue(convertible.ToDateTime(options.CultureInfo)),
+                                TypeCode.String => new StringValue(convertible.ToString(options.CultureInfo)),
+                                TypeCode.Object => new StringValue(convertible.ToString(options.CultureInfo)),
+                                TypeCode.DBNull => NilValue.Instance,
+                                TypeCode.Empty => NilValue.Instance,
+                                _ => throw new InvalidOperationException(),
+                            };
+
+                        case IFormattable formattable:
+                            return new StringValue(formattable.ToString(null, options.CultureInfo));
+
+                        case IDictionary<string, object> dictionary:
+                            return new DictionaryValue(new ObjectDictionaryFluidIndexable<object>(dictionary, options));
+
+                        case IDictionary<string, FluidValue> fluidDictionary:
+                            return new DictionaryValue(new FluidValueDictionaryFluidIndexable(fluidDictionary));
+
+                        case IDictionary otherDictionary:
+                            return new DictionaryValue(new DictionaryDictionaryFluidIndexable(otherDictionary, options));
+
+                        case FluidValue[] array:
+                            return array.Length > 0
+                                ? new ArrayValue(array)
+                                : ArrayValue.Empty;
+                    }
+
+                    // Check if it's a more specific IDictionary<string, V>, e.g. JObject
+                    var cache = _genericDictionaryTypeCache;
+
+                    if (!cache.TryGetValue(typeOfValue, out var genericType))
+                    {
+                        foreach (var i in typeOfValue.GetInterfaces())
+                        {
+                            if (i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IDictionary<,>) && i.GetGenericArguments()[0] == typeof(string))
+                            {
+                                genericType = typeof(ObjectDictionaryFluidIndexable<>).MakeGenericType(i.GetGenericArguments()[1]);
+                                break;
+                            }
+                        }
+
+                        // Swap the previous cache with a new copy if no other thread has updated the reference.
+                        // This ensures the dictionary can only grow and not replace another one of the same size.
+                        // Store a null value for non-matching types so we don't try again
+                        Interlocked.CompareExchange(ref _genericDictionaryTypeCache, new Dictionary<Type, Type>(cache)
+                        {
+                            [typeOfValue] = genericType
+                        }, cache);
+                    }
+
+                    if (genericType != null)
+                    {
+                        return new DictionaryValue(Activator.CreateInstance(genericType, value, options) as IFluidIndexable);
+                    }
+
+                    switch (value)
+                    {
+                        case IReadOnlyList<FluidValue> list:
+                            if (list.Count == 0)
+                            {
+                                return ArrayValue.Empty;
+                            }
+
+                            return new ArrayValue(list);
+
+                        case IEnumerable<FluidValue> enumerable:
+                            return new ArrayValue(enumerable.ToArray());
+
+                        case IList list:
+                            if (list.Count == 0)
+                            {
+                                return ArrayValue.Empty;
+                            }
+
+                            var values = new FluidValue[list.Count];
+                            for (var i = 0; i < values.Length; i++)
+                            {
+                                values[i] = Create(list[i], options);
+                            }
+
+                            return new ArrayValue(values);
+
+                        case IEnumerable enumerable:
+                            List<FluidValue> fluidValues = null;
+                            foreach (var item in enumerable)
+                            {
+                                fluidValues ??= [];
+                                fluidValues.Add(Create(item, options));
+                            }
+
+                            return fluidValues != null
+                                ? new ArrayValue(fluidValues)
+                                : ArrayValue.Empty;
+                    }
+
+                    return new ObjectValue(value);
+
+                case TypeCode.DateTime:
+                    return new DateTimeValue((DateTime)value);
+
+                case TypeCode.Char:
+                case TypeCode.String:
+                    return new StringValue(Convert.ToString(value, options.CultureInfo));
+
+                default:
+                    throw new InvalidOperationException();
+            }
+        }
+
+        public virtual bool Contains(FluidValue value)
+        {
+            // Used by the 'contains' keyword
+            return false;
+        }
+
+        public virtual IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            return [];
+        }
+
+        #region Obsolete members
+
+        [Obsolete("Use Enumerate(TemplateContext) instead.")]
+        public virtual IEnumerable<FluidValue> Enumerate()
+        {
+            return [];
+        }
+
+        [Obsolete("Use Enumerate(TemplateContext) instead.")]
+        internal virtual string[] ToStringArray()
+        {
+            return [];
+        }
+
+        [Obsolete("Use Enumerate(TemplateContext) instead.")]
+        internal virtual List<FluidValue> ToList()
+        {
+            return Enumerate().ToList();
+        }
+
+        [Obsolete("Handle the property 'first' in GetValueAsync() instead")]
+        internal virtual FluidValue FirstOrDefault()
+        {
+            return Enumerate().FirstOrDefault();
+        }
+
+        /// <summary>
+        /// Returns the first element. Used by the <code>first</code> filter.
+        /// </summary>
+        [Obsolete("Handle the property 'first' in GetValueAsync() instead")]
+        internal virtual FluidValue FirstOrDefault(TemplateContext context)
+        {
+            return Enumerate(context).FirstOrDefault();
+        }
+
+        [Obsolete("Handle the property 'last' in GetValueAsync() instead")]
+        internal virtual FluidValue LastOrDefault()
+        {
+            return Enumerate().LastOrDefault();
+        }
+
+        /// <summary>
+        /// Returns the last element. Used by the <code>last</code> filter.
+        /// </summary>
+        [Obsolete("Handle the property 'last' in GetValueAsync() instead")]
+        internal virtual FluidValue LastOrDefault(TemplateContext context)
+        {
+            return Enumerate(context).LastOrDefault();
+        }
+
+        [Obsolete("This method has been deprecated, please use GetValueAsync() instead.")]
+        protected virtual FluidValue GetValue(string name, TemplateContext context)
+        {
+            return NilValue.Instance;
+        }
+
+        [Obsolete("This method has been deprecated, please use GetIndexAsync() instead.")]
+        protected virtual FluidValue GetIndex(FluidValue index, TemplateContext context)
+        {
+            return NilValue.Instance;
+        }
+        #endregion
+
+        public static implicit operator ValueTask<FluidValue>(FluidValue value)
+        {
+            return new(value);
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public sealed class FluidValueDictionaryFluidIndexable : IFluidIndexable
+    {
+        private readonly Dictionary<string, FluidValue> _dictionary;
+
+        public FluidValueDictionaryFluidIndexable(IDictionary<string, FluidValue> dictionary)
+        {
+            _dictionary = new Dictionary<string, FluidValue>(dictionary);
+        }
+
+        public int Count => _dictionary.Count;
+
+        public IEnumerable<string> Keys => _dictionary.Keys;
+
+        public bool TryGetValue(string name, out FluidValue value)
+        {
+            return _dictionary.TryGetValue(name, out value);
+        }
+    }
+}
+﻿using System.Globalization;
+
+namespace Fluid.Values
+{
+    public static class FluidValueExtensions
+    {
+        private const string Now = "now";
+        private const string Today = "today";
+
+        // The K specifier is optional when used in TryParseExact, so
+        // if a TZ is not specified, it will still match
+
+        private static readonly string[] DefaultFormats = [
+            "yyyy-MM-ddTHH:mm:ss.FFFK",
+            "yyyy-MM-ddTHH:mm:ssK",
+            "yyyy-MM-ddTHH:mmK",
+            "yyyy-MM-dd",
+            "yyyy-MM",
+            "yyyy"
+        ];
+
+        private static readonly string[] SecondaryFormats = [
+            // Formats used in DatePrototype toString methods
+            "ddd MMM dd yyyy HH:mm:ss 'GMT'K",
+            "ddd MMM dd yyyy",
+            "HH:mm:ss 'GMT'K",
+
+            // standard formats
+            "yyyy-M-dTH:m:s.FFFK",
+            "yyyy/M/dTH:m:s.FFFK",
+            "yyyy-M-dTH:m:sK",
+            "yyyy/M/dTH:m:sK",
+            "yyyy-M-dTH:mK",
+            "yyyy/M/dTH:mK",
+            "yyyy-M-d H:m:s.FFFK",
+            "yyyy/M/d H:m:s.FFFK",
+            "yyyy-M-d H:m:sK",
+            "yyyy/M/d H:m:sK",
+            "yyyy-M-d H:mK",
+            "yyyy/M/d H:mK",
+            "yyyy-M-dK",
+            "yyyy/M/dK",
+            "yyyy-MK",
+            "yyyy/MK",
+            "yyyyK",
+            "THH:mm:ss.FFFK",
+            "THH:mm:ssK",
+            "THH:mmK",
+            "THHK"
+        ];
+
+        public static bool TryGetDateTimeInput(this FluidValue input, TemplateContext context, out DateTimeOffset result)
+        {
+            result = context.Now();
+
+            if (input.Type == FluidValues.String)
+            {
+                var timeZoneProvided = false;
+
+                var stringValue = input.ToStringValue();
+
+                if (stringValue == Now || stringValue == Today)
+                {
+                    return true;
+                }
+                else
+                {
+                    var success = true;
+
+                    // Use DateTimeOffset.Parse to extract the TZ if it's specified.
+                    // We then verify if a TZ was set in the source string by using DateTime.Parse's Kind which will return Unspecified if not set.
+
+                    if (!DateTimeOffset.TryParseExact(stringValue, DefaultFormats, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+                    {
+                        if (!DateTimeOffset.TryParseExact(stringValue, SecondaryFormats, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+                        {
+                            if (!DateTimeOffset.TryParse(stringValue, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+                            {
+                                if (!DateTimeOffset.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out result))
+                                {
+                                    success = false;
+                                }
+                                else
+                                {
+                                    timeZoneProvided = DateTime.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+                                }
+                            }
+                            else
+                            {
+                                timeZoneProvided = DateTime.TryParse(stringValue, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+                            }
+                        }
+                        else
+                        {
+                            timeZoneProvided = DateTime.TryParseExact(stringValue, SecondaryFormats, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+                        }
+                    }
+                    else
+                    {
+                        timeZoneProvided = DateTime.TryParseExact(stringValue, DefaultFormats, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+                    }
+
+                    if (success)
+                    {
+                        // If no timezone is specified in the source string, only use the date time part of the result
+                        if (!timeZoneProvided)
+                        {
+                            // A timezone is represented as a UTC offset, but this can vary based on daylight saving times.
+                            // Hence we don't use context.TimeZone.BaseUtcOffset which is fixed, but TimeZone.GetUtcOffset
+                            // to get the actual timezone offset at the moment of the parsed date and time
+
+                            var dateTime = result.DateTime;
+                            var offset = context.TimeZone.GetUtcOffset(dateTime);
+
+                            result = new DateTimeOffset(dateTime, offset);
+                        }
+                    }
+
+                    return success;
+                }
+            }
+            else if (input.Type == FluidValues.Number)
+            {
+                var milliseconds = input.ToNumberValue() * 1000;
+                var dateTime = DateTimeOffset.FromUnixTimeMilliseconds((long)milliseconds);
+                result = dateTime.ToOffset(context.TimeZone.GetUtcOffset(dateTime));
+            }
+            else if (input.Type == FluidValues.DateTime)
+            {
+                result = (DateTimeOffset)input.ToObjectValue();
+            }
+            else
+            {
+                switch (input.ToObjectValue())
+                {
+                    case DateTime dateTime:
+                        result = dateTime;
+                        break;
+
+                    case DateTimeOffset dateTimeOffset:
+                        result = dateTimeOffset;
+                        break;
+
+                    default:
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        public static FluidValue Or(this FluidValue self, FluidValue other)
+        {
+            if (self.IsNil())
+            {
+                return other;
+            }
+
+            return self;
+        }
+    }
+}
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Fluid.Values
+{
+    /// <summary>
+    /// JSON converter for all FluidValue types.
+    /// </summary>
+    /// <remarks>
+    /// This converter can be overridden by registering a custom JsonConverter for specific FluidValue types
+    /// in the JsonSerializerOptions before the json filter is called.
+    /// </remarks>
+    internal sealed class FluidValueJsonConverter : JsonConverter<FluidValue>
+    {
+        /// <summary>
+        /// Creates a new instance of FluidValueJsonConverter without a context.
+        /// The context will be extracted from SerializableFluidValue instances.
+        /// </summary>
+        public FluidValueJsonConverter()
+        {
+        }
+
+        public override FluidValue Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            throw new NotSupportedException("Deserialization of FluidValue is not supported.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, FluidValue value, JsonSerializerOptions options)
+        {
+            TemplateContext context;
+            FluidValue actualValue = value;
+
+            if (value is SerializableFluidValue serializableValue)
+            {
+                context = serializableValue.Context;
+                actualValue = serializableValue.InnerValue;
+            }
+            else
+            {
+                // No context available
+                context = null;
+            }
+
+            switch (actualValue.Type)
+            {
+                case FluidValues.Array:
+                    if (context == null)
+                    {
+                        throw new InvalidOperationException("A TemplateContext is required to serialize FluidValue instances. Please wrap the FluidValue in a SerializableFluidValue.");
+                    }
+                    writer.WriteStartArray();
+                    foreach (var item in actualValue.Enumerate(context))
+                    {
+                        var wrapped = new SerializableFluidValue(item, context);
+                        JsonSerializer.Serialize<FluidValue>(writer, wrapped, options);
+                    }
+                    writer.WriteEndArray();
+                    break;
+                case FluidValues.Boolean:
+                    writer.WriteBooleanValue(actualValue.ToBooleanValue());
+                    break;
+                case FluidValues.Nil:
+                    writer.WriteNullValue();
+                    break;
+                case FluidValues.Number:
+                    writer.WriteNumberValue(actualValue.ToNumberValue());
+                    break;
+                case FluidValues.Dictionary:
+                    if (actualValue.ToObjectValue() is not IFluidIndexable dict)
+                    {
+                        writer.WriteNullValue();
+                        break;
+                    }
+
+                    writer.WriteStartObject();
+                    foreach (var key in dict.Keys)
+                    {
+                        writer.WritePropertyName(key);
+
+                        if (dict.TryGetValue(key, out var fluidValue) && fluidValue is not null)
+                        {
+                            var wrapped = new SerializableFluidValue(fluidValue, context);
+                            JsonSerializer.Serialize<FluidValue>(writer, wrapped, options);
+                        }
+                        else
+                        {
+                            writer.WriteNullValue();
+                        }
+                    }
+                    writer.WriteEndObject();
+                    break;
+                case FluidValues.Object:
+                    JsonSerializer.Serialize(writer, actualValue.ToObjectValue(), options);
+                    break;
+                case FluidValues.DateTime:
+                    writer.WriteStringValue((DateTimeOffset)actualValue.ToObjectValue());
+                    break;
+                case FluidValues.String:
+                    writer.WriteStringValue(actualValue.ToStringValue());
+                    break;
+                case FluidValues.Blank:
+                    writer.WriteStringValue(string.Empty);
+                    break;
+                case FluidValues.Empty:
+                    writer.WriteStringValue(string.Empty);
+                    break;
+                default:
+                    writer.WriteNullValue();
+                    break;
+            }
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public enum FluidValues
+    {
+        Nil = 0,
+        Empty = 1,
+        Blank = 3,
+        Array = 4,
+        Boolean = 5,
+        Dictionary = 6,
+        Number = 7,
+        Object = 8,
+        String = 9,
+        DateTime = 10,
+        Function = 11,
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class ForLoopValue : FluidValue
+    {
+        public int Length { get; set; }
+        public int Index { get; set; }
+        public int Index0 { get; set; }
+        public int RIndex { get; set; }
+        public int RIndex0 { get; set; }
+        public bool First { get; set; }
+        public bool Last { get; set; }
+
+        public int Count => Length;
+
+        public override FluidValues Type => FluidValues.Dictionary;
+
+        public override bool Equals(FluidValue other)
+        {
+            return false;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return false;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return Length;
+        }
+
+        public override object ToObjectValue()
+        {
+            return null;
+        }
+
+        public override string ToStringValue()
+        {
+            return "forloop";
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            return name switch
+            {
+                "length" => NumberValue.Create(Length),
+                "index" => NumberValue.Create(Index),
+                "index0" => NumberValue.Create(Index0),
+                "rindex" => NumberValue.Create(RIndex),
+                "rindex0" => NumberValue.Create(RIndex0),
+                "first" => BooleanValue.Create(First),
+                "last" => BooleanValue.Create(Last),
+                _ => NilValue.Instance,
+            };
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class FunctionValue : FluidValue
+    {
+        public static readonly FunctionValue NoOp = new FunctionValue((_, _) => NilValue.Instance);
+        private readonly Func<FunctionArguments, TemplateContext, ValueTask<FluidValue>> _action;
+
+        public FunctionValue(Func<FunctionArguments, TemplateContext, ValueTask<FluidValue>> asyncAction)
+        {
+            _action = asyncAction;
+        }
+
+        public FunctionValue(Func<FunctionArguments, TemplateContext, FluidValue> action)
+        {
+            _action = (args, c) => action(args, c);
+        }
+
+        public override FluidValues Type => FluidValues.Function;
+
+        public override ValueTask<FluidValue> InvokeAsync(FunctionArguments arguments, TemplateContext context)
+        {
+            return _action == null ? NilValue.Instance : _action(arguments, context);
+        }
+
+        public override bool Equals(FluidValue other)
+        {
+            return false;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return 0;
+        }
+
+        public override object ToObjectValue()
+        {
+            return "";
+        }
+
+        public override string ToStringValue()
+        {
+            return "";
+        }
+
+        public override bool IsNil()
+        {
+            return false;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            // A function value should be invoked and its result used instead.
+            // Calling write to is equivalent to rendering {{ alert }} instead of {{ alert() }}
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return object.ReferenceEquals(this, obj);
+        }
+
+        public override int GetHashCode()
+        {
+            return _action == null ? 0 : _action.GetHashCode();
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public interface IFluidIndexable
+    {
+        int Count { get; }
+        IEnumerable<string> Keys { get; }
+        bool TryGetValue(string name, out FluidValue value);
+    }
+}
+﻿using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public abstract class BaseNilValue : FluidValue
+    {
+        public override FluidValues Type => FluidValues.Nil;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other == EmptyValue.Instance) return false;
+
+            if (other == NilValue.Instance
+                || other == BlankValue.Instance)
+            {
+                return true;
+            }
+
+            return other.ToObjectValue() == null;
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return false;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return 0;
+        }
+
+        public override object ToObjectValue()
+        {
+            return null;
+        }
+
+        public override string ToStringValue()
+        {
+            return "";
+        }
+
+        public override bool IsNil()
+        {
+            return true;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            return default;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            return obj is NilValue;
+        }
+
+        public override int GetHashCode()
+        {
+            return GetType().GetHashCode();
+        }
+    }
+
+    public sealed class NilValue : BaseNilValue
+    {
+        public static readonly NilValue Instance = new NilValue(); // a variable that is not defined, or the nil keyword
+
+        [Obsolete("Use EmptyValue.Instance instead.")]
+        public static readonly EmptyValue Empty = EmptyValue.Instance;
+
+        private NilValue()
+        {
+        }
+    }
+}
+﻿using Fluid.Utils;
+using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    /// Numbers are stored as decimal values to handle the best possible precision.
+    /// Decimals also have the capacity of retaining their precision across
+    /// operations:
+    /// 1 * 2 = 2
+    /// 1.0 * 2.0 = 2.00
+    public sealed class NumberValue : FluidValue, IEquatable<NumberValue>
+    {
+        public static readonly NumberValue Zero = new NumberValue(0M);
+
+        private static readonly NumberValue[] IntToString = new NumberValue[1024];
+
+        private readonly decimal _value;
+
+        static NumberValue()
+        {
+            for (var i = 0; i < IntToString.Length; ++i)
+            {
+                IntToString[i] = new NumberValue(i);
+            }
+        }
+
+        private NumberValue(decimal value)
+        {
+            _value = value;
+        }
+
+        public override FluidValues Type => FluidValues.Number;
+
+        public override bool Equals(FluidValue other)
+        {
+            // Delegating other types 
+            if (other == BlankValue.Instance || other == NilValue.Instance || other == EmptyValue.Instance)
+            {
+                return false;
+            }
+
+            return _value == other.ToNumberValue();
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _value;
+        }
+
+        public override string ToStringValue()
+        {
+            return _value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            writer.Write(encoder.Encode(_value.ToString(cultureInfo)));
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+
+            Task task = default;
+
+            var scale = GetScale(_value);
+            if (scale == 0)
+            {
+                // If the scale is zero, we can write the value directly without formatting
+                task = writer.WriteAsync(encoder.Encode(_value.ToString(cultureInfo)));
+            }
+            else if (_value * (10 * scale) % (10 * scale) == 0)
+            {
+                // If the decimal part is zero(s), write one only
+                task = writer.WriteAsync(encoder.Encode(_value.ToString("F1", cultureInfo)));
+            }
+            else
+            {
+                // For larger scales, we use G29 to avoid trailing zeros
+                task = writer.WriteAsync(encoder.Encode(_value.ToString("G29", cultureInfo)));
+            }
+            
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is NumberValue n && Equals(n);
+        }
+
+        public bool Equals(NumberValue other)
+        {
+            if (other is null)
+            {
+                return false;
+            }
+
+            if (ReferenceEquals(this, other))
+            {
+                return true;
+            }
+
+            return _value == other._value;
+        }
+
+        public override int GetHashCode()
+        {
+            return _value.GetHashCode();
+        }
+
+        public static NumberValue Create(string value)
+        {
+            if (decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d))
+            {
+                return Create(d);
+            }
+
+            return Zero;
+        }
+
+        public static NumberValue Create(decimal value)
+        {
+            return new NumberValue(value);
+        }
+
+        internal static NumberValue Create(uint value)
+        {
+            var temp = IntToString;
+            if (value < (uint)temp.Length)
+            {
+                return temp[value];
+            }
+            return new NumberValue(value);
+        }
+
+        internal static NumberValue Create(int value)
+        {
+            var temp = IntToString;
+            if (value >= 0 && value < temp.Length)
+            {
+                return temp[value];
+            }
+            return new NumberValue(value);
+        }
+
+        /// <summary>
+        /// Gets the scale of a decimal value, which is the number of digits to the right of the decimal point.
+        /// </summary>
+        public static byte GetScale(decimal value)
+        {
+#if NET8_0_OR_GREATER
+            return value.Scale;
+#else       
+            return unchecked((byte)(decimal.GetBits(value)[3] >> 16));
+#endif
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public sealed class ObjectDictionaryFluidIndexable<T> : IFluidIndexable
+    {
+        private readonly IDictionary<string, T> _dictionary;
+        private readonly TemplateOptions _options;
+
+        public ObjectDictionaryFluidIndexable(IDictionary<string, T> dictionary, TemplateOptions options)
+        {
+            _dictionary = dictionary;
+            _options = options;
+        }
+
+        public int Count => _dictionary.Count;
+
+        public IEnumerable<string> Keys => _dictionary.Keys;
+
+        public bool TryGetValue(string name, out FluidValue value)
+        {
+            if (_dictionary.TryGetValue(name, out var obj))
+            {
+                value = FluidValue.Create(obj, _options);
+                return true;
+            }
+
+            value = NilValue.Instance;
+            return false;
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public sealed class ObjectValue : ObjectValueBase
+    {
+        public ObjectValue(object value) : base(value)
+        {
+        }
+    }
+}
+﻿using System.Collections;
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using Fluid.Utils;
+
+namespace Fluid.Values
+{
+    /// <summary>
+    /// Inherits from this class to implement custom object wrappers.
+    /// </summary>
+    public abstract class ObjectValueBase : FluidValue
+    {
+        protected static readonly char[] MemberSeparators = ['.'];
+
+        protected bool? _isModelType;
+
+        public ObjectValueBase(object value)
+        {
+            Value = value;
+        }
+
+        public object Value { get; }
+
+        public override FluidValues Type => FluidValues.Object;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.IsNil())
+            {
+                return Value switch
+                {
+                    ICollection collection => collection.Count == 0,
+                    IEnumerable enumerable => !enumerable.GetEnumerator().MoveNext(),
+                    _ => false,
+                };
+
+            }
+
+            return other is ObjectValueBase otherObject && Value.Equals(otherObject.Value);
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            // The model type has a custom ability to allow any of its members optionally
+            _isModelType ??= context.Model != null && context.Model?.ToObjectValue()?.GetType() == Value.GetType();
+
+            var accessor = context.Options.MemberAccessStrategy.GetAccessor(Value.GetType(), name);
+
+            if (accessor == null && _isModelType.Value && context.AllowModelMembers)
+            {
+                accessor = MemberAccessStrategyExtensions.GetNamedAccessor(Value.GetType(), name, context.Options.MemberAccessStrategy.MemberNameStrategy);
+            }
+
+            if (name.Contains('.'))
+            {
+                if (accessor != null)
+                {
+                    if (accessor is IAsyncMemberAccessor asyncAccessor)
+                    {
+                        return Awaited(asyncAccessor, Value, name, context);
+                    }
+
+                    var directValue = accessor.Get(Value, name, context);
+
+                    if (directValue != null)
+                    {
+                        return FluidValue.Create(directValue, context.Options);
+                    }
+                }
+
+                return GetNestedValueAsync(name, context);
+            }
+
+            if (accessor != null)
+            {
+                if (accessor is IAsyncMemberAccessor asyncAccessor)
+                {
+                    return Awaited(asyncAccessor, Value, name, context);
+                }
+
+                return Create(accessor.Get(Value, name, context), context.Options);
+            }
+
+            if (context.Undefined is not null)
+            {
+                return context.Undefined.Invoke(name);
+            }
+            
+            return NilValue.Instance;
+
+
+            static async ValueTask<FluidValue> Awaited(
+                IAsyncMemberAccessor asyncAccessor,
+                object value,
+                string n,
+                TemplateContext ctx)
+            {
+                return Create(await asyncAccessor.GetAsync(value, n, ctx), ctx.Options);
+            }
+        }
+
+        private async ValueTask<FluidValue> GetNestedValueAsync(string name, TemplateContext context)
+        {
+            var members = name.Split(MemberSeparators);
+            var target = Value;
+            List<string> segments = context.Undefined is not null ? [] : null;
+
+            foreach (var prop in members)
+            {
+                if (context.Undefined is not null)
+                {
+                    segments.Add(prop);
+                }
+
+                if (target == null)
+                {
+                    return NilValue.Instance;
+                }
+
+                var accessor = context.Options.MemberAccessStrategy.GetAccessor(target.GetType(), prop);
+
+                if (accessor == null)
+                {
+                    if (context.Undefined is not null)
+                    {
+                        return await context.Undefined.Invoke(string.Join(".", segments));
+                    }
+                    return UndefinedValue.Instance;
+                }
+
+                if (accessor is IAsyncMemberAccessor asyncAccessor)
+                {
+                    target = await asyncAccessor.GetAsync(target, prop, context);
+                }
+                else
+                {
+                    target = accessor.Get(target, prop, context);
+                }
+            }
+
+            return Create(target, context.Options);
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            return GetValueAsync(index.ToStringValue(), context);
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return Value != null;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return Convert.ToDecimal(Value);
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+
+            var value = ToStringValue();
+            
+            if (string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+
+            writer.Write(encoder.Encode(value));
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+
+            var value = ToStringValue();
+
+            if (string.IsNullOrEmpty(value))
+            {
+                return default;
+            }
+
+            var task = writer.WriteAsync(encoder.Encode(value));
+
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override string ToStringValue()
+        {
+            return Convert.ToString(Value);
+        }
+
+        public override object ToObjectValue()
+        {
+            return Value;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is ObjectValueBase otherValue)
+            {
+                return Value.Equals(otherValue.Value);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            return Value.GetHashCode();
+        }
+    }
+}
+using System.Globalization;
+using System.Text.Encodings.Web;
+using System.Text.Json.Serialization;
+
+namespace Fluid.Values
+{
+    /// <summary>
+    /// A wrapper FluidValue that holds a TemplateContext for JSON serialization.
+    /// This allows the JSON converter to access the TemplateContext without requiring it in the constructor.
+    /// </summary>
+    internal sealed class SerializableFluidValue : FluidValue
+    {
+        private readonly FluidValue _inner;
+        
+        [JsonIgnore]
+        public TemplateContext Context { get; }
+
+        public SerializableFluidValue(FluidValue inner, TemplateContext context)
+        {
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+            Context = context ?? throw new ArgumentNullException(nameof(context));
+        }
+
+        public FluidValue InnerValue => _inner;
+
+        public override FluidValues Type => _inner.Type;
+
+        public override bool Equals(FluidValue other) => _inner.Equals(other);
+
+        public override bool ToBooleanValue() => _inner.ToBooleanValue();
+
+        public override decimal ToNumberValue() => _inner.ToNumberValue();
+
+        public override string ToStringValue() => _inner.ToStringValue();
+
+        public override object ToObjectValue() => _inner.ToObjectValue();
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context) 
+            => _inner.GetValueAsync(name, context);
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context) 
+            => _inner.GetIndexAsync(index, context);
+
+        public override ValueTask<FluidValue> InvokeAsync(FunctionArguments arguments, TemplateContext context) 
+            => _inner.InvokeAsync(arguments, context);
+
+        public override bool IsNil() => _inner.IsNil();
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo) 
+            => _inner.WriteToAsync(writer, encoder, cultureInfo);
+    }
+}
+using Fluid.Utils;
+using Parlot;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class StringValue : FluidValue, IEquatable<StringValue>
+    {
+        public static readonly StringValue Empty = new StringValue("");
+
+        private static readonly StringValue[] CharToString = new StringValue[256];
+
+        private readonly string _value;
+
+        static StringValue()
+        {
+            for (var i = 0; i < CharToString.Length; ++i)
+            {
+                var c = (char)i;
+                CharToString[i] = new StringValue(c.ToString());
+            }
+        }
+
+        public StringValue(string value)
+        {
+            // Returns a StringValue instance and not NilValue since this is what is asked for.
+            // However FluidValue.Create(null) returns NilValue.
+
+            _value = value ?? NilValue.Instance.ToStringValue();
+        }
+
+        public StringValue(string value, bool encode) : this(value)
+        {
+            Encode = encode;
+        }
+
+        /// <summary>
+        /// Gets or sets whether the string is encoded (default) or not when rendered.
+        /// </summary>
+        public bool Encode { get; set; } = true;
+
+        public override FluidValues Type => FluidValues.String;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static StringValue Create(char c)
+        {
+            var temp = CharToString;
+            if ((uint)c < (uint)temp.Length)
+            {
+                return temp[c];
+            }
+            return new StringValue(c.ToString());
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static StringValue Create(string s)
+        {
+            if (String.IsNullOrEmpty(s))
+            {
+                return Empty;
+            }
+
+            return s.Length == 1
+                ? Create(s[0])
+                : new StringValue(s);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static StringValue Create(string s, bool encode)
+        {
+            return new StringValue(s, encode);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static StringValue Create(in TextSpan span)
+        {
+            if (span.Length == 0)
+            {
+                return Empty;
+            }
+
+            return span.Length == 1
+                ? Create(span.Buffer[span.Offset])
+                : new StringValue(span.ToString());
+        }
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.Type == FluidValues.String)
+            {
+                return _value == other.ToStringValue();
+            }
+
+            // Delegating other types
+            if (other == BlankValue.Instance || other == NilValue.Instance || other == EmptyValue.Instance)
+            {
+                return other.Equals(this);
+            }
+
+            return false;
+        }
+
+        public override ValueTask<FluidValue> GetIndexAsync(FluidValue index, TemplateContext context)
+        {
+            // Indexer on string values should return nil.
+            return NilValue.Instance;
+        }
+
+        public override ValueTask<FluidValue> GetValueAsync(string name, TemplateContext context)
+        {
+            return name switch
+            {
+                "size" => NumberValue.Create(_value.Length),
+                "first" => _value.Length > 0 ? Create(_value[0]) : NilValue.Instance,
+                "last" => _value.Length > 0 ? Create(_value[^1]) : NilValue.Instance,
+                _ => NilValue.Instance,
+            };
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            if (_value == "")
+            {
+                return 0;
+            }
+
+            if (decimal.TryParse(_value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d))
+            {
+                return d;
+            }
+
+            return 0;
+        }
+
+        public override string ToStringValue()
+        {
+            return _value;
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            if (string.IsNullOrEmpty(_value))
+            {
+                return;
+            }
+
+            if (Encode)
+            {
+                // perf: Don't use this overload
+                // encoder.Encode(writer, _value);
+
+                // Use a transient string instead of calling
+                // encoder.Encode(TextWriter) since it would
+                // call writer.Write on each char if the string
+                // has even a single char to encode
+                writer.Write(encoder.Encode(_value));
+            }
+            else
+            {
+                writer.Write(_value);
+            }
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            if (string.IsNullOrEmpty(_value))
+            {
+                return default;
+            }
+
+            Task task;
+
+            if (Encode)
+            {
+                // perf: Don't use this overload
+                // encoder.Encode(writer, _value);
+
+                // Use a transient string instead of calling
+                // encoder.Encode(TextWriter) since it would
+                // call writer.Write on each char if the string
+                // has even a single char to encode
+                task = writer.WriteAsync(encoder.Encode(_value));
+            }
+            else
+            {
+                task = writer.WriteAsync(_value);
+            }
+
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value;
+        }
+
+        public override bool Contains(FluidValue value)
+        {
+            return _value.Contains(value.ToStringValue());
+        }
+
+        public override IEnumerable<FluidValue> Enumerate(TemplateContext context)
+        {
+            yield return this;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is StringValue s && Equals(s);
+        }
+
+        public bool Equals(StringValue other)
+        {
+            if (other is null)
+            {
+                return false;
+            }
+
+            if (ReferenceEquals(this, other))
+            {
+                return true;
+            }
+
+            return _value == other._value;
+        }
+
+        public override int GetHashCode()
+        {
+            return _value.GetHashCode();
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public sealed class UndefinedValue : BaseNilValue
+    {
+        public static readonly UndefinedValue Instance = new(); // a variable that is not defined
+
+        private UndefinedValue()
+        {
+        }
+    }
+}

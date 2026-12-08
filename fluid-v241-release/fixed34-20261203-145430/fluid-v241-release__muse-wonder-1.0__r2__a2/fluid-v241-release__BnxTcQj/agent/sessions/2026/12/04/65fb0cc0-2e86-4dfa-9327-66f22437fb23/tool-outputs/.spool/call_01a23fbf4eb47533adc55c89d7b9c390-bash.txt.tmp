@@ -1,0 +1,359 @@
+﻿using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class CompositeFluidTemplate : IFluidTemplate
+    {
+        public CompositeFluidTemplate(params IFluidTemplate[] templates)
+        {
+            Templates = new List<IFluidTemplate>(templates);
+        }
+
+        public CompositeFluidTemplate(IReadOnlyList<IFluidTemplate> templates)
+        {
+            Templates = new List<IFluidTemplate>(templates);
+        }
+
+        public IReadOnlyList<IFluidTemplate> Templates { get; }
+
+        public async ValueTask RenderAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            foreach (var template in Templates)
+            {
+                await template.RenderAsync(writer, encoder, context);
+            }
+        }
+    }
+}
+﻿using System.Text.Encodings.Web;
+using Fluid.Ast;
+
+namespace Fluid.Parser
+{
+    public sealed class FluidTemplate : IFluidTemplate, IStatementList
+    {
+        public FluidTemplate(params Statement[] statements)
+        {
+            Statements = statements ?? [];
+        }
+
+        public FluidTemplate(IReadOnlyList<Statement> statements)
+        {
+            Statements = statements ?? throw new ArgumentNullException(nameof(statements));
+        }
+
+        public IReadOnlyList<Statement> Statements { get; }
+
+        public ValueTask RenderAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            if (writer == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(writer));
+            }
+
+            if (encoder == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(encoder));
+            }
+
+            if (context == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(context));
+            }
+
+            var count = Statements.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var task = Statements[i].WriteToAsync(writer, encoder, context);
+                if (!task.IsCompletedSuccessfully)
+                {
+                    return Awaited(
+                        task,
+                        writer,
+                        encoder,
+                        context,
+                        Statements,
+                        startIndex: i + 1);
+                }
+            }
+
+            return new ValueTask();
+        }
+
+        private static async ValueTask Awaited(
+            ValueTask<Completion> task,
+            TextWriter writer,
+            TextEncoder encoder,
+            TemplateContext context,
+            IReadOnlyList<Statement> statements,
+            int startIndex)
+        {
+            await task;
+            for (var i = startIndex; i < statements.Count; i++)
+            {
+                await statements[i].WriteToAsync(writer, encoder, context);
+            }
+        }
+    }
+}
+﻿namespace Fluid
+{
+    public interface IMemberAccessor
+    {
+        object Get(object obj, string name, TemplateContext ctx);
+    }
+
+    public interface IAsyncMemberAccessor : IMemberAccessor
+    {
+        Task<object> GetAsync(object obj, string name, TemplateContext ctx);
+    }
+}
+﻿using System.Reflection;
+using System.Reflection.Emit;
+using Fluid.Values;
+
+namespace Fluid.Accessors
+{
+    public sealed class PropertyInfoAccessor : IMemberAccessor
+    {
+        private readonly Invoker _invoker;
+
+        public PropertyInfoAccessor(PropertyInfo propertyInfo)
+        {
+            Delegate d;
+
+            if (!propertyInfo.DeclaringType?.IsValueType == true)
+            {
+                var delegateType = typeof(Func<,>).MakeGenericType(propertyInfo.DeclaringType, propertyInfo.PropertyType);
+                d = propertyInfo.GetGetMethod().CreateDelegate(delegateType);
+            }
+            else
+            {
+                // We can't create an open delegate on a struct (dotnet limitation?), so instead create custom delegates
+                // https://sharplab.io/#v2:EYLgtghglgdgNAFxAJwK7wCYgNQB8ACATAAwCwAUEQIwX7EAE+VAdACLIQDusA5gNwUKANwjJ6ABwCSMAGYB7egF56CAJ7iApnJkAKAApzYCAJTMA4hoR7kczcjU6ARAA1HxgeRFiMhJROny5pYWCACylgAWchg6pgDCyBoQCBqsGgA2GjzJGjpqmto6+ACsADwGRnD0RgB8xu4UQA==
+                // Instead we generate IL to access the backing field directly
+
+                d = GetGetter(propertyInfo.DeclaringType, propertyInfo.Name);
+            }
+
+            if (d == null)
+            {
+                _invoker = null;
+            }
+
+            Type invokerType;
+            if (propertyInfo.PropertyType == typeof(bool))
+            {
+                invokerType = typeof(BooleanInvoker<>).MakeGenericType(propertyInfo.DeclaringType);
+            }
+            else if (propertyInfo.PropertyType == typeof(int))
+            {
+                invokerType = typeof(Int32Invoker<>).MakeGenericType(propertyInfo.DeclaringType);
+            }
+            else
+            {
+                invokerType = typeof(Invoker<,>).MakeGenericType(propertyInfo.DeclaringType, propertyInfo.PropertyType);
+            }
+
+            _invoker = (Invoker) Activator.CreateInstance(invokerType, [d]);
+        }
+
+        public object Get(object obj, string name, TemplateContext ctx) => _invoker.Invoke(obj);
+
+        private static Delegate GetGetter(Type declaringType, string fieldName)
+        {
+            string[] names = [fieldName.ToLowerInvariant(), $"<{fieldName}>k__BackingField", $"_{fieldName.ToLowerInvariant()}"];
+
+            foreach (var n in names)
+            {
+                var field = declaringType.GetField(n, BindingFlags.Instance | BindingFlags.NonPublic);
+                if (field == null)
+                {
+                    continue;
+                }
+
+                var parameterTypes = new[] { typeof(object), declaringType };
+
+                var method = new DynamicMethod(fieldName + "Get", field.FieldType, parameterTypes, typeof(PropertyInfoAccessor).Module, true);
+
+                var emitter = method.GetILGenerator();
+                emitter.Emit(OpCodes.Ldarg_1);
+                emitter.Emit(OpCodes.Ldfld, field);
+                emitter.Emit(OpCodes.Ret);
+
+                return method.CreateDelegate(typeof(Func<,>).MakeGenericType(declaringType, field.FieldType));
+            }
+
+            return null;
+        }
+
+        private abstract class Invoker
+        {
+            public abstract object Invoke(object target);
+        }
+
+        private sealed class Invoker<T, TResult>(Delegate d) : Invoker
+        {
+            private readonly Func<T, TResult> _d = (Func<T, TResult>) d;
+
+            public override object Invoke(object target) => _d((T) target);
+        }
+
+        private sealed class BooleanInvoker<T>(Delegate d) : Invoker
+        {
+            private readonly Func<T, bool> _d = (Func<T, bool>) d;
+
+            public override object Invoke(object target) => _d((T) target) ? BooleanValue.True : BooleanValue.False;
+        }
+
+        private sealed class Int32Invoker<T>(Delegate d) : Invoker
+        {
+            private readonly Func<T, int> _d = (Func<T, int>) d;
+
+            public override object Invoke(object target) => NumberValue.Create(_d((T) target));
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public sealed class DelegateAccessor : DelegateAccessor<object, object>
+    {
+        public DelegateAccessor(Func<object, string, object> getter) : base((obj, name, ctx) => getter(obj, name))
+        {
+        }
+    }
+}
+﻿namespace Fluid.Values
+{
+    public enum FluidValues
+    {
+        Nil = 0,
+        Empty = 1,
+        Blank = 3,
+        Array = 4,
+        Boolean = 5,
+        Dictionary = 6,
+        Number = 7,
+        Object = 8,
+        String = 9,
+        DateTime = 10,
+        Function = 11,
+    }
+}
+﻿using System.Collections;
+
+namespace Fluid
+{
+    public sealed class FilterCollection : IEnumerable<KeyValuePair<string, FilterDelegate>>
+    {
+        private Dictionary<string, FilterDelegate> _filters;
+
+        public FilterCollection(int capacity = 0)
+        {
+            if (capacity != 0)
+            {
+                _filters = new Dictionary<string, FilterDelegate>(capacity);
+            }
+        }
+
+        public int Count => _filters == null ? 0 : _filters.Count;
+
+        public void AddFilter(string name, FilterDelegate d)
+        {
+            _filters ??= new Dictionary<string, FilterDelegate>();
+
+            _filters[name] = d;
+        }
+
+        public bool TryGetValue(string name, out FilterDelegate filter)
+        {
+            filter = null;
+
+            return _filters != null && _filters.TryGetValue(name, out filter);
+        }
+
+        public void Remove(string name)
+        {
+            if (_filters != null)
+            {
+                _filters.Remove(name);
+            }
+        }
+
+        public void Clear()
+        {
+            if (_filters != null)
+            {
+                _filters.Clear();
+            }
+        }
+
+        public IEnumerator<KeyValuePair<string, FilterDelegate>> GetEnumerator()
+        {
+            return _filters.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator()
+        {
+            return _filters.GetEnumerator();
+        }
+    }
+}
+﻿namespace Fluid
+{
+    public sealed class ParseException : Exception
+    {
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class.
+        public ParseException() : base() { }
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class with a specified error
+        //     message.
+        //
+        // Parameters:
+        //   message:
+        //     The message that describes the error.
+        public ParseException(string message) : base(message) { }
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class with a specified error
+        //     message and a reference to the inner exception that is the cause of this exception.
+        //
+        // Parameters:
+        //   message:
+        //     The error message that explains the reason for the exception.
+        //
+        //   innerException:
+        //     The exception that is the cause of the current exception, or a null reference
+        //     (Nothing in Visual Basic) if no inner exception is specified.
+        public ParseException(string message, Exception innerException) : base(message, innerException) { }
+    }
+}
+﻿using System.Text.Encodings.Web;
+
+namespace Fluid.Ast
+{
+    public abstract class Statement
+    {
+        public static ValueTask<Completion> Break() => new(Completion.Break);
+        public static ValueTask<Completion> Normal() => new(Completion.Normal);
+        public static ValueTask<Completion> Continue() => new(Completion.Continue);
+
+        public abstract ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context);
+
+        protected internal virtual Statement Accept(AstVisitor visitor) => visitor.VisitOtherStatement(this);
+    }
+}﻿namespace Fluid.Ast
+{
+    public abstract class TagStatement : Statement
+    {
+        protected TagStatement(IReadOnlyList<Statement> statements)
+        {
+            Statements = statements ?? [];
+        }
+
+        public IReadOnlyList<Statement> Statements { get; }
+    }
+}

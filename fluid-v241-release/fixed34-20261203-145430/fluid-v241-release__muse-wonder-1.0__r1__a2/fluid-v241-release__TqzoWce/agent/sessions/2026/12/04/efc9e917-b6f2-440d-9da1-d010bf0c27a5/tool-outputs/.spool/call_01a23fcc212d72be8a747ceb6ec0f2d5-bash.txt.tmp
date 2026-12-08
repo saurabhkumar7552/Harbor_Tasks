@@ -1,0 +1,175 @@
+using System.Text.Encodings.Web;
+using Fluid.Values;
+
+namespace Fluid.Ast
+{
+#pragma warning disable CA1001 // Types that own disposable fields should be disposable
+    public sealed class FromStatement : Statement
+#pragma warning restore CA1001
+    {
+        public const string ViewExtension = ".liquid";
+
+        private volatile CachedTemplate _cachedTemplate;
+
+        public FromStatement(FluidParser parser, Expression path, IReadOnlyList<string> functions = null)
+        {
+            Parser = parser;
+            Path = path;
+            Functions = functions ?? [];
+        }
+
+        public FluidParser Parser { get; }
+        public Expression Path { get; }
+        public IReadOnlyList<string> Functions { get; }
+
+        public override async ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            var relativePath = (await Path.EvaluateAsync(context)).ToStringValue();
+            if (!relativePath.EndsWith(ViewExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                relativePath += ViewExtension;
+            }
+
+            var cachedTemplate = _cachedTemplate;
+
+            if (cachedTemplate == null || !string.Equals(cachedTemplate.Name, System.IO.Path.GetFileNameWithoutExtension(relativePath), StringComparison.Ordinal))
+            {
+                var fileProvider = context.Options.FileProvider;
+                var fileInfo = fileProvider.GetFileInfo(relativePath);
+                if (fileInfo == null || !fileInfo.Exists)
+                {
+                    throw new FileNotFoundException(relativePath);
+                }
+
+                var content = "";
+
+                using (var stream = fileInfo.CreateReadStream())
+                using (var streamReader = new StreamReader(stream))
+                {
+                    content = await streamReader.ReadToEndAsync();
+                }
+
+                if (!Parser.TryParse(content, out var template, out var errors))
+                {
+                    throw new ParseException(errors);
+                }
+
+                var identifier = System.IO.Path.GetFileNameWithoutExtension(relativePath);
+                _cachedTemplate = cachedTemplate = new CachedTemplate(template, identifier);
+            }
+
+            var parentScope = context.LocalScope;
+
+            // Create a dedicated scope so we can list all macros defined in this template
+            context.EnterChildScope();
+
+            try
+            {
+                await cachedTemplate.Template.RenderAsync(TextWriter.Null, encoder, context);
+
+                if (Functions.Count > 0)
+                {
+                    foreach (var functionName in Functions)
+                    {
+                        var value = context.LocalScope.GetValue(functionName);
+                        if (value is FunctionValue)
+                        {
+                            parentScope.SetValue(functionName, value);
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (var property in context.LocalScope.Properties)
+                    {
+                        var value = context.LocalScope.GetValue(property);
+                        if (value is FunctionValue)
+                        {
+                            parentScope.SetValue(property, value);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                context.ReleaseScope();
+            }
+
+            return Completion.Normal;
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitFromStatement(this);
+
+        private sealed record CachedTemplate(IFluidTemplate Template, string Name);
+    }
+}
+Fluid/Ast/FromStatement.cs:52:                if (!Parser.TryParse(content, out var template, out var errors))
+Fluid/Ast/IncludedTemplateLoader.cs:74:                if (!parser.TryParse(content, out template, out var errors))
+Fluid/FluidParserExtensions.cs:13:            var success = parser.Grammar.TryParse(context, out var statements, out var parlotError);
+Fluid/FluidParserExtensions.cs:35:        public static bool TryParse(this FluidParser parser, string template, out IFluidTemplate result, out string error)
+Fluid/FluidParserExtensions.cs:57:        public static bool TryParse(this FluidParser parser, string template, out IFluidTemplate result)
+Fluid/FluidParserExtensions.cs:59:            return parser.TryParse(template, out result, out _);
+Fluid/Filters/ArrayFilters.cs:98:            var isNumericSelector = int.TryParse(member, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var numericIndex);
+Fluid/Filters/ColorFilters.cs:31:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:37:            else if (HslColor.TryParse(value, out HslColor hslColor))
+Fluid/Filters/ColorFilters.cs:52:            if (RgbColor.TryParse(value, out RgbColor rgbColor))
+Fluid/Filters/ColorFilters.cs:58:            else if (HslColor.TryParse(value, out HslColor hslColor))
+Fluid/Filters/ColorFilters.cs:73:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:79:            else if (RgbColor.TryParse(value, out RgbColor rgbColor))
+Fluid/Filters/ColorFilters.cs:96:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:101:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:105:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:135:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:141:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:146:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:217:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:221:            else if (HslColor.TryParse(value, out HslColor hslColor))
+Fluid/Filters/ColorFilters.cs:225:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:247:            if (HexColor.TryParse(value, out var hexColor))
+Fluid/Filters/ColorFilters.cs:251:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:255:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:301:            if (HexColor.TryParse(value, out var hexColor))
+Fluid/Filters/ColorFilters.cs:305:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:309:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:355:            if (HexColor.TryParse(value, out var hexColor))
+Fluid/Filters/ColorFilters.cs:359:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:363:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:410:            if (HexColor.TryParse(value, out hexColor))
+Fluid/Filters/ColorFilters.cs:414:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:418:            else if (HslColor.TryParse(value, out hslColor))
+Fluid/Filters/ColorFilters.cs:527:            if (HexColor.TryParse(value, out HexColor hexColor))
+Fluid/Filters/ColorFilters.cs:531:            else if (RgbColor.TryParse(value, out rgbColor))
+Fluid/Filters/ColorFilters.cs:535:            else if (HslColor.TryParse(value, out HslColor hslColor))
+Fluid/Filters/ColorFilters.cs:575:            public static bool TryParse(string value, out HexColor color)
+Fluid/Filters/ColorFilters.cs:683:            public static bool TryParse(string value, out RgbColor color)
+Fluid/Filters/ColorFilters.cs:690:                        Int32.TryParse(rgbColor[1], NumberStyles.Float, CultureInfo.InvariantCulture, out int red) &&
+Fluid/Filters/ColorFilters.cs:691:                        Int32.TryParse(rgbColor[2], NumberStyles.Float, CultureInfo.InvariantCulture, out int green) &&
+Fluid/Filters/ColorFilters.cs:692:                        Int32.TryParse(rgbColor[3], NumberStyles.Float, CultureInfo.InvariantCulture, out int blue))
+Fluid/Filters/ColorFilters.cs:700:                        Int32.TryParse(rgbColor[1], NumberStyles.Float, CultureInfo.InvariantCulture, out red) &&
+Fluid/Filters/ColorFilters.cs:701:                        Int32.TryParse(rgbColor[2], NumberStyles.Float, CultureInfo.InvariantCulture, out green) &&
+Fluid/Filters/ColorFilters.cs:702:                        Int32.TryParse(rgbColor[3], NumberStyles.Float, CultureInfo.InvariantCulture, out blue) &&
+Fluid/Filters/ColorFilters.cs:703:                        Single.TryParse(rgbColor[4], NumberStyles.Float, CultureInfo.InvariantCulture, out float alpha))
+Fluid/Filters/ColorFilters.cs:857:            public static bool TryParse(string value, out HslColor color)
+Fluid/Filters/ColorFilters.cs:864:                        Double.TryParse(hslColor[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double hue) &&
+Fluid/Filters/ColorFilters.cs:865:                        Double.TryParse(hslColor[2].TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double saturation) &&
+Fluid/Filters/ColorFilters.cs:866:                        Double.TryParse(hslColor[3].TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double lightness))
+Fluid/Filters/ColorFilters.cs:874:                        Double.TryParse(hslColor[1], NumberStyles.Float, CultureInfo.InvariantCulture, out hue) &&
+Fluid/Filters/ColorFilters.cs:875:                        Double.TryParse(hslColor[2].TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out saturation) &&
+Fluid/Filters/ColorFilters.cs:876:                        Double.TryParse(hslColor[3].TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out lightness) &&
+Fluid/Filters/ColorFilters.cs:877:                        Double.TryParse(hslColor[4], NumberStyles.Float, CultureInfo.InvariantCulture, out double alpha))
+Fluid/Values/StringValue.cs:134:            if (decimal.TryParse(_value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d))
+Fluid/Values/ArrayValue.cs:81:                if (int.TryParse(name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var idx) && idx >= 0 && idx < Values.Count)
+Fluid/Values/ArrayValue.cs:111:            if (int.TryParse(name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index2) && index2 >= 0 && index2 < Values.Count)
+Fluid/Values/NumberValue.cs:57:            if (int.TryParse(name, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var index))
+Fluid/Values/NumberValue.cs:182:            if (decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out var d))
+Fluid/Values/FluidValueExtensions.cs:10:        // The K specifier is optional when used in TryParseExact, so
+Fluid/Values/FluidValueExtensions.cs:73:                    if (!DateTimeOffset.TryParseExact(stringValue, DefaultFormats, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+Fluid/Values/FluidValueExtensions.cs:75:                        if (!DateTimeOffset.TryParseExact(stringValue, SecondaryFormats, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+Fluid/Values/FluidValueExtensions.cs:77:                            if (!DateTimeOffset.TryParse(stringValue, context.CultureInfo, DateTimeStyles.AssumeUniversal, out result))
+Fluid/Values/FluidValueExtensions.cs:79:                                if (!DateTimeOffset.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out result))
+Fluid/Values/FluidValueExtensions.cs:85:                                    timeZoneProvided = DateTime.TryParse(stringValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+Fluid/Values/FluidValueExtensions.cs:90:                                timeZoneProvided = DateTime.TryParse(stringValue, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+Fluid/Values/FluidValueExtensions.cs:95:                            timeZoneProvided = DateTime.TryParseExact(stringValue, SecondaryFormats, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+Fluid/Values/FluidValueExtensions.cs:100:                        timeZoneProvided = DateTime.TryParseExact(stringValue, DefaultFormats, context.CultureInfo, DateTimeStyles.None, out var timeZoneDateTime) && timeZoneDateTime.Kind != DateTimeKind.Unspecified;
+Fluid/Values/FluidValue.cs:105:            return int.TryParse(s, out var _);
+Fluid.ViewEngine/FluidViewRenderer.cs:284:                    if (_fluidViewEngineOptions.Parser.TryParse(fileContent, out var template, out var errors))

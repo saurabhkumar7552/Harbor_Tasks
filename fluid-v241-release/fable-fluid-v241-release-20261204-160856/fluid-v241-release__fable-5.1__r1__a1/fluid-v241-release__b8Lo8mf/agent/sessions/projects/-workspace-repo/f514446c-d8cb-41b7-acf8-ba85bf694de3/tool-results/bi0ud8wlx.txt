@@ -1,0 +1,1266 @@
+using Fluid.Values;
+
+namespace Fluid.Filters
+{
+    public static class ArrayFilters
+    {
+        public static FilterCollection WithArrayFilters(this FilterCollection filters)
+        {
+            filters.AddFilter("join", Join);
+            filters.AddFilter("first", First);
+            filters.AddFilter("last", Last);
+            filters.AddFilter("concat", Concat);
+            filters.AddFilter("map", Map);
+            filters.AddFilter("reverse", Reverse);
+            filters.AddFilter("size", Size);
+            filters.AddFilter("sort", Sort);
+            filters.AddFilter("sort_natural", SortNatural);
+            filters.AddFilter("uniq", Uniq);
+            filters.AddFilter("where", Where);
+            filters.AddFilter("sum", Sum);
+            filters.AddFilter("find", Find);
+            filters.AddFilter("find_index", FindIndex);
+            filters.AddFilter("has", Has);
+            filters.AddFilter("reject", Reject);
+            return filters;
+        }
+
+        public static ValueTask<FluidValue> Join(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            var separator = arguments.At(0).ToStringValue();
+            var values = input.Enumerate(context).Select(x => x.ToStringValue());
+            var joined = string.Join(separator, values);
+            return new StringValue(joined);
+        }
+
+        public static ValueTask<FluidValue> First(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return input.GetValueAsync("first", context);
+        }
+
+        public static ValueTask<FluidValue> Last(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return input.GetValueAsync("last", context);
+        }
+
+        public static ValueTask<FluidValue> Concat(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var arg = arguments.At(0);
+
+            if (input.Type != FluidValues.Array && arg.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            var concat = new List<FluidValue>();
+
+            if (input.Type == FluidValues.Array)
+            {
+                foreach (var item in input.Enumerate(context))
+                {
+                    concat.Add(item);
+                }
+            }
+            else
+            {
+                concat.Add(input);
+            }
+
+            if (arg.Type == FluidValues.Array)
+            {
+                foreach (var item in arg.Enumerate(context))
+                {
+                    concat.Add(item);
+                }
+            }
+            else
+            {
+                concat.Add(arg);
+            }
+
+            return new ArrayValue(concat);
+        }
+
+        public static async ValueTask<FluidValue> Map(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            var member = arguments.At(0).ToStringValue();
+
+            var list = new List<FluidValue>();
+
+            foreach (var item in input.Enumerate(context))
+            {
+                list.Add(await item.GetValueAsync(member, context));
+            }
+
+            return new ArrayValue(list);
+        }
+
+        public static ValueTask<FluidValue> Reverse(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type == FluidValues.Array)
+            {
+                return new ArrayValue(input.Enumerate(context).Reverse().ToArray());
+            }
+            else if (input.Type == FluidValues.String)
+            {
+                var value = input.ToStringValue();
+                if (String.IsNullOrEmpty(value))
+                {
+                    return StringValue.Empty;
+                }
+                else
+                {
+                    var valueAsArray = value.ToCharArray();
+
+                    Array.Reverse(valueAsArray);
+
+                    return new ArrayValue(valueAsArray.Select(e => new StringValue(e.ToString())).ToArray());
+                }
+            }
+            else
+            {
+                return input;
+            }
+        }
+
+        // https://github.com/Shopify/liquid/commit/842986a9721de11e71387732be51951285225977
+        public static async ValueTask<FluidValue> Where(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            // First argument is the property name to match
+            var member = arguments.At(0).ToStringValue();
+
+            // Second argument is the value to match, or 'true' if none is defined
+            var targetValue = arguments.At(1);
+            if (targetValue.IsNil()) 
+            { 
+                targetValue = BooleanValue.True; 
+            }
+
+            var list = new List<FluidValue>();
+
+            foreach (var item in input.Enumerate(context))
+            {
+                var itemValue = await item.GetValueAsync(member, context);
+
+                if (targetValue.Equals(itemValue))
+                {
+                    list.Add(item);
+                }
+            }
+
+            return new ArrayValue(list);
+        }
+
+        public static async ValueTask<FluidValue> Find(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            // First argument is the property name to match
+            var member = arguments.At(0).ToStringValue();
+
+            // Second argument is the value to match
+            var targetValue = arguments.At(1);
+            if (targetValue.IsNil())
+            {
+                return NilValue.Instance;
+            }
+
+            FluidValue result = NilValue.Instance;
+
+            foreach (var item in input.Enumerate(context))
+            {
+                var itemValue = await item.GetValueAsync(member, context);
+
+                if (targetValue.Equals(itemValue))
+                {
+                    result = item;
+                    break;
+                }
+            }
+
+            return result;
+        }
+
+        public static async ValueTask<FluidValue> FindIndex(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            // First argument is the property name to match
+            var member = arguments.At(0).ToStringValue();
+
+            // Second argument is the value to match
+            var targetValue = arguments.At(1);
+            if (targetValue.IsNil())
+            {
+                return NilValue.Instance;
+            }
+
+            FluidValue result = NilValue.Instance;
+            var index = 0;
+
+            foreach (var item in input.Enumerate(context))
+            {
+                var itemValue = await item.GetValueAsync(member, context);
+
+                if (targetValue.Equals(itemValue))
+                {
+                    result = NumberValue.Create(index);
+                    break;
+                }
+
+                index++;
+            }
+
+            return result;
+        }
+
+        public static async ValueTask<FluidValue> Has(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var result = await Find(input, arguments, context);
+
+            return result.Equals(NilValue.Instance) ? BooleanValue.False : BooleanValue.True;
+        }
+
+        public static async ValueTask<FluidValue> Reject(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.Type != FluidValues.Array)
+            {
+                return input;
+            }
+
+            // First argument is the property name to match
+            var member = arguments.At(0).ToStringValue();
+
+            // Second argument is the value to not match, or 'true' if none is defined
+            var targetValue = arguments.At(1);
+            if (targetValue.IsNil())
+            {
+                targetValue = BooleanValue.True;
+            }
+
+            var list = new List<FluidValue>();
+
+            foreach (var item in input.Enumerate(context))
+            {
+                var itemValue = await item.GetValueAsync(member, context);
+
+                if (!targetValue.Equals(itemValue))
+                {
+                    list.Add(item);
+                }
+            }
+
+            return new ArrayValue(list);
+        }
+
+        public static ValueTask<FluidValue> Size(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return input.GetValueAsync("size", context);
+        }
+
+        public static async ValueTask<FluidValue> Sort(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (arguments.Count > 0)
+            {
+                var member = arguments.At(0).ToStringValue();
+
+                var values = new List<KeyValuePair<FluidValue, object>>();
+
+                foreach (var item in input.Enumerate(context))
+                {
+                    values.Add(new KeyValuePair<FluidValue, object>(item, (await item.GetValueAsync(member, context)).ToObjectValue()));
+                }
+
+                var orderedValues = values
+                    .OrderBy(x => x.Value)
+                    .Select(x => x.Key)
+                    .ToArray();
+
+                return new ArrayValue(orderedValues);
+            }
+            else
+            {
+                return new ArrayValue(input.Enumerate(context).OrderBy(x => x.ToStringValue(), StringComparer.Ordinal).ToArray());
+            }
+        }
+
+        public static async ValueTask<FluidValue> SortNatural(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (arguments.Count > 0)
+            {
+                var member = arguments.At(0).ToStringValue();
+
+                var values = new List<KeyValuePair<FluidValue, object>>();
+
+                foreach (var item in input.Enumerate(context))
+                {
+                    values.Add(new KeyValuePair<FluidValue, object>(item, (await item.GetValueAsync(member, context)).ToObjectValue()));
+                }
+
+                var orderedValues = values
+                    .OrderBy(x => x.Value)
+                    .Select(x => x.Key)
+                    .ToArray();
+
+                return new ArrayValue(orderedValues);
+            }
+            else
+            {
+                return new ArrayValue(input.Enumerate(context).OrderBy(x => x.ToStringValue(), StringComparer.OrdinalIgnoreCase).ToArray());
+            }
+        }
+
+        public static ValueTask<FluidValue> Uniq(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new ArrayValue(input.Enumerate(context).Distinct().ToArray());
+        }
+
+        public static async ValueTask<FluidValue> Sum(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (arguments.Count == 0)
+            {
+                var numbers = input.Enumerate(context).Select(x => x switch
+                {
+                    ArrayValue => Sum(x, arguments, context).Result.ToNumberValue(),
+                    NumberValue or StringValue => x.ToNumberValue(),
+                    _ => 0
+                });
+
+                return NumberValue.Create(numbers.Sum());
+            }
+
+            var member = arguments.At(0);
+
+            var sumList = new List<decimal>();
+
+            foreach (var item in input.Enumerate(context))
+            {
+                switch (item)
+                {
+                    case ArrayValue:
+                        sumList.Add(Sum(item, arguments, context).Result.ToNumberValue());
+                        break;
+                    case ObjectValue:
+                        {
+                            var value = await item.GetValueAsync(member.ToStringValue(), context);
+                            sumList.Add(value.ToNumberValue());
+                            break;
+                        }
+                }
+            }
+
+            return NumberValue.Create(sumList.Sum());
+        }
+    }
+}
+using Fluid.Values;
+
+namespace Fluid.Filters
+{
+    public static class StringFilters
+    {
+        private const string EllipsisString = "...";
+        private static readonly StringValue Ellipsis = new StringValue(EllipsisString);
+        private static readonly NumberValue DefaultTruncateLength = NumberValue.Create(50);
+
+        public static FilterCollection WithStringFilters(this FilterCollection filters)
+        {
+            filters.AddFilter("append", Append);
+            filters.AddFilter("capitalize", Capitalize);
+            filters.AddFilter("downcase", Downcase);
+            filters.AddFilter("lstrip", LStrip);
+            filters.AddFilter("rstrip", RStrip);
+            filters.AddFilter("newline_to_br", NewLineToBr);
+            filters.AddFilter("prepend", Prepend);
+            filters.AddFilter("remove_first", RemoveFirst);
+            filters.AddFilter("remove", Remove);
+            filters.AddFilter("remove_last", RemoveLast);
+            filters.AddFilter("replace_first", ReplaceFirst);
+            filters.AddFilter("replace", Replace);
+            filters.AddFilter("replace_last", ReplaceLast);
+            filters.AddFilter("slice", Slice);
+            filters.AddFilter("split", Split);
+            filters.AddFilter("strip", Strip);
+            filters.AddFilter("strip_newlines", StripNewLines);
+            filters.AddFilter("truncate", Truncate);
+            filters.AddFilter("truncatewords", TruncateWords);
+            filters.AddFilter("upcase", Upcase);
+
+            return filters;
+        }
+
+        public static ValueTask<FluidValue> Append(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue() + arguments.At(0).ToStringValue());
+        }
+
+        public static ValueTask<FluidValue> Capitalize(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var source = input.ToStringValue().ToCharArray();
+
+            for (var i = 0; i < source.Length; i++)
+            {
+                char c;
+                if (i == 0 || char.IsWhiteSpace(c = source[i - 1]) || c == '-' || c == '.')
+                {
+                    source[i] = char.ToUpper(source[i], context.CultureInfo);
+                }
+            }
+
+            return new StringValue(new string(source));
+        }
+
+        public static ValueTask<FluidValue> Downcase(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().ToLower(context.CultureInfo));
+        }
+
+        public static ValueTask<FluidValue> LStrip(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().TrimStart());
+        }
+
+        public static ValueTask<FluidValue> RStrip(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().TrimEnd());
+        }
+
+        public static ValueTask<FluidValue> NewLineToBr(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().Replace("\r\n", "<br />").Replace("\n", "<br />"));
+        }
+
+        public static ValueTask<FluidValue> Prepend(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(arguments.At(0).ToStringValue() + input.ToStringValue());
+        }
+
+        public static ValueTask<FluidValue> RemoveFirst(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var remove = arguments.At(0).ToStringValue();
+            var value = input.ToStringValue();
+
+            var index = value.IndexOf(remove);
+
+            if (index != -1)
+            {
+                return new StringValue(value.Remove(index, remove.Length));
+            }
+
+            return input;
+        }
+
+        public static ValueTask<FluidValue> Remove(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var argument = arguments.At(0).ToStringValue();
+
+            if (String.IsNullOrEmpty(argument))
+            {
+                return new StringValue(input.ToStringValue());
+            }
+
+            return new StringValue(input.ToStringValue().Replace(argument, ""));
+        }
+
+        public static ValueTask<FluidValue> RemoveLast(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var remove = arguments.At(0).ToStringValue();
+            var value = input.ToStringValue();
+
+            var index = value.LastIndexOf(remove);
+
+            if (index != -1)
+            {
+                return new StringValue(value.Remove(index, remove.Length));
+            }
+
+            return input;
+        }
+
+        public static ValueTask<FluidValue> ReplaceFirst(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+#if NET6_0_OR_GREATER
+            var value = input.ToStringValue().AsSpan();
+            var remove = arguments.At(0).ToStringValue().AsSpan();
+#else
+            var value = input.ToStringValue();
+            var remove = arguments.At(0).ToStringValue();
+#endif
+            var index = value.IndexOf(remove);
+
+            if (index == -1)
+            {
+                return input;
+            }
+
+#if NET6_0_OR_GREATER
+            var concat = string.Concat(value.Slice(0, index), arguments.At(1).ToStringValue(), value.Slice(index + remove.Length));
+#else
+            var concat = string.Concat(value.Substring(0, index), arguments.At(1).ToStringValue(), value.Substring(index + remove.Length));
+#endif
+            return new StringValue(concat);
+        }
+
+        public static ValueTask<FluidValue> Replace(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().Replace(arguments.At(0).ToStringValue(), arguments.At(1).ToStringValue()));
+        }
+
+        public static ValueTask<FluidValue> ReplaceLast(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+#if NET6_0_OR_GREATER
+            var value = input.ToStringValue().AsSpan();
+            var remove = arguments.At(0).ToStringValue().AsSpan();
+#else
+            var value = input.ToStringValue();
+            var remove = arguments.At(0).ToStringValue();
+#endif
+            var index = value.LastIndexOf(remove);
+
+            if (index == -1)
+            {
+                return input;
+            }
+
+#if NET6_0_OR_GREATER
+            var concat = string.Concat(value.Slice(0, index), arguments.At(1).ToStringValue(), value.Slice(index + remove.Length));
+#else
+            var concat = string.Concat(value.Substring(0, index), arguments.At(1).ToStringValue(), value.Substring(index + remove.Length));
+#endif
+            return new StringValue(concat);
+        }
+
+        public static ValueTask<FluidValue> Slice(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var firstArgument = arguments.At(0);
+            var secondArgument = arguments.At(1);
+
+            if (!firstArgument.IsInteger())
+            {
+                throw new ArgumentException("Slice: offset argument is an invalid number");
+            }
+
+            if (arguments.Count > 1 && !secondArgument.IsInteger())
+            {
+                throw new ArgumentException("Slice: length argument is not a number");
+            }
+
+            var requestedStartIndex = Convert.ToInt32(firstArgument.ToNumberValue());
+            var requestedLength = Convert.ToInt32(secondArgument.Or(NumberValue.Create(1)).ToNumberValue());
+
+            if (input.Type == FluidValues.Array)
+            {
+                if (requestedLength <= 0)
+                {
+                    return ArrayValue.Empty;
+                }
+
+                var sourceArray = ((ArrayValue)input).Values;
+
+                var sourceLength = sourceArray.Count;
+
+                if (requestedStartIndex < 0 && Math.Abs(requestedStartIndex) > sourceLength)
+                {
+                    return ArrayValue.Empty;
+                }
+
+                var startIndex = requestedStartIndex < 0 ? Math.Max(sourceLength + requestedStartIndex, 0) : Math.Min(requestedStartIndex, sourceLength);
+                var length = requestedLength > sourceLength ? sourceLength : requestedLength;
+                length = startIndex > 0 && length + startIndex > sourceLength ? length - startIndex : length;
+
+                return new ArrayValue(sourceArray.Skip(startIndex).Take(length).ToArray());
+            }
+            else
+            {
+                if (requestedLength <= 0)
+                {
+                    return BlankValue.Instance;
+                }
+
+                var sourceString = input.ToStringValue();
+
+                var sourceStringLength = sourceString.Length;
+
+                if (requestedStartIndex < 0 && Math.Abs(requestedStartIndex) > sourceStringLength)
+                {
+                    return BlankValue.Instance;
+                }
+
+                var startIndex = requestedStartIndex < 0 ? Math.Max(sourceStringLength + requestedStartIndex, 0) : Math.Min(requestedStartIndex, sourceStringLength);
+                var length = requestedLength + startIndex > sourceStringLength
+                    ? sourceStringLength - startIndex
+                    : requestedLength;
+
+                return new StringValue(sourceString.Substring(startIndex, length));
+            }
+        }
+
+        public static ValueTask<FluidValue> Split(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            string[] strings;
+
+            var stringInput = input.ToStringValue();
+            var separator = arguments.At(0).ToStringValue();
+
+            if (separator == "")
+            {
+                strings = new string[stringInput.Length];
+
+                for (var i = 0; i < stringInput.Length; i++)
+                {
+                    strings[i] = stringInput[i].ToString();
+                }
+            }
+            else
+            {
+                strings = stringInput.Split(separator, StringSplitOptions.RemoveEmptyEntries);
+            }
+
+            var values = new FluidValue[strings.Length];
+            for (var i = 0; i < strings.Length; i++)
+            {
+                values[i] = StringValue.Create(strings[i]);
+            }
+
+            return new ArrayValue(values);
+        }
+
+        public static ValueTask<FluidValue> Strip(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().Trim());
+        }
+
+        public static ValueTask<FluidValue> StripNewLines(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var result = input.ToStringValue();
+
+            if (result.Contains('\r'))
+            {
+                result = result.Replace("\r", "");
+            }
+            if (result.Contains('\n'))
+            {
+                result = result.Replace("\n", "");
+            }
+
+            return new StringValue(result);
+        }
+
+        public static ValueTask<FluidValue> Truncate(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (input.IsNil())
+            {
+                return StringValue.Empty;
+            }
+
+            var inputStr = input.ToStringValue();
+
+            if (inputStr == null)
+            {
+                return StringValue.Empty;
+            }
+
+            var length = Convert.ToInt32(arguments.At(0).Or(DefaultTruncateLength).ToNumberValue());
+
+            if (inputStr.Length <= length)
+            {
+                return input;
+            }
+
+            var ellipsisStr = arguments.At(1).Or(Ellipsis).ToStringValue();
+
+            var l = Math.Max(0, length - ellipsisStr.Length);
+
+#if NET6_0_OR_GREATER
+            var concat = string.Concat(inputStr.AsSpan().Slice(0, l), ellipsisStr);
+#else
+            var concat = string.Concat(inputStr.Substring(0, l), ellipsisStr);
+#endif
+            return new StringValue(concat);
+        }
+
+        public static ValueTask<FluidValue> TruncateWords(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var source = input.ToStringValue();
+
+            // Default value is 15
+            // c.f. https://github.com/Shopify/liquid/blob/81f44e36be5f2110c26b6532fd4ccd22edaf59f2/lib/liquid/standardfilters.rb#L233
+            var size = Convert.ToInt32(arguments.At(0).Or(NumberValue.Create(15)).ToNumberValue());
+
+            if (size <= 0)
+            {
+                size = 1;
+            }
+
+            var ellipsis = arguments.At(1).Or(Ellipsis).ToStringValue();
+
+            var chunks = new List<string>();
+
+            var length = source.Length;
+            for (var i = 0; i < length && chunks.Count < size;)
+            {
+                while (i < length && char.IsWhiteSpace(source[i++])) ;
+                var start = i - 1;
+                while (i < length && !char.IsWhiteSpace(source[i++])) ;
+                chunks.Add(source.Substring(start, i - start - (i < length ? 1 : 0)));
+            }
+
+            if (chunks.Count >= size)
+            {
+                chunks[^1] += ellipsis;
+            }
+
+            return new StringValue(string.Join(" ", chunks));
+        }
+
+        public static ValueTask<FluidValue> Upcase(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(input.ToStringValue().ToUpper(context.CultureInfo));
+        }
+    }
+}
+using Fluid.Values;
+
+namespace Fluid.Filters
+{
+    public static class NumberFilters
+    {
+        public static FilterCollection WithNumberFilters(this FilterCollection filters)
+        {
+            filters.AddFilter("abs", Abs);
+            filters.AddFilter("at_least", AtLeast);
+            filters.AddFilter("at_most", AtMost);
+            filters.AddFilter("ceil", Ceil);
+            filters.AddFilter("divided_by", DividedBy);
+            filters.AddFilter("floor", Floor);
+            filters.AddFilter("minus", Minus);
+            filters.AddFilter("modulo", Modulo);
+            filters.AddFilter("plus", Plus);
+            filters.AddFilter("round", Round);
+            filters.AddFilter("times", Times);
+
+            return filters;
+        }
+
+        public static ValueTask<FluidValue> Abs(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return NumberValue.Create(Math.Abs(input.ToNumberValue()));
+        }
+
+        public static ValueTask<FluidValue> AtLeast(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var first = arguments.At(0);
+
+            return input.ToNumberValue() < first.ToNumberValue() ? first : input;
+        }
+
+        public static ValueTask<FluidValue> AtMost(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var first = arguments.At(0);
+
+            return input.ToNumberValue() > first.ToNumberValue() ? first : input;
+        }
+
+        public static ValueTask<FluidValue> Ceil(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return NumberValue.Create(decimal.Ceiling(input.ToNumberValue()));
+        }
+
+        public static ValueTask<FluidValue> DividedBy(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var first = arguments.At(0);
+            decimal divisor = first.ToNumberValue();
+
+            // The result is rounded down to the nearest integer(that is, the floor) if the divisor is an integer.
+            // https://shopify.github.io/liquid/filters/divided_by/
+
+            var result = input.ToNumberValue() / divisor;
+
+            if (NumberValue.GetScale(divisor) == 0)
+            {
+                return NumberValue.Create(decimal.Floor(result));
+            }
+
+            return NumberValue.Create(result);
+        }
+
+        public static ValueTask<FluidValue> Floor(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return NumberValue.Create(decimal.Floor(input.ToNumberValue()));
+        }
+
+        public static ValueTask<FluidValue> Minus(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return NumberValue.Create(input.ToNumberValue() - arguments.At(0).ToNumberValue());
+        }
+
+        public static ValueTask<FluidValue> Modulo(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (arguments.Count == 0)
+            {
+                throw new ParseException("The filter 'modulo' requires an argument.");
+            }
+
+            return NumberValue.Create(Convert.ToInt32(input.ToNumberValue()) % Convert.ToInt32(arguments.At(0).ToNumberValue()));
+        }
+
+        public static ValueTask<FluidValue> Plus(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return NumberValue.Create(input.ToNumberValue() + arguments.At(0).ToNumberValue());
+        }
+
+        public static ValueTask<FluidValue> Round(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var digits = Convert.ToInt32(arguments.At(0).Or(NumberValue.Zero).ToNumberValue());
+            return NumberValue.Create(Math.Round(input.ToNumberValue(), digits));
+        }
+
+        public static ValueTask<FluidValue> Times(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var first = arguments.At(0);
+
+            return NumberValue.Create(input.ToNumberValue() * first.ToNumberValue());
+        }
+    }
+}
+using Fluid.Utils;
+using Fluid.Values;
+using System.Buffers;
+using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using TimeZoneConverter;
+
+namespace Fluid.Filters
+{
+    public static class MiscFilters
+    {
+        private const char KebabCaseSeparator = '-';
+
+        public static FilterCollection WithMiscFilters(this FilterCollection filters)
+        {
+            filters.AddFilter("default", Default);
+            filters.AddFilter("date", Date);
+            filters.AddFilter("raw", Raw);
+            filters.AddFilter("compact", Compact);
+            filters.AddFilter("url_encode", UrlEncode);
+            filters.AddFilter("url_decode", UrlDecode);
+            filters.AddFilter("base64_encode", Base64Encode);
+            filters.AddFilter("base64_decode", Base64Decode);
+            filters.AddFilter("base64_url_safe_encode", Base64UrlSafeEncode);
+            filters.AddFilter("base64_url_safe_decode", Base64UrlSafeDecode);
+            filters.AddFilter("strip_html", StripHtml);
+            filters.AddFilter("escape", Escape);
+            filters.AddFilter("escape_once", EscapeOnce);
+            filters.AddFilter("handle", Handleize);
+            filters.AddFilter("handleize", Handleize);
+            filters.AddFilter("json", Json);
+            filters.AddFilter("time_zone", ChangeTimeZone);
+
+            filters.AddFilter("format_number", FormatNumber);
+            filters.AddFilter("format_string", FormatString);
+            filters.AddFilter("format_date", FormatDate);
+
+            filters.AddFilter("md5", MD5);
+            filters.AddFilter("sha1", Sha1);
+            filters.AddFilter("sha256", Sha256);
+            filters.AddFilter("hmac_sha1", HmacSha1);
+            filters.AddFilter("hmac_sha256", HmacSha256);
+
+            return filters;
+        }
+
+        /// <summary>
+        /// Converts from pascal/camel case to lower kebab-case.
+        /// </summary>
+        public static ValueTask<FluidValue> Handleize(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var value = input.ToStringValue();
+            var result = new StringBuilder();
+            var lastIndex = value.Length - 1;
+
+            for (var i = 0; i < value.Length; i++)
+            {
+                var currentChar = value[i];
+                var lookAheadChar = i == lastIndex
+                    ? '\0'
+                    : value[i + 1];
+
+                if (!char.IsLetterOrDigit(currentChar))
+                {
+                    continue;
+                }
+
+                if (i == 0 || i == lastIndex)
+                {
+                    result.Append(currentChar);
+
+                    continue;
+                }
+
+                if (IsCapitalLetter(lookAheadChar))
+                {
+                    if (IsCapitalLetter(currentChar))
+                    {
+                        result.Append(currentChar);
+                    }
+                    else
+                    {
+                        if (IsCapitalLetter(lookAheadChar) && char.IsDigit(currentChar))
+                        {
+                            result.Append(currentChar);
+                        }
+                        else
+                        {
+                            result
+                                .Append(currentChar)
+                                .Append(KebabCaseSeparator);
+                        }
+                    }
+                }
+                else
+                {
+                    if (IsCapitalLetter(currentChar))
+                    {
+                        if (result[^1] != KebabCaseSeparator && !char.IsDigit(lookAheadChar))
+                        {
+                            result.Append(KebabCaseSeparator);
+                        }
+                    }
+
+                    result.Append(currentChar);
+                }
+            }
+
+            static bool IsCapitalLetter(char c)
+            {
+                return (uint)(c - 'A') <= (uint)('Z' - 'A');
+            }
+
+            return new StringValue(result.ToString().ToLowerInvariant());
+        }
+
+        public static ValueTask<FluidValue> Default(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var falseCheck = arguments.HasNamed("allow_false") && arguments["allow_false"] == BooleanValue.True;
+
+            if (falseCheck)
+            {
+                if (input.IsNil() || EmptyValue.Instance.Equals(input))
+                {
+                    return arguments.At(0);
+                }
+            }
+            else
+            {
+                if (input.IsNil() || input == BooleanValue.False || EmptyValue.Instance.Equals(input))
+                {
+                    return arguments.At(0);
+                }
+            }
+
+            return input;
+        }
+
+        public static ValueTask<FluidValue> Raw(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var stringValue = new StringValue(input.ToStringValue(), false);
+
+            return stringValue;
+        }
+
+        public static ValueTask<FluidValue> Compact(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var compacted = new List<FluidValue>();
+            foreach (var value in input.Enumerate(context))
+            {
+                if (!value.IsNil())
+                {
+                    compacted.Add(value);
+                }
+            }
+
+            return new ArrayValue(compacted);
+        }
+
+        public static ValueTask<FluidValue> UrlEncode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(WebUtility.UrlEncode(input.ToStringValue()));
+        }
+
+        public static ValueTask<FluidValue> UrlDecode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(WebUtility.UrlDecode(input.ToStringValue()));
+        }
+
+        public static ValueTask<FluidValue> Base64Encode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var value = input.ToStringValue();
+
+            return String.IsNullOrEmpty(value)
+                ? StringValue.Empty
+                : new StringValue(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
+        }
+
+        public static ValueTask<FluidValue> Base64Decode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var value = input.ToStringValue();
+
+            return String.IsNullOrEmpty(value)
+                ? StringValue.Empty
+                : new StringValue(Encoding.UTF8.GetString(Convert.FromBase64String(value)));
+        }
+
+        public static ValueTask<FluidValue> Base64UrlSafeEncode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var value = input.ToStringValue();
+            if (String.IsNullOrEmpty(value))
+            {
+                return StringValue.Empty;
+            }
+            else
+            {
+                var encodedBase64StringBuilder = new StringBuilder(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));
+
+                encodedBase64StringBuilder.Replace('+', '-');
+                encodedBase64StringBuilder.Replace('/', '_');
+
+                if (encodedBase64StringBuilder[^1] == '=')
+                {
+                    if (encodedBase64StringBuilder[^2] == '=')
+                    {
+                        encodedBase64StringBuilder.Length -= 2;
+                    }
+                    else
+                    {
+                        encodedBase64StringBuilder.Length--;
+                    }
+                }
+
+                return new StringValue(encodedBase64StringBuilder.ToString());
+            }
+        }
+
+        public static ValueTask<FluidValue> Base64UrlSafeDecode(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var value = input.ToStringValue();
+            if (String.IsNullOrEmpty(value))
+            {
+                return StringValue.Empty;
+            }
+            else
+            {
+                var paddingCharsToAdd = (value.Length % 4) switch
+                {
+                    0 => 0,
+                    2 => 2,
+                    3 => 1,
+                    _ => -1
+                };
+
+                if (paddingCharsToAdd == -1)
+                {
+                    return StringValue.Empty;
+                }
+
+                var encodedBase64StringBuilder = new StringBuilder(value);
+                encodedBase64StringBuilder.Replace('-', '+');
+                encodedBase64StringBuilder.Replace('_', '/');
+
+                // Add the padding characters back.
+                for (; paddingCharsToAdd > 0; paddingCharsToAdd--)
+                {
+                    encodedBase64StringBuilder.Append('=');
+                }
+
+                try
+                {
+                    var decodedBase64 = Encoding.UTF8.GetString(Convert.FromBase64String(encodedBase64StringBuilder.ToString()));
+                    return new StringValue(decodedBase64);
+                }
+                catch
+                {
+                    return StringValue.Empty;
+                }
+            }
+        }
+
+        public static ValueTask<FluidValue> StripHtml(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            var html = input.ToStringValue();
+            if (String.IsNullOrEmpty(html))
+            {
+                return StringValue.Empty;
+            }
+
+            var result = ArrayPool<char>.Shared.Rent(html.Length);
+
+            try
+            {
+                var cursor = 0;
+                var inside = false;
+                for (var i = 0; i < html.Length; i++)
+                {
+                    var current = html[i];
+
+                    switch (current)
+                    {
+                        case '<':
+                            inside = true;
+                            continue;
+                        case '>':
+                            inside = false;
+                            continue;
+                    }
+
+                    if (!inside)
+                    {
+                        result[cursor++] = current;
+                    }
+                }
+
+                return new StringValue(new string(result, 0, cursor));
+            }
+            catch
+            {
+                return new StringValue(String.Empty);
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(result);
+            }
+        }
+
+        public static ValueTask<FluidValue> Escape(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(WebUtility.HtmlEncode(input.ToStringValue()));
+        }
+
+        public static ValueTask<FluidValue> EscapeOnce(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            return new StringValue(WebUtility.HtmlEncode(WebUtility.HtmlDecode(input.ToStringValue())));
+        }
+
+        public static ValueTask<FluidValue> ChangeTimeZone(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (!input.TryGetDateTimeInput(context, out var value))
+            {
+                return NilValue.Instance;
+            }
+
+            if (arguments.At(0).IsNil())
+            {
+                return NilValue.Instance;
+            }
+
+            var timeZone = arguments.At(0).ToStringValue();
+
+            TimeZoneInfo timeZoneInfo;
+
+            if (String.Equals(timeZone, "local", StringComparison.OrdinalIgnoreCase))
+            {
+                timeZoneInfo = context.TimeZone;
+            }
+            else if (!TZConvert.TryGetTimeZoneInfo(timeZone, out timeZoneInfo))
+            {
+                return new DateTimeValue(value);
+            }
+
+            var result = TimeZoneInfo.ConvertTime(value, timeZoneInfo);
+            return new DateTimeValue(result);
+        }
+
+        // https://docs.ruby-lang.org/en/master/strftime_formatting_rdoc.html
+        public static ValueTask<FluidValue> Date(FluidValue input, FilterArguments arguments, TemplateContext context)
+        {
+            if (!input.TryGetDateTimeInput(context, out var value))
+            {
+                return NilValue.Instance;
+            }
+
+            if (arguments.At(0).IsNil())
+            {
+                return new DateTimeValue(value);
+            }
+
+            var format = arguments.At(0).ToStringValue();
+
+            var result = new StringBuilder(64);
+
+            ForStrf(value, format, result);
+
+            return new StringValue(result.ToString());
+
+            void ForStrf(DateTimeOffset value, string format, StringBuilder result)
+            {
+                var percent = false;
+
+                var removeLeadingZerosFlag = false;
+                var useSpaceForPaddingFlag = false;
+                var upperCaseFlag = false;
+                var useColonsForZeeDirectiveFlag = false;
+                int? width = null;
+
+                for (var i = 0; i < format.Length; i++)
+                {
+                    var c = format[i];
+                    if (!percent)
+                    {
+                        if (c == '%')
+                        {
+                            percent = true;
+                        }
+                        else
+                        {
+                            result.Append(c);
+                        }
+                    }
+                    else
+                    {
+                        // Zero or more flags (each is a character).
+                        switch (c)
+                        {
+                            case '^': upperCaseFlag = true; continue;
+                            case '-': removeLeadingZerosFlag = true; continue;
+                            case '_': useSpaceForPaddingFlag = true; continue;
+                            case ':': useColonsForZeeDirectiveFlag = true; continue;
+                            default: break;
+                        }
+
+                        // An optional width specifier (an integer).
+
+                        if (char.IsDigit(c))
+                        {
+                            width ??= 0;
+                            width = width * 10 + (c - '0');
+                            continue;
+                        }
+
+                        switch (c)
+                        {
+                            case 'a':
+                                string AbbreviatedDayName()
+                                {

@@ -1,0 +1,1158 @@
+﻿using Fluid.Ast;
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using static Parlot.Fluent.Parsers;
+
+namespace Fluid.ViewEngine
+{
+    public class FluidViewParser : FluidParser
+    {
+        public FluidViewParser() : this (new())
+        {
+        }
+
+        public FluidViewParser(FluidParserOptions parserOptions) : base(parserOptions)
+        {
+            RegisterIdentifierTag("rendersection", static async (identifier, writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.SectionsIndex, out var sections))
+                {
+                    var dictionary = sections as Dictionary<string, IReadOnlyList<Statement>>;
+
+                    // dictionary can be null if no "section" tag was invoked
+
+                    if (dictionary != null && dictionary.TryGetValue(identifier, out var section))
+                    {
+                        foreach (var statement in section)
+                        {
+                            await statement.WriteToAsync(writer, encoder, context);
+                        }
+                    }
+                }
+
+                return Completion.Normal;
+            });
+
+            RegisterEmptyTag("renderbody", static async (writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.BodyIndex, out var body))
+                {
+                    await writer.WriteAsync((string)body);
+                }
+                else
+                {
+                    throw new ParseException("Could not render body, Layouts can't be evaluated directly.");
+                }
+
+                return Completion.Normal;
+            });
+
+            RegisterIdentifierBlock("section", static (identifier, statements, writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.SectionsIndex, out var sections))
+                {
+                    var dictionary = sections as Dictionary<string, IReadOnlyList<Statement>>;
+
+                    if (dictionary == null)
+                    {
+                        // Lazily initialize the sections dictionary
+
+                        dictionary = new Dictionary<string, IReadOnlyList<Statement>>();
+                        context.AmbientValues[Constants.SectionsIndex] = dictionary;
+                    }
+
+                    dictionary[identifier] = statements;
+                }
+
+                return new ValueTask<Completion>(Completion.Normal);
+            });
+
+
+            RegisterExpressionTag("layout", static async (pathExpression, writer, encoder, context) =>
+            {
+                var layoutPath = (await pathExpression.EvaluateAsync(context)).ToStringValue();
+
+                // If '' is assigned, remove any Layout, for instance to override one defined in a _viewstart
+                if (string.IsNullOrEmpty(layoutPath))
+                {
+                    context.AmbientValues[Constants.LayoutIndex] = null;
+                    return Completion.Normal;
+                }
+
+                context.AmbientValues[Constants.LayoutIndex] = layoutPath;
+
+                return Completion.Normal;
+            });
+
+            var partialExpression = OneOf(
+                        Primary.AndSkip(Comma).And(Separated(Comma, Identifier.AndSkip(Colon).And(Primary).Then(static x => new AssignStatement(x.Item1, x.Item2)))).Then(x => new { Expression = x.Item1, Assignments = x.Item2 }),
+                        Primary.Then(x => new { Expression = x, Assignments = (IReadOnlyList<AssignStatement>)[] })
+                        ).ElseError("Invalid 'partial' tag");
+
+            RegisterParserTag("partial", partialExpression, static async (partialStatement, writer, encoder, context) =>
+            {
+                var relativePartialPath = (await partialStatement.Expression.EvaluateAsync(context)).ToStringValue();
+
+                context.IncrementSteps();
+
+                try
+                {
+                    context.EnterChildScope();
+
+                    if (!relativePartialPath.EndsWith(Constants.ViewExtension, StringComparison.OrdinalIgnoreCase))
+                    {
+                        relativePartialPath += Constants.ViewExtension;
+                    }
+
+                    var renderer = context.AmbientValues[Constants.RendererIndex] as IFluidViewRenderer;
+
+                    if (partialStatement.Assignments != null)
+                    {
+                        foreach (var assignStatement in partialStatement.Assignments)
+                        {
+                            await assignStatement.WriteToAsync(writer, encoder, context);
+                        }
+                    }
+
+                    await renderer.RenderPartialAsync(writer, relativePartialPath, context);
+                }
+                finally
+                {
+                    context.ReleaseScope();
+                }
+
+                return Completion.Normal;
+            });
+        }
+    }
+}
+﻿using Fluid.Ast;
+using Fluid.Parser;
+using Microsoft.Extensions.FileProviders;
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+
+namespace Fluid.ViewEngine
+{
+    /// <summary>
+    /// This class is registered as a singleton.
+    /// </summary>
+    public class FluidViewRenderer : IFluidViewRenderer
+    {
+        private static readonly char[] PathSeparators = { '/', '\\' };
+
+        private record struct LayoutKey (string ViewPath, string LayoutPath);
+
+        private class CacheEntry
+        {
+            public IDisposable Callback;
+            public ConcurrentDictionary<string, IFluidTemplate> TemplateCache = new();
+        }
+
+        private readonly ConcurrentDictionary<IFileProvider, CacheEntry> _cache = new();
+        private readonly ConcurrentDictionary<LayoutKey, string> _layoutsCache = new();
+
+        public FluidViewRenderer(FluidViewEngineOptions fluidViewEngineOptions)
+        {
+            _fluidViewEngineOptions = fluidViewEngineOptions;
+
+            _fluidViewEngineOptions.TemplateOptions.FileProvider = _fluidViewEngineOptions.PartialsFileProvider ?? _fluidViewEngineOptions.ViewsFileProvider ?? new NullFileProvider();
+        }
+
+        private readonly FluidViewEngineOptions _fluidViewEngineOptions;
+
+        public virtual async Task RenderViewAsync(TextWriter writer, string relativePath, TemplateContext context)
+        {
+            // Provide some services to all statements
+            context.AmbientValues[Constants.ViewPathIndex] = relativePath;
+            context.AmbientValues[Constants.SectionsIndex] = null; // it is lazily initialized when first used
+            context.AmbientValues[Constants.RendererIndex] = this;
+
+            var template = await GetFluidTemplateAsync(relativePath, _fluidViewEngineOptions.ViewsFileProvider, true);
+
+            if (_fluidViewEngineOptions.RenderingViewAsync != null)
+            {
+                await _fluidViewEngineOptions.RenderingViewAsync.Invoke(relativePath, context);
+            }
+
+            // The body is rendered and buffered before the Layout since it can contain fragments 
+            // that need to be rendered as part of the Layout.
+            // Also the body or its _ViewStarts might contain a Layout tag.
+            // The context is not isolated such that variables can be changed by views
+
+            var body = await template.RenderAsync(context, _fluidViewEngineOptions.TextEncoder, isolateContext: false);
+
+            // If a layout is specified while rendering a view, execute it
+            if (context.AmbientValues.TryGetValue(Constants.LayoutIndex, out var layoutPath) && layoutPath is string layoutPathString && !String.IsNullOrEmpty(layoutPathString))
+            {
+                layoutPathString = ResolveLayoutPath(relativePath, layoutPathString, _fluidViewEngineOptions.ViewsFileProvider);
+
+                context.AmbientValues[Constants.ViewPathIndex] = layoutPathString;
+                context.AmbientValues[Constants.BodyIndex] = body;
+
+                // Parse the Layout file but ignore viewstarts
+                var layoutTemplate = await GetFluidTemplateAsync(layoutPathString, _fluidViewEngineOptions.ViewsFileProvider, includeViewStarts: false);
+
+                await layoutTemplate.RenderAsync(writer, _fluidViewEngineOptions.TextEncoder, context);
+            }
+            else
+            {
+                await writer.WriteAsync(body);
+            }
+        }
+
+        public virtual async Task RenderPartialAsync(TextWriter writer, string relativePath, TemplateContext context)
+        {
+            // Substitute View Path
+            context.AmbientValues[Constants.ViewPathIndex] = relativePath;
+
+            if (_fluidViewEngineOptions.RenderingViewAsync != null)
+            {
+                await _fluidViewEngineOptions.RenderingViewAsync.Invoke(relativePath, context);
+            }
+
+            var template = await GetFluidTemplateAsync(relativePath, _fluidViewEngineOptions.PartialsFileProvider, false);
+
+            await template.RenderAsync(writer, _fluidViewEngineOptions.TextEncoder, context);
+        }
+
+        protected virtual List<string> FindViewStarts(string viewPath, IFileProvider fileProvider)
+        {
+            var viewStarts = new List<string>();
+            int index = viewPath.Length - 1;
+            
+            while (!String.IsNullOrEmpty(viewPath))
+            {
+                if (index == -1)
+                {
+                    return viewStarts;
+                }
+
+                index = viewPath.LastIndexOfAny(PathSeparators, index);
+
+                viewPath = viewPath.Substring(0, index + 1);
+
+                var viewStartPath = viewPath + Constants.ViewStartFilename;
+
+                var viewStartInfo = fileProvider.GetFileInfo(viewStartPath);
+
+                if (viewStartInfo.Exists)
+                {
+                    viewStarts.Add(viewStartPath);
+                }
+
+                index = index - 1;
+            }
+
+            viewStarts.Reverse();
+
+            return viewStarts;
+        }
+
+        protected virtual string ResolveLayoutPath(string viewPath, string layoutPath, IFileProvider fileProvider)
+        {
+            // When a partial view is referenced by name without a file extension, the following locations are searched in the stated order:
+            // Currently executing view's folder
+            // Directory graph above the view's folder
+            // options.LayoutsLocationFormats
+
+            if (layoutPath.EndsWith(Constants.ViewExtension))
+            {
+                return Path.Combine(Path.GetDirectoryName(viewPath), layoutPath);
+            }
+
+            var key = new LayoutKey(viewPath, layoutPath);
+
+            return _layoutsCache.GetOrAdd(key, k =>
+            {
+                var layoutPath = k.LayoutPath;
+                var viewPath = k.ViewPath;
+
+                int index = viewPath.Length - 1;
+
+                while (!String.IsNullOrEmpty(viewPath))
+                {
+                    if (index == -1)
+                    {
+                        return layoutPath;
+                    }
+
+                    index = viewPath.LastIndexOfAny(PathSeparators, index);
+
+                    viewPath = viewPath.Substring(0, index + 1);
+
+                    var layoutPathPath = Path.Combine(viewPath, layoutPath) + Constants.ViewExtension;
+
+                    var layoutPathInfo = fileProvider.GetFileInfo(layoutPathPath);
+
+                    if (layoutPathInfo.Exists)
+                    {
+                        return layoutPathPath;
+                    }
+
+                    index = index - 1;
+                }
+
+                // Not found in hierarchy, fall-back to LayoutsLocationFormats
+
+                foreach (var location in _fluidViewEngineOptions.LayoutsLocationFormats)
+                {
+                    var layoutPathPath = String.Format(location, Path.GetFileName(layoutPath));
+
+                    var layoutPathInfo = fileProvider.GetFileInfo(layoutPathPath);
+
+                    if (layoutPathInfo.Exists)
+                    {
+                        return layoutPathPath;
+                    }
+                }
+
+                return layoutPath;
+            });
+        }
+
+        protected virtual async ValueTask<IFluidTemplate> GetFluidTemplateAsync(string path, IFileProvider fileProvider, bool includeViewStarts)
+        {
+            var cache = _cache.GetOrAdd(fileProvider, f =>
+            {
+                var cacheEntry = new CacheEntry();
+
+                if (_fluidViewEngineOptions.TrackFileChanges)
+                {
+                    Action<object> callback = null;
+
+                    callback = c =>
+                    {
+                        // The order here is important. We need to take the token and then apply our changes BEFORE
+                        // registering. This prevents us from possible having two change updates to process concurrently.
+                        //
+                        // If the file changes after we take the token, then we'll process the update immediately upon
+                        // registering the callback.
+
+                        var entry = (CacheEntry)c;
+                        var previousCallBack = entry.Callback;
+                        previousCallBack?.Dispose();
+                        var token = fileProvider.Watch("**/*" + Constants.ViewExtension);
+                        entry.TemplateCache.Clear();
+                        entry.Callback = token.RegisterChangeCallback(callback, c);
+                    };
+
+                    cacheEntry.Callback = fileProvider.Watch("**/*" + Constants.ViewExtension).RegisterChangeCallback(callback, cacheEntry);
+                }
+                return cacheEntry;
+            });
+
+            if (cache.TemplateCache.TryGetValue(path, out var template))
+            {
+                return template;
+            }
+
+            template = await ParseLiquidFileAsync(path, fileProvider, includeViewStarts);
+
+            cache.TemplateCache[path] = template;
+
+            return template;
+        }
+
+        protected virtual async ValueTask<IFluidTemplate> ParseLiquidFileAsync(string path, IFileProvider fileProvider, bool includeViewStarts)
+        {
+            var fileInfo = fileProvider.GetFileInfo(path);
+
+            if (!fileInfo.Exists)
+            {
+                return new FluidTemplate();
+            }
+
+            var subTemplates = new List<IFluidTemplate>();
+                
+            if (includeViewStarts)
+            {
+                // Add ViewStart files
+                foreach (var viewStartPath in FindViewStarts(path, fileProvider))
+                {
+                    // Redefine the current view path while processing ViewStart files
+                    var callbackTemplate = new FluidTemplate(new CallbackStatement((writer, encoder, context) =>
+                    {
+                        context.AmbientValues[Constants.ViewPathIndex] = viewStartPath;
+                        return new ValueTask<Completion>(Completion.Normal);
+                    }));
+
+                    var viewStartTemplate = await GetFluidTemplateAsync(viewStartPath, fileProvider, false);
+
+                    subTemplates.Add(callbackTemplate);
+                    subTemplates.Add(viewStartTemplate);
+                }
+            }
+
+            using (var stream = fileInfo.CreateReadStream())
+            {
+                using (var sr = new StreamReader(stream))
+                {
+                    var fileContent = sr.ReadToEnd();
+                    if (_fluidViewEngineOptions.Parser.TryParse(fileContent, out var template, out var errors))
+                    {
+                        subTemplates.Add(template);
+
+                        return new CompositeFluidTemplate(subTemplates);
+                    }
+                    else
+                    {
+                        throw new ParseException(errors);
+                    }
+                }
+            }
+        }
+    }
+}
+﻿using Fluid.Ast;
+using Fluid.Parser;
+using System.Text.Encodings.Web;
+
+namespace Fluid
+{
+    public static class FluidParserExtensions
+    {
+        public static IFluidTemplate Parse(this FluidParser parser, string template)
+        {
+            var context = new FluidParseContext(template);
+
+            var success = parser.Grammar.TryParse(context, out var statements, out var parlotError);
+
+            if (parlotError != null)
+            {
+                // Extract line with error
+                var start = parlotError.Position.Offset - 1;
+                var end = parlotError.Position.Offset;
+                while (start > 0 && template[start] != '\n' && template[start] != '\r') start--;
+                while (end < template.Length && template[end] != '\n') end++;
+                var source = template.Substring(start, end - start).Trim('\n', '\r');
+
+                throw new ParseException($"{parlotError.Message} at {parlotError.Position}\nSource:\n{source}");
+            }
+
+            if (!success)
+            {
+                return null;
+            }
+
+            return new FluidTemplate(statements);
+        }
+
+        public static bool TryParse(this FluidParser parser, string template, out IFluidTemplate result, out string error)
+        {
+            try
+            {
+                error = null;
+                result = parser.Parse(template);
+                return true;
+            }
+            catch (ParseException e)
+            {
+                error = e.Message;
+                result = null;
+                return false;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                result = null;
+                return false;
+            }
+        }
+
+        public static bool TryParse(this FluidParser parser, string template, out IFluidTemplate result)
+        {
+            return parser.TryParse(template, out result, out _);
+        }
+
+        public static ValueTask<Completion> RenderStatementsAsync(this IReadOnlyList<Statement> statements, TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            static async ValueTask<Completion> Awaited(
+                ValueTask<Completion> task,
+                int startIndex,
+                IReadOnlyList<Statement> statements,
+                TextWriter writer,
+                TextEncoder encoder,
+                TemplateContext context)
+            {
+                var completion = await task;
+                if (completion != Completion.Normal)
+                {
+                    // Stop processing the block statements
+                    // We return the completion to flow it to the outer loop
+                    return completion;
+                }
+                for (var i = startIndex; i < statements.Count; i++)
+                {
+                    var statement = statements[i];
+                    completion = await statement.WriteToAsync(writer, encoder, context);
+
+                    if (completion != Completion.Normal)
+                    {
+                        // Stop processing the block statements
+                        // We return the completion to flow it to the outer loop
+                        return completion;
+                    }
+                }
+
+                return Completion.Normal;
+            }
+
+
+            for (var i = 0; i < statements.Count; i++)
+            {
+                var statement = statements[i];
+                var task = statement.WriteToAsync(writer, encoder, context);
+                if (!task.IsCompletedSuccessfully)
+                {
+                    return Awaited(task, i + 1, statements, writer, encoder, context);
+                }
+
+                var completion = task.Result;
+                if (completion != Completion.Normal)
+                {
+                    // Stop processing the block statements
+                    // We return the completion to flow it to the outer loop
+                    return new ValueTask<Completion>(completion);
+                }
+            }
+
+            return new ValueTask<Completion>(Completion.Normal);
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public class DelegateAccessor<T, TResult> : IMemberAccessor
+    {
+        private readonly Func<T, string, TemplateContext, TResult> _getter;
+
+        public DelegateAccessor(Func<T, string, TemplateContext, TResult> getter)
+        {
+            _getter = getter;
+        }
+
+        object IMemberAccessor.Get(object obj, string name, TemplateContext ctx)
+        {
+            return _getter((T)obj, name, ctx);
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public sealed class AsyncDelegateAccessor : AsyncDelegateAccessor<object, object>
+    {
+        public AsyncDelegateAccessor(Func<object, string, Task<object>> getter) : base((obj, name, ctx) => getter(obj, name))
+        {
+        }
+    }
+}
+﻿using Fluid.Utils;
+using System.Globalization;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Values
+{
+    public sealed class DateTimeValue : FluidValue
+    {
+        private readonly DateTimeOffset _value;
+
+        public DateTimeValue(DateTimeOffset value)
+        {
+            _value = value;
+        }
+
+        public DateTimeValue(DateTime value)
+        {
+            // Handle edge cases where DateTime cannot be safely converted to DateTimeOffset
+            // with local timezone offset due to overflow (e.g., DateTime.MinValue with positive offset)
+            
+            // Check if the value is within one day of the boundaries where overflow might occur
+            if (value <= DateTime.MinValue.AddDays(1))
+            {
+                // Value is close to MinValue - attempt conversion with try-catch
+                try
+                {
+                    _value = value;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // Offset caused underflow - use minimum boundary
+                    _value = DateTimeOffset.MinValue;
+                }
+            }
+            else if (value >= DateTime.MaxValue.AddDays(-1))
+            {
+                // Value is close to MaxValue - attempt conversion with try-catch
+                try
+                {
+                    _value = value;
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // Offset caused overflow - use maximum boundary
+                    _value = DateTimeOffset.MaxValue;
+                }
+            }
+            else
+            {
+                // Normal case - direct conversion without try-catch overhead
+                _value = value;
+            }
+        }
+
+        public override FluidValues Type => FluidValues.DateTime;
+
+        public override bool Equals(FluidValue other)
+        {
+            if (other.IsNil())
+            {
+                return false;
+            }
+
+            if (other.Type != FluidValues.DateTime)
+            {
+                return false;
+            }
+
+            return _value.Equals(((DateTimeValue)other)._value);
+        }
+
+        public override bool ToBooleanValue()
+        {
+            return true;
+        }
+
+        public override decimal ToNumberValue()
+        {
+            return _value.Ticks;
+        }
+
+        public override string ToStringValue()
+        {
+            return _value.ToString("u", CultureInfo.InvariantCulture);
+        }
+
+        [Obsolete("WriteTo is obsolete, prefer the WriteToAsync method.")]
+        public override void WriteTo(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            writer.Write(_value.ToString("u", cultureInfo));
+        }
+
+        public override ValueTask WriteToAsync(TextWriter writer, TextEncoder encoder, CultureInfo cultureInfo)
+        {
+            AssertWriteToParameters(writer, encoder, cultureInfo);
+            var task = writer.WriteAsync(_value.ToString("u", cultureInfo));
+
+            if (task.IsCompletedSuccessfully())
+            {
+                return default;
+            }
+
+            return Awaited(task);
+
+            static async ValueTask Awaited(Task t)
+            {
+                await t;
+                return;
+            }
+        }
+
+        public override object ToObjectValue()
+        {
+            return _value;
+        }
+
+        public override bool Equals(object obj)
+        {
+            // The is operator will return false if null
+            if (obj is DateTimeOffset otherValue)
+            {
+                return _value.Equals(otherValue);
+            }
+
+            return false;
+        }
+
+        public override int GetHashCode()
+        {
+            return _value.GetHashCode();
+        }
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class AddBinaryExpression : BinaryExpression
+    {
+        public AddBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            if (leftValue is StringValue)
+            {
+                return new StringValue(leftValue.ToStringValue() + rightValue.ToStringValue());
+            }
+
+            if (leftValue is NumberValue)
+            {
+                return NumberValue.Create(leftValue.ToNumberValue() + rightValue.ToNumberValue());
+            }
+
+            return NilValue.Instance;
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitAddBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class AndBinaryExpression : BinaryExpression
+    {
+        public AndBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            var comparisonResult = leftValue.ToBooleanValue() && rightValue.ToBooleanValue();
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitAndBinaryExpression(this);
+    }
+}﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class ContainsBinaryExpression : BinaryExpression
+    {
+        public ContainsBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            var comparisonResult = leftValue.Contains(rightValue);
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitContainsBinaryExpression(this);
+    }
+}﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class DivideBinaryExpression : BinaryExpression
+    {
+        public DivideBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            if (leftValue is NumberValue && rightValue is NumberValue)
+            {
+                var rightNumber = rightValue.ToNumberValue();
+
+                if (rightNumber == 0)
+                {
+                    return NilValue.Instance;
+                }
+
+                return NumberValue.Create(leftValue.ToNumberValue() / rightNumber);
+            }
+
+            return NilValue.Instance;
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitDivideBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class EndsWithBinaryExpression : BinaryExpression
+    {
+        public EndsWithBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        public override async ValueTask<FluidValue> EvaluateAsync(TemplateContext context)
+        {
+            var leftValue = await Left.EvaluateAsync(context);
+            var rightValue = await Right.EvaluateAsync(context);
+
+            bool comparisonResult;
+            if (leftValue is ArrayValue)
+            {
+                var first = await leftValue.GetValueAsync("last", context);
+                comparisonResult = first.Equals(rightValue);
+            }
+            else
+            {
+                comparisonResult = leftValue.ToStringValue().EndsWith(rightValue.ToStringValue());
+            }
+
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitEndsWithBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class EqualBinaryExpression : BinaryExpression
+    {
+        public EqualBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            var comparisonResult = leftValue.Equals(rightValue);
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitEqualBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class GreaterThanBinaryExpression : BinaryExpression
+    {
+        public GreaterThanBinaryExpression(Expression left, Expression right, bool strict) : base(left, right)
+        {
+            Strict = strict;
+        }
+
+        public bool Strict { get; }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            bool comparisonResult;
+
+            if (leftValue.IsNil() || rightValue.IsNil())
+            {
+                if (Strict)
+                {
+                    comparisonResult = false;
+                }
+                else
+                {
+                    comparisonResult = leftValue.IsNil() && rightValue.IsNil();
+                }
+            }
+            else if (leftValue is NumberValue)
+            {
+                if (Strict)
+                {
+                    comparisonResult = leftValue.ToNumberValue() > rightValue.ToNumberValue();
+                }
+                else
+                {
+                    comparisonResult = leftValue.ToNumberValue() >= rightValue.ToNumberValue();
+                }
+            }
+            else if (leftValue is StringValue)
+            {
+                // Use standard C# string comparison for strings
+                var comparison = string.Compare(leftValue.ToStringValue(), rightValue.ToStringValue(), StringComparison.Ordinal);
+                if (Strict)
+                {
+                    comparisonResult = comparison > 0;
+                }
+                else
+                {
+                    comparisonResult = comparison >= 0;
+                }
+            }
+            else
+            {
+                // For non-number, non-string types, return nil as left operand with false comparison
+                return new BinaryExpressionFluidValue(NilValue.Instance, false);
+            }
+
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitGreaterThanBinaryExpression(this);
+    }
+}﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class LowerThanBinaryExpression : BinaryExpression
+    {
+        public LowerThanBinaryExpression(Expression left, Expression right, bool strict) : base(left, right)
+        {
+            Strict = strict;
+        }
+
+        public bool Strict { get; }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            bool comparisonResult;
+
+            if (leftValue.IsNil() || rightValue.IsNil())
+            {
+                if (Strict)
+                {
+                    comparisonResult = false;
+                }
+                else
+                {
+                    comparisonResult = leftValue.IsNil() && rightValue.IsNil();
+                }
+            }
+            else if (leftValue is NumberValue)
+            {
+                if (Strict)
+                {
+                    comparisonResult = leftValue.ToNumberValue() < rightValue.ToNumberValue();
+                }
+                else
+                {
+                    comparisonResult = leftValue.ToNumberValue() <= rightValue.ToNumberValue();
+                }
+            }
+            else if (leftValue is StringValue)
+            {
+                // Use standard C# string comparison for strings
+                var comparison = string.Compare(leftValue.ToStringValue(), rightValue.ToStringValue(), StringComparison.Ordinal);
+                if (Strict)
+                {
+                    comparisonResult = comparison < 0;
+                }
+                else
+                {
+                    comparisonResult = comparison <= 0;
+                }
+            }
+            else
+            {
+                // For non-number, non-string types, return nil as left operand with false comparison
+                return new BinaryExpressionFluidValue(NilValue.Instance, false);
+            }
+
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitLowerThanBinaryExpression(this);
+    }
+}﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class ModuloBinaryExpression : BinaryExpression
+    {
+        public ModuloBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            return leftValue is NumberValue && rightValue is NumberValue
+                ? NumberValue.Create(leftValue.ToNumberValue() % rightValue.ToNumberValue())
+                : NilValue.Instance;
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitModuloBinaryExpression(this);
+    }
+}﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class MultiplyBinaryExpression : BinaryExpression
+    {
+        public MultiplyBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            return leftValue is NumberValue && rightValue is NumberValue
+                ? NumberValue.Create(leftValue.ToNumberValue() * rightValue.ToNumberValue())
+                : NilValue.Instance;
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitMultiplyBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class NotEqualBinaryExpression : BinaryExpression
+    {
+        public NotEqualBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            var comparisonResult = !leftValue.Equals(rightValue);
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitNotEqualBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class OrBinaryExpression : BinaryExpression
+    {
+        public OrBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            var comparisonResult = leftValue.ToBooleanValue() || rightValue.ToBooleanValue();
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitOrBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class StartsWithBinaryExpression : BinaryExpression
+    {
+        public StartsWithBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        public override async ValueTask<FluidValue> EvaluateAsync(TemplateContext context)
+        {
+            var leftValue = await Left.EvaluateAsync(context);
+            var rightValue = await Right.EvaluateAsync(context);
+
+            bool comparisonResult;
+            if (leftValue is ArrayValue)
+            {
+                var first = await leftValue.GetValueAsync("first", context);
+                comparisonResult = first.Equals(rightValue);
+            }
+            else
+            {
+                comparisonResult = leftValue.ToStringValue().StartsWith(rightValue.ToStringValue());
+            }
+
+            return new BinaryExpressionFluidValue(leftValue, comparisonResult);
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitStartsWithBinaryExpression(this);
+    }
+}
+﻿using Fluid.Values;
+
+namespace Fluid.Ast.BinaryExpressions
+{
+    public sealed class SubtractBinaryExpression : BinaryExpression
+    {
+        public SubtractBinaryExpression(Expression left, Expression right) : base(left, right)
+        {
+        }
+
+        internal override FluidValue Evaluate(FluidValue leftValue, FluidValue rightValue)
+        {
+            return leftValue is NumberValue && rightValue is NumberValue
+                ? NumberValue.Create(leftValue.ToNumberValue() - rightValue.ToNumberValue())
+                : NilValue.Instance;
+        }
+
+        protected internal override Expression Accept(AstVisitor visitor) => visitor.VisitSubtractBinaryExpression(this);
+    }
+}
+﻿namespace Fluid.Values
+{
+    public sealed class UndefinedValue : BaseNilValue
+    {
+        public static readonly UndefinedValue Instance = new(); // a variable that is not defined
+
+        private UndefinedValue()
+        {
+        }
+    }
+}
+#nullable enable
+
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+
+namespace Fluid
+{
+    internal static class ExceptionHelper
+    {
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentNullException(string paramName, string? message = null)
+        {
+            throw new ArgumentNullException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowInvalidOperationException(string message)
+        {
+            throw new InvalidOperationException(message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentOutOfRangeException(string paramName, string message)
+        {
+            throw new ArgumentOutOfRangeException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentException(string paramName, string message)
+        {
+            throw new ArgumentException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowParseException<T>(string message)
+        {
+            throw new ParseException(message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowMaximumRecursionException()
+        {
+            throw new InvalidOperationException("The maximum level of recursion has been reached. Your script must have a cyclic include statement.");
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowMaximumStatementsException()
+        {
+            throw new InvalidOperationException("The maximum number of statements has been reached. Your script took too long to run.");
+        }
+    }
+}

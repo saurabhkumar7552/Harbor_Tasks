@@ -1,0 +1,87 @@
+                    builder.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
+                }
+
+                return builder.ToString().Trim('_');
+            }
+        }
+
+        private static GenerationModel CollectModel(IEnumerable<Candidate> candidates)
+        {
+            var model = new GenerationModel();
+            var inferredModels = new Dictionary<string, InferredCandidate>();
+
+            foreach (var candidate in candidates)
+            {
+                switch (candidate)
+                {
+                    case ExplicitMethodCandidate method:
+                        model.Methods.Add(method);
+                        break;
+                    case ExplicitTypeCandidate type:
+                        model.Types.Add(type);
+                        break;
+                    case InferredCandidate inferred:
+                        if (!inferredModels.ContainsKey(inferred.ModelFullName))
+                        {
+                            inferredModels[inferred.ModelFullName] = inferred;
+                        }
+
+                        break;
+                }
+            }
+
+            var orderedInferred = inferredModels.Values.ToList();
+            orderedInferred.Sort(static (left, right) => string.CompareOrdinal(left.ModelFullName, right.ModelFullName));
+
+            foreach (var inferred in orderedInferred)
+            {
+                model.Inferred.Add(inferred);
+            }
+
+            if (model.Methods.Count == 0 && model.Types.Count == 0 && model.Inferred.Count == 0)
+            {
+                return null;
+            }
+
+            model.Methods.Sort(static (left, right) =>
+            {
+                var result = string.CompareOrdinal(left.Namespace, right.Namespace);
+                return result != 0 ? result : string.CompareOrdinal(left.MethodName, right.MethodName);
+            });
+
+            model.Types.Sort(static (left, right) => string.CompareOrdinal(left.Namespace, right.Namespace));
+
+            return model;
+        }
+
+        private static void TrackProperty(Dictionary<string, List<ITypeSymbol>> seenProperties, IPropertySymbol property)
+        {
+            if (!seenProperties.TryGetValue(property.Name, out var types))
+            {
+                types = new List<ITypeSymbol>();
+                seenProperties[property.Name] = types;
+            }
+
+            types.Add(property.Type);
+        }
+
+        private static bool IsHiddenByDerivedProperty(Dictionary<string, List<ITypeSymbol>> seenProperties, IPropertySymbol property)
+        {
+            // The current property is declared on a base class; the tracked entries hold the
+            // properties already seen on more derived classes. A base property whose name and
+            // type equal those of an already seen property is skipped.
+            if (!seenProperties.TryGetValue(property.Name, out var types))
+            {
+                return false;
+            }
+
+            foreach (var seenType in types)
+            {
+                if (seenType.Equals(property.Type, SymbolEqualityComparer.Default))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }

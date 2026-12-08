@@ -1,0 +1,220 @@
+Fluid.Tests/FromStatementTests.cs:54:        Hello {{first | capitalize}} {{last}}!
+Fluid.Tests/FromStatementTests.cs:81:        Hello {{first | capitalize}} {{last}}!
+Fluid.Tests/FromStatementTests.cs:110:        Hello {{first | capitalize}} {{last}}!
+Fluid.Tests/FunctionTests.cs:108:                Hello {{first | capitalize }} {{last}}
+Fluid.Tests/LogTests.cs:38:            _output.WriteLine($"{new string(' ', Math.Max(indent, 0))} {parser} {{ {cursor.Position}: {cursor.Span.Slice(0, Math.Min(cursor.Span.Length, 15)).ToString().Replace(Environment.NewLine, "\\n")}");
+Fluid.Tests/LogTests.cs:48:            _output.WriteLine($"{new string(' ', Math.Max(indent, 0))} }} {cursor.Position}: {cursor.Span.Slice(0, Math.Min(cursor.Span.Length, 15)).ToString().Replace(Environment.NewLine, "\\n")}");
+Fluid.Tests/MiscFiltersTests.cs:661:        public async Task Handleize(string text, string expected)
+Fluid.Tests/MiscFiltersTests.cs:668:            var result = await MiscFilters.Handleize(input, arguments, context);
+Fluid.Tests/StringFiltersTests.cs:243:        public void Slice(object input, object[] arguments, string expected)
+Fluid.Tests/StringFiltersTests.cs:249:            var result = StringFilters.Slice(filterInput, filterArguments, context);
+Fluid.Tests/StringFiltersTests.cs:267:        public void SliceOutsideBounds(object input, object[] arguments, string expected)
+Fluid.Tests/StringFiltersTests.cs:273:            var result = StringFilters.Slice(filterInput, filterArguments, context);
+===
+Constants.cs
+FileProviderMapper.cs
+Fluid.ViewEngine.csproj
+FluidViewEngineOptions.cs
+FluidViewParser.cs
+FluidViewRenderer.cs
+IFluidViewRenderer.cs
+﻿namespace Fluid.ViewEngine
+{
+    public static class Constants
+    {
+        public const string ViewPathIndex = "$$viewpath";
+        public const string SectionsIndex = "$$sections";
+        public const string BodyIndex = "$$body";
+        public const string LayoutIndex = "$$layout";
+        public const string RendererIndex = "$$renderer";
+
+        public const string ViewStartFilename = "_ViewStart.liquid";
+        public const string ViewExtension = ".liquid";
+        public const string ControllerKey = "controller";
+        public const string AreaKey = "area";
+    }
+}
+﻿using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Primitives;
+using System.IO;
+
+namespace Fluid.ViewEngine
+{
+    public class FileProviderMapper : IFileProvider
+    {
+        private readonly IFileProvider _fileProvider;
+        private readonly string _mappedFolder;
+
+        public FileProviderMapper(IFileProvider fileProvider, string mappedFolder)
+        {
+            _fileProvider = fileProvider;
+            _mappedFolder = mappedFolder;
+
+            if (!_mappedFolder.EndsWith("/") || _mappedFolder.EndsWith("\\"))
+            {
+                _mappedFolder = _mappedFolder + Path.DirectorySeparatorChar;
+            }
+        }
+
+        public IDirectoryContents GetDirectoryContents(string subpath)
+        {
+            var path = _mappedFolder + subpath;
+            return _fileProvider.GetDirectoryContents(path);
+        }
+
+        public IFileInfo GetFileInfo(string subpath)
+        {
+            var path = _mappedFolder + subpath;
+            return _fileProvider.GetFileInfo(path);
+        }
+
+        public IChangeToken Watch(string filter)
+        {
+            var mappedFilter = _mappedFolder + filter;
+            return _fileProvider.Watch(mappedFilter);
+        }
+    }
+}
+﻿using Microsoft.Extensions.FileProviders;
+using System.Collections.Generic;
+using System.Text.Encodings.Web;
+using System.Threading.Tasks;
+
+namespace Fluid.ViewEngine
+{
+    public class FluidViewEngineOptions
+    {
+        /// <summary>
+        /// Gets or set the <see cref="FluidViewParser"/> instance to use with the view engine.
+        /// </summary>
+        /// <remarks>
+        /// To add custom tags which require special primitive elements, create a sub-class of <see cref="FluidViewParser"/>.
+        /// </remarks>
+        public FluidViewParser Parser { get; set; } = new FluidViewParser();
+
+        /// <summary>
+        /// Gets or sets the text encoder to use during rendering.
+        /// </summary>
+        public TextEncoder TextEncoder = HtmlEncoder.Default;
+
+        /// <summary>
+        /// Gets the template options.
+        /// </summary>
+        public TemplateOptions TemplateOptions { get; } = new TemplateOptions();
+
+        /// <summary>
+        /// Gets or sets the <see cref="IFileProvider"/> used to access views.
+        /// </summary>
+        public IFileProvider ViewsFileProvider { get; set; }
+
+        /// <summary>
+        /// Gets or sets the <see cref="IFileProvider"/> used to access includes.
+        /// </summary>
+        public IFileProvider PartialsFileProvider { get; set; }
+
+        /// <summary>
+        /// Gets the list of view location format strings. The formatting arguments can differ for each implementation of <see cref="IFluidViewRenderer"/>.
+        /// </summary>
+        /// <example>
+        /// /Views/{0}.liquid
+        /// </example>
+        public List<string> ViewsLocationFormats { get; } = new();
+
+        /// <summary>
+        /// Gets the list of partial views location format strings. The formatting arguments can differ for each implementation of <see cref="IFluidViewRenderer"/>.
+        /// </summary>
+        /// <example>
+        /// /Views/Includes/{0}.liquid
+        /// </example>
+        public List<string> PartialsLocationFormats { get; } = new();
+
+        /// <summary>
+        /// Gets the list of layout location format strings. The formatting arguments can differ for each implementation of <see cref="IFluidViewRenderer"/>.
+        /// </summary>
+        /// <example>
+        /// /Views/Shared/{0}.liquid
+        /// </example>
+        public List<string> LayoutsLocationFormats { get; } = new();
+
+        /// <summary>
+        /// Gets or sets whether files should be reloaded automatically when changed. Default is <code>true</code>;
+        /// </summary>
+        public bool TrackFileChanges { get; set; } = true;
+
+        /// <summary>
+        /// <para>Represents the method that will handle the view rendering event.</para>
+        /// </summary>
+        public delegate ValueTask RenderingViewDelegate(string path, TemplateContext context);
+
+        /// <summary>
+        /// Gets or sets the delegate to execute when a view is rendered.
+        /// </summary>
+        public RenderingViewDelegate RenderingViewAsync { get; set; }
+    }
+}
+﻿using Fluid.Ast;
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using static Parlot.Fluent.Parsers;
+
+namespace Fluid.ViewEngine
+{
+    public class FluidViewParser : FluidParser
+    {
+        public FluidViewParser() : this (new())
+        {
+        }
+
+        public FluidViewParser(FluidParserOptions parserOptions) : base(parserOptions)
+        {
+            RegisterIdentifierTag("rendersection", static async (identifier, writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.SectionsIndex, out var sections))
+                {
+                    var dictionary = sections as Dictionary<string, IReadOnlyList<Statement>>;
+
+                    // dictionary can be null if no "section" tag was invoked
+
+                    if (dictionary != null && dictionary.TryGetValue(identifier, out var section))
+                    {
+                        foreach (var statement in section)
+                        {
+                            await statement.WriteToAsync(writer, encoder, context);
+                        }
+                    }
+                }
+
+                return Completion.Normal;
+            });
+
+            RegisterEmptyTag("renderbody", static async (writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.BodyIndex, out var body))
+                {
+                    await writer.WriteAsync((string)body);
+                }
+                else
+                {
+                    throw new ParseException("Could not render body, Layouts can't be evaluated directly.");
+                }
+
+                return Completion.Normal;
+            });
+
+            RegisterIdentifierBlock("section", static (identifier, statements, writer, encoder, context) =>
+            {
+                if (context.AmbientValues.TryGetValue(Constants.SectionsIndex, out var sections))
+                {
+                    var dictionary = sections as Dictionary<string, IReadOnlyList<Statement>>;
+
+                    if (dictionary == null)
+                    {
+                        // Lazily initialize the sections dictionary
+
+                        dictionary = new Dictionary<string, IReadOnlyList<Statement>>();
+                        context.AmbientValues[Constants.SectionsIndex] = dictionary;
+                    }
+
+                    dictionary[identifier] = statements;
+                }

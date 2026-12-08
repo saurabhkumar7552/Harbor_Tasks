@@ -1,0 +1,141 @@
+using Fluid.Ast;
+using Fluid.Parser;
+using Microsoft.Extensions.Primitives;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace Fluid.Tests
+{
+    public class ParserTests
+    {
+#if COMPILED
+        private static FluidParser _parser = new FluidParser().Compile();
+#else
+        private static FluidParser _parser = new FluidParser();
+#endif
+
+        private static IReadOnlyList<Statement> Parse(string source)
+        {
+            _parser.TryParse(source, out var template, out var errors);
+            return ((FluidTemplate)template).Statements;
+        }
+
+        private async Task CheckAsync(string source, string expected, Action<TemplateContext> init = null)
+        {
+            _parser.TryParse("{% if " + source + " %}true{% else %}false{% endif %}", out var template, out var messages);
+
+            var context = new TemplateContext();
+            init?.Invoke(context);
+
+            var result = await template.RenderAsync(context);
+            Assert.Equal(expected, result);
+        }
+
+        [Fact]
+        public void ShouldFiltersWithNamedArguments()
+        {
+
+            var statements = Parse("{{ a | b: c:1, 'value', d: 3 }}");
+            Assert.Single(statements);
+
+            var outputStatement = statements[0] as OutputStatement;
+            Assert.NotNull(outputStatement);
+            Assert.Null(errors);
+
+            var rendered = template.Render();
+
+            Assert.Equal("true", rendered);
+        }
+
+        [Theory]
+
+        [InlineData("'' == p", "false")]
+        [InlineData("p == ''", "false")]
+        [InlineData("p != ''", "true")]
+
+        [InlineData("p == nil", "true")]
+        [InlineData("p != nil", "false")]
+        [InlineData("nil == p", "true")]
+
+        [InlineData("p == blank", "true")]
+        [InlineData("blank == p ", "true")]
+
+        [InlineData("empty == blank", "false")]
+        [InlineData("blank == empty", "false")]
+
+        [InlineData("nil == blank", "true")]
+        [InlineData("blank == nil", "true")]
+
+        [InlineData("blank == ''", "true")]
+        [InlineData("'' == blank", "true")]
+
+        [InlineData("nil == ''", "false")]
+        [InlineData("'' == nil", "false")]
+
+        [InlineData("empty == ''", "true")]
+        [InlineData("'' == empty", "true")]
+
+        [InlineData("e == ''", "true")]
+        [InlineData("'' == e", "true")]
+
+        [InlineData("e == blank", "true")]
+        [InlineData("blank == e", "true")]
+
+        [InlineData("empty == nil", "false")]
+        [InlineData("nil == empty", "false")]
+
+        [InlineData("p != nil and p != ''", "false")]
+        [InlineData("p != '' and p != nil", "false")]
+
+        [InlineData("e != nil and e != ''", "false")]
+        [InlineData("e != '' and e != nil", "false")]
+
+        [InlineData("f != nil and f != ''", "true")]
+        [InlineData("f != '' and f != nil", "true")]
+
+        [InlineData("e == nil", "false")]
+        [InlineData("nil == e", "false")]
+
+        [InlineData("e == empty ", "true")]
+        [InlineData("empty == e ", "true")]
+
+        [InlineData("empty == f", "false")]
+        [InlineData("f == empty", "false")]
+
+        [InlineData("p == empty", "false")]
+        [InlineData("empty == p", "false")]
+
+        public Task EmptyShouldEqualToNil(string source, string expected)
+        {
+            return CheckAsync(source, expected, t => t.SetValue("e", "").SetValue("f", "hello"));
+        }
+
+        [Theory]
+        [InlineData("zero == empty", "false")]
+        [InlineData("empty == zero", "false")]
+        [InlineData("zero == blank", "false")]
+        [InlineData("blank == zero", "false")]
+
+        [InlineData("one == empty", "false")]
+        [InlineData("empty == one", "false")]
+        [InlineData("one == blank", "false")]
+        [InlineData("blank == one", "false")]
+        public Task EmptyShouldNotEqualNumbers(string source, string expected)
+        {
+            return CheckAsync(source, expected, t => t.SetValue("zero", 0).SetValue("one", 1));
+        }
+
+        [Theory]
+        [InlineData("blank == false", "true")]
+        [InlineData("empty == false", "false")]
+        public Task BlankShouldComparesToFalse(string source, string expected)
+        {
+            return CheckAsync(source, expected, t => t.SetValue("zero", 0).SetValue("one", 1));
+        }
+
+        [Fact]
+        public void ModelShouldNotImpactBlank()
+        {

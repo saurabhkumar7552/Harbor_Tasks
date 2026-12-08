@@ -1,0 +1,1549 @@
+﻿using Fluid.Accessors;
+using System.Collections.Concurrent;
+using System.Linq.Expressions;
+using System.Reflection;
+
+namespace Fluid
+{
+    public static class MemberAccessStrategyExtensions
+    {
+        // A cache of accessors so we don't rebuild them once they are added to global or contextual access strategies
+        internal static ConcurrentDictionary<(Type Type, MemberNameStrategy MemberNameStrategy), Dictionary<string, IMemberAccessor>> _typeMembers = new ConcurrentDictionary<(Type, MemberNameStrategy), Dictionary<string, IMemberAccessor>>();
+
+        internal static Dictionary<string, IMemberAccessor> GetTypeMembers(Type type, MemberNameStrategy memberNameStrategy)
+        {
+            return _typeMembers.GetOrAdd((type, memberNameStrategy), key =>
+            {
+                var list = new Dictionary<string, IMemberAccessor>();
+
+                foreach (var propertyInfo in key.Type.GetTypeInfo().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (propertyInfo.GetIndexParameters().Length > 0)
+                    {
+                        // Indexed property...
+                        continue;
+                    }
+
+                    if (propertyInfo.GetGetMethod() == null)
+                    {
+                        //Write-only property...
+                        continue;
+                    }
+
+                    if (propertyInfo.PropertyType.IsGenericType && propertyInfo.PropertyType.GetGenericTypeDefinition() == typeof(Task<>))
+                    {
+                        list[memberNameStrategy(propertyInfo)] = new AsyncDelegateAccessor(async (o, n) =>
+                        {
+                            var asyncValue = (Task)propertyInfo.GetValue(o);
+                            await asyncValue.ConfigureAwait(false);
+                            return (object)((dynamic)asyncValue).Result;
+                        });
+                    }
+                    else
+                    {
+                        list[memberNameStrategy(propertyInfo)] = new PropertyInfoAccessor(propertyInfo);
+                    }
+                }
+
+                foreach (var fieldInfo in key.Type.GetTypeInfo().GetFields(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (fieldInfo.FieldType.IsGenericType && fieldInfo.FieldType.GetGenericTypeDefinition() == typeof(Task<>))
+                    {
+                        list[memberNameStrategy(fieldInfo)] = new AsyncDelegateAccessor(async (o, n) =>
+                        {
+                            var asyncValue = (Task)fieldInfo.GetValue(o);
+                            await asyncValue.ConfigureAwait(false);
+                            return (object)((dynamic)asyncValue).Result;
+                        });
+                    }
+                    else
+                    {
+                        list[memberNameStrategy(fieldInfo)] = new DelegateAccessor((o, n) => fieldInfo.GetValue(o));
+                    }
+                }
+
+                return list;
+            });
+        }
+
+        internal static IMemberAccessor GetNamedAccessor(Type type, string name, MemberNameStrategy strategy)
+        {
+            var typeMembers = GetTypeMembers(type, strategy);
+
+            if (typeMembers.TryGetValue(name, out var result))
+            {
+                return result;
+            }
+
+            return null;
+        }
+
+
+        /// <summary>
+        /// Registers a type and all its public properties.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        public static void Register<T>(this MemberAccessStrategy strategy)
+        {
+            Register(strategy, typeof(T));
+        }
+
+        /// <summary>
+        /// Registers a type and all its public properties.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="type">The type to register.</param>
+        public static void Register(this MemberAccessStrategy strategy, Type type)
+        {
+            strategy.Register(type, GetTypeMembers(type, strategy.MemberNameStrategy));
+        }
+
+        /// <summary>
+        /// Registers a limited set of properties in a type.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="names">The names of the properties in the type to register.</param>
+        public static void Register<T>(this MemberAccessStrategy strategy, params string[] names)
+        {
+            strategy.Register(typeof(T), names);
+        }
+
+        /// <summary>
+        /// Registers a limited set of properties in a type.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="names">The property's expressions in the type to register.</param>
+        public static void Register<T>(this MemberAccessStrategy strategy, params Expression<Func<T, object>>[] names)
+        {
+            strategy.Register<T>(names.Select(ExpressionHelper.GetPropertyName).ToArray());
+        }
+
+        /// <summary>
+        /// Registers a limited set of properties in a type.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="type">The type to register.</param>
+        /// <param name="names">The names of the properties in the type to register.</param>
+        public static void Register(this MemberAccessStrategy strategy, Type type, params string[] names)
+        {
+            var accessors = new Dictionary<string, IMemberAccessor>();
+
+            foreach (var name in names)
+            {
+                accessors[name] = GetNamedAccessor(type, name, strategy.MemberNameStrategy);
+            }
+
+            strategy.Register(type, accessors);
+        }
+
+        /// <summary>
+        /// Registers a named property when accessing a type using a <see cref="IMemberAccessor"/>
+        /// to retrieve the value. The name of the property doesn't have to exist on the object.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="name">The name of the property to intercept.</param>
+        /// <param name="getter">The <see cref="IMemberAccessor"/> instance used to retrieve the value.</param>
+        public static void Register<T>(this MemberAccessStrategy strategy, string name, IMemberAccessor getter)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>(name, getter)]);
+        }
+
+        /// <summary>
+        /// Registers a type using a <see cref="IMemberAccessor"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="getter">The <see cref="IMemberAccessor"/> instance used to retrieve the value.</param>
+        public static void Register<T>(this MemberAccessStrategy strategy, IMemberAccessor getter)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>("*", getter)]);
+        }
+
+        /// <summary>
+        /// Registers a type using a <see cref="IMemberAccessor"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="type">The type to register.</param>
+        /// <param name="getter">The <see cref="IMemberAccessor"/> instance used to retrieve the value.</param>
+        public static void Register(this MemberAccessStrategy strategy, Type type, IMemberAccessor getter)
+        {
+            strategy.Register(type, [new KeyValuePair<string, IMemberAccessor>("*", getter)]);
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, string, TResult}"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <typeparam name="TResult">The type to return.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/> to register.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, string, TResult}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, Func<T, string, TResult> accessor)
+        {
+            Register<T, TResult>(strategy, (obj, name, ctx) => accessor(obj, name));
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, string, TemplateContext, TResult}"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <typeparam name="T">The type to register.</typeparam>
+        /// <typeparam name="TResult">The type to return.</typeparam>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, string, TemplateContext, TResult}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, Func<T, string, TemplateContext, TResult> accessor)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>("*", new DelegateAccessor<T, TResult>(accessor))]);
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, string, Task{TResult}}"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, string, Task{Object}}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, Func<T, string, Task<TResult>> accessor)
+        {
+            Register<T, TResult>(strategy, (obj, name, ctx) => accessor(obj, name));
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, string, TemplateContext, Task{TResult}}"/> to retrieve any of
+        /// its property values.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, string, TemplateContext, Task{TResult}}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, Func<T, string, TemplateContext, Task<TResult>> accessor)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>("*", new AsyncDelegateAccessor<T, TResult>(accessor))]);
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, Task{TResult}}"/> to retrieve the given property's value.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="name">The name of the property.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, Task{TResult}}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, string name, Func<T, Task<TResult>> accessor)
+        {
+            Register<T, TResult>(strategy, name, (obj, ctx) => accessor(obj));
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="T:Func{T, TemplateContext, Task{Object}}"/> to retrieve the given property's value.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="name">The name of the property.</param>
+        /// <param name="accessor">The <see cref="T:Func{T, TemplateContext, Task{Object}}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, string name, Func<T, TemplateContext, Task<TResult>> accessor)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>(name, new AsyncDelegateAccessor<T, TResult>((obj, propertyName, ctx) => accessor(obj, ctx)))]);
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="Func{T, TResult}"/> to retrieve the property specified.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="name">The name of the property.</param>
+        /// <param name="accessor">The <see cref="Func{T, TResult}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, string name, Func<T, TResult> accessor)
+        {
+            Register<T, TResult>(strategy, name, (obj, ctx) => accessor(obj));
+        }
+
+        /// <summary>
+        /// Registers a type with a <see cref="Func{T, TemplateContext, TResult}"/> to retrieve the property specified.
+        /// </summary>
+        /// <param name="strategy">The <see cref="MemberAccessStrategy"/>.</param>
+        /// <param name="name">The name of the property.</param>
+        /// <param name="accessor">The <see cref="Func{T, TemplateContext, TResult}"/> instance used to retrieve the value.</param>
+        public static void Register<T, TResult>(this MemberAccessStrategy strategy, string name, Func<T, TemplateContext, TResult> accessor)
+        {
+            strategy.Register(typeof(T), [new KeyValuePair<string, IMemberAccessor>(name, new DelegateAccessor<T, TResult>((obj, propertyName, ctx) => accessor(obj, ctx)))]);
+        }
+    }
+}
+﻿namespace Fluid
+{
+    public interface IMemberAccessor
+    {
+        object Get(object obj, string name, TemplateContext ctx);
+    }
+
+    public interface IAsyncMemberAccessor : IMemberAccessor
+    {
+        Task<object> GetAsync(object obj, string name, TemplateContext ctx);
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public sealed class AsyncDelegateAccessor : AsyncDelegateAccessor<object, object>
+    {
+        public AsyncDelegateAccessor(Func<object, string, Task<object>> getter) : base((obj, name, ctx) => getter(obj, name))
+        {
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public class AsyncDelegateAccessor<T, TResult> : IAsyncMemberAccessor
+    {
+        private readonly Func<T, string, TemplateContext, Task<TResult>> _getter;
+
+        public AsyncDelegateAccessor(Func<T, string, TemplateContext, Task<TResult>> getter)
+        {
+            _getter = getter;
+        }
+
+        public object Get(object obj, string name, TemplateContext ctx)
+        {
+            throw new NotImplementedException();
+        }
+
+        public Task<TResult> GetAsync(T obj, string name, TemplateContext ctx)
+        {
+            return _getter(obj, name, ctx);
+        }
+
+        async Task<object> IAsyncMemberAccessor.GetAsync(object obj, string name, TemplateContext ctx)
+        {
+            return await _getter((T)obj, name, ctx);
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public sealed class DelegateAccessor : DelegateAccessor<object, object>
+    {
+        public DelegateAccessor(Func<object, string, object> getter) : base((obj, name, ctx) => getter(obj, name))
+        {
+        }
+    }
+}
+﻿namespace Fluid.Accessors
+{
+    public class DelegateAccessor<T, TResult> : IMemberAccessor
+    {
+        private readonly Func<T, string, TemplateContext, TResult> _getter;
+
+        public DelegateAccessor(Func<T, string, TemplateContext, TResult> getter)
+        {
+            _getter = getter;
+        }
+
+        object IMemberAccessor.Get(object obj, string name, TemplateContext ctx)
+        {
+            return _getter((T)obj, name, ctx);
+        }
+    }
+}
+﻿using System.Reflection;
+
+namespace Fluid.Accessors
+{
+    public sealed class MethodInfoAccessor : IMemberAccessor
+    {
+        private readonly MethodInfo _methodInfo;
+
+        public MethodInfoAccessor(MethodInfo methodInfo)
+        {
+            _methodInfo = methodInfo;
+        }
+
+        public object Get(object obj, string name, TemplateContext ctx)
+        {
+            return _methodInfo.Invoke(obj, null);
+        }
+    }
+
+}
+﻿using System.Reflection;
+using System.Reflection.Emit;
+using Fluid.Values;
+
+namespace Fluid.Accessors
+{
+    public sealed class PropertyInfoAccessor : IMemberAccessor
+    {
+        private readonly Invoker _invoker;
+
+        public PropertyInfoAccessor(PropertyInfo propertyInfo)
+        {
+            Delegate d;
+
+            if (!propertyInfo.DeclaringType?.IsValueType == true)
+            {
+                var delegateType = typeof(Func<,>).MakeGenericType(propertyInfo.DeclaringType, propertyInfo.PropertyType);
+                d = propertyInfo.GetGetMethod().CreateDelegate(delegateType);
+            }
+            else
+            {
+                // We can't create an open delegate on a struct (dotnet limitation?), so instead create custom delegates
+                // https://sharplab.io/#v2:EYLgtghglgdgNAFxAJwK7wCYgNQB8ACATAAwCwAUEQIwX7EAE+VAdACLIQDusA5gNwUKANwjJ6ABwCSMAGYB7egF56CAJ7iApnJkAKAApzYCAJTMA4hoR7kczcjU6ARAA1HxgeRFiMhJROny5pYWCACylgAWchg6pgDCyBoQCBqsGgA2GjzJGjpqmto6+ACsADwGRnD0RgB8xu4UQA==
+                // Instead we generate IL to access the backing field directly
+
+                d = GetGetter(propertyInfo.DeclaringType, propertyInfo.Name);
+            }
+
+            if (d == null)
+            {
+                _invoker = null;
+            }
+
+            Type invokerType;
+            if (propertyInfo.PropertyType == typeof(bool))
+            {
+                invokerType = typeof(BooleanInvoker<>).MakeGenericType(propertyInfo.DeclaringType);
+            }
+            else if (propertyInfo.PropertyType == typeof(int))
+            {
+                invokerType = typeof(Int32Invoker<>).MakeGenericType(propertyInfo.DeclaringType);
+            }
+            else
+            {
+                invokerType = typeof(Invoker<,>).MakeGenericType(propertyInfo.DeclaringType, propertyInfo.PropertyType);
+            }
+
+            _invoker = (Invoker) Activator.CreateInstance(invokerType, [d]);
+        }
+
+        public object Get(object obj, string name, TemplateContext ctx) => _invoker.Invoke(obj);
+
+        private static Delegate GetGetter(Type declaringType, string fieldName)
+        {
+            string[] names = [fieldName.ToLowerInvariant(), $"<{fieldName}>k__BackingField", $"_{fieldName.ToLowerInvariant()}"];
+
+            foreach (var n in names)
+            {
+                var field = declaringType.GetField(n, BindingFlags.Instance | BindingFlags.NonPublic);
+                if (field == null)
+                {
+                    continue;
+                }
+
+                var parameterTypes = new[] { typeof(object), declaringType };
+
+                var method = new DynamicMethod(fieldName + "Get", field.FieldType, parameterTypes, typeof(PropertyInfoAccessor).Module, true);
+
+                var emitter = method.GetILGenerator();
+                emitter.Emit(OpCodes.Ldarg_1);
+                emitter.Emit(OpCodes.Ldfld, field);
+                emitter.Emit(OpCodes.Ret);
+
+                return method.CreateDelegate(typeof(Func<,>).MakeGenericType(declaringType, field.FieldType));
+            }
+
+            return null;
+        }
+
+        private abstract class Invoker
+        {
+            public abstract object Invoke(object target);
+        }
+
+        private sealed class Invoker<T, TResult>(Delegate d) : Invoker
+        {
+            private readonly Func<T, TResult> _d = (Func<T, TResult>) d;
+
+            public override object Invoke(object target) => _d((T) target);
+        }
+
+        private sealed class BooleanInvoker<T>(Delegate d) : Invoker
+        {
+            private readonly Func<T, bool> _d = (Func<T, bool>) d;
+
+            public override object Invoke(object target) => _d((T) target) ? BooleanValue.True : BooleanValue.False;
+        }
+
+        private sealed class Int32Invoker<T>(Delegate d) : Invoker
+        {
+            private readonly Func<T, int> _d = (Func<T, int>) d;
+
+            public override object Invoke(object target) => NumberValue.Create(_d((T) target));
+        }
+    }
+}
+using System.Runtime.CompilerServices;
+using Fluid.Values;
+
+namespace Fluid
+{
+    public sealed class Scope
+    {
+        private Dictionary<string, FluidValue> _properties;
+        private readonly bool _forLoopScope;
+        private readonly StringComparer _stringComparer;
+
+        public Scope() : this(null, false, null)
+        {
+        }
+
+        public Scope(Scope parent) : this(parent, false, null)
+        {
+        }
+
+        public Scope(Scope parent, bool forLoopScope, StringComparer stringComparer = null)
+        {
+            if (forLoopScope && parent == null) ExceptionHelper.ThrowArgumentNullException(nameof(parent));
+
+            // For loops are also ordinal by default
+            _stringComparer = stringComparer ?? StringComparer.Ordinal;
+
+            Parent = parent;
+
+            // A ForLoop scope reads and writes its values in the parent scope.
+            // Internal accessors to the inner properties grant access to the local properties.
+            _forLoopScope = forLoopScope;
+        }
+
+        /// <summary>
+        /// Gets the own properties of the scope
+        /// </summary>
+        public IEnumerable<string> Properties => _properties == null ? Array.Empty<string>() : _properties.Keys;
+
+        /// <summary>
+        /// Gets the parent scope if any.
+        /// </summary>
+        public Scope Parent { get; private set; }
+
+        /// <summary>
+        /// Returns the value with the specified name in the chain of scopes, or undefined
+        /// if it doesn't exist.
+        /// </summary>
+        /// <param name="name">The name of the value to return.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public FluidValue GetValue(string name)
+        {
+            if (name == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(name));
+            }
+
+            if (_properties != null && _properties.TryGetValue(name, out var result))
+            {
+                return result;
+            }
+
+            return Parent != null
+                ? Parent.GetValue(name)
+                : UndefinedValue.Instance;
+        }
+
+        /// <summary>
+        /// Deletes the value with the specified name in the chain of scopes.
+        /// </summary>
+        /// <param name="name">The name of the value to delete.</param>
+        public void Delete(string name)
+        {
+            if (!_forLoopScope)
+            {
+                DeleteOwn(name);
+            }
+            else
+            {
+                Parent.Delete(name);
+            }
+        }
+
+        /// <summary>
+        /// Deletes the value with the specified name in the current scopes.
+        /// </summary>
+        /// <param name="name">The name of the value to delete.</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void DeleteOwn(string name)
+        {
+            if (_properties != null)
+            {
+                _properties.Remove(name);
+            }
+        }
+
+        /// <summary>
+        /// Sets the value with the specified name in the chain of scopes.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetValue(string name, FluidValue value)
+        {
+            if (!_forLoopScope)
+            {
+                SetOwnValue(name, value);
+            }
+            else
+            {
+                Parent.SetValue(name, value);
+            }
+        }
+
+        /// <summary>
+        /// Sets the value with the specified name in the current scope.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetOwnValue(string name, FluidValue value)
+        {
+            _properties ??= new Dictionary<string, FluidValue>(Parent?._properties?.Comparer ?? _stringComparer);
+            _properties[name] = value ?? NilValue.Instance;
+        }
+
+        public FluidValue GetIndex(FluidValue index)
+        {
+            return GetValue(index.ToString());
+        }
+
+        /// <summary>
+        /// Copies all the local scope properties to a different one.
+        /// </summary>
+        public void CopyTo(Scope scope)
+        {
+            if (_properties != null)
+            {
+                foreach (var property in _properties)
+                {
+                    scope.SetValue(property.Key, property.Value);
+                }
+            }
+        }
+    }
+}
+﻿using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class CompositeFluidTemplate : IFluidTemplate
+    {
+        public CompositeFluidTemplate(params IFluidTemplate[] templates)
+        {
+            Templates = new List<IFluidTemplate>(templates);
+        }
+
+        public CompositeFluidTemplate(IReadOnlyList<IFluidTemplate> templates)
+        {
+            Templates = new List<IFluidTemplate>(templates);
+        }
+
+        public IReadOnlyList<IFluidTemplate> Templates { get; }
+
+        public async ValueTask RenderAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            foreach (var template in Templates)
+            {
+                await template.RenderAsync(writer, encoder, context);
+            }
+        }
+    }
+}
+using Fluid.Ast;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class EmptyBlockStatement : Statement
+    {
+        public EmptyBlockStatement(string tagName, IReadOnlyList<Statement> statements, Func<IReadOnlyList<Statement>, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> render)
+        {
+            TagName = tagName ?? throw new ArgumentNullException(nameof(tagName));
+            Render = render ?? throw new ArgumentNullException(nameof(render));
+            Statements = statements ?? [];
+        }
+
+        public string TagName { get; }
+
+        public IReadOnlyList<Statement> Statements { get; }
+
+        public Func<IReadOnlyList<Statement>, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> Render { get; }
+
+        public override ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            return Render(Statements, writer, encoder, context);
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitEmptyBlockStatement(this);
+    }
+}
+using Fluid.Ast;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class EmptyTagStatement : Statement
+    {
+        private readonly Func<TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> _render;
+
+        public string TagName { get; }
+
+        public EmptyTagStatement(string tagName, Func<TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> render)
+        {
+            TagName = tagName ?? throw new ArgumentNullException(nameof(tagName));
+            _render = render ?? throw new ArgumentNullException(nameof(render));
+        }
+
+        public override ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            return _render(writer, encoder, context);
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitEmptyTagStatement(this);
+    }
+}
+namespace Fluid.Parser
+{
+    public static class ErrorMessages
+    {
+        public const string EqualAfterAssignIdentifier = "'=' was expected after the identifier of 'assign'";
+        public const string IdentifierAfterAssign = "An identifier was expected after the 'assign' tag";
+        public const string IdentifierAfterTagStart = "An identifier was expected after '{%'";
+        public const string LogicalExpressionStartsFilter = "A value was expected";
+        public const string IdentifierAfterPipe = "An identifier was expected after the '|' sign";
+        public const string ExpectedTagEnd = "End of tag '%}' was expected";
+        public const string ExpectedOutputEnd = "End of tag '}}' was expected";
+        public const string ExpectedStringRender = "A quoted string value is required for the render tag";
+        public const string FunctionsNotAllowed = "Functions are not allowed. To enable the feature use the 'AllowFunctions' option.";
+        public const string ParenthesesNotAllowed = "Parentheses are not allowed in order to group expressions. To enable the feature use the 'AllowParentheses' option.";
+        [Obsolete("Error no longer used")] public const string IdentifierAfterMacro = "An identifier was expected after the 'macro' tag";
+        public const string IdentifierAfterTag = "An identifier was expected after the '{0}' tag";
+
+        [Obsolete("This constant is deprecated, please use ParenthesesAfterFunctionName instead.")]
+        public const string ParentesesAfterFunctionName = ParenthesesAfterFunctionName;
+
+        public const string ParenthesesAfterFunctionName = "Start of arguments '(' is expected after a function name";
+    }
+}
+using Fluid.Ast;
+using Parlot;
+using Parlot.Fluent;
+
+namespace Fluid.Parser
+{
+    public class FluidParseContext : ParseContext
+    {
+        public FluidParseContext(string text) : base(new Scanner(text))
+        {
+        }
+
+        public string PreviousRenderTag { get; set; }
+        public TextSpanStatement PreviousTextSpanStatement { get; set; }
+        public bool StripNextTextSpanStatement { get; set; }
+        public bool PreviousIsTag { get; set; }
+        public bool PreviousIsOutput { get; set; }
+        public bool InsideLiquidTag { get; set; } // Used in the {% liquid %} tag to ensure a new line corresponds to '%}'
+    }
+}
+﻿using System.Text.Encodings.Web;
+using Fluid.Ast;
+
+namespace Fluid.Parser
+{
+    public sealed class FluidTemplate : IFluidTemplate, IStatementList
+    {
+        public FluidTemplate(params Statement[] statements)
+        {
+            Statements = statements ?? [];
+        }
+
+        public FluidTemplate(IReadOnlyList<Statement> statements)
+        {
+            Statements = statements ?? throw new ArgumentNullException(nameof(statements));
+        }
+
+        public IReadOnlyList<Statement> Statements { get; }
+
+        public ValueTask RenderAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            if (writer == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(writer));
+            }
+
+            if (encoder == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(encoder));
+            }
+
+            if (context == null)
+            {
+                ExceptionHelper.ThrowArgumentNullException(nameof(context));
+            }
+
+            var count = Statements.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var task = Statements[i].WriteToAsync(writer, encoder, context);
+                if (!task.IsCompletedSuccessfully)
+                {
+                    return Awaited(
+                        task,
+                        writer,
+                        encoder,
+                        context,
+                        Statements,
+                        startIndex: i + 1);
+                }
+            }
+
+            return new ValueTask();
+        }
+
+        private static async ValueTask Awaited(
+            ValueTask<Completion> task,
+            TextWriter writer,
+            TextEncoder encoder,
+            TemplateContext context,
+            IReadOnlyList<Statement> statements,
+            int startIndex)
+        {
+            await task;
+            for (var i = startIndex; i < statements.Count; i++)
+            {
+                await statements[i].WriteToAsync(writer, encoder, context);
+            }
+        }
+    }
+}
+using Parlot;
+using Parlot.Fluent;
+using Parlot.Rewriting;
+
+namespace Fluid.Parser
+{
+    public sealed class IdentifierParser : Parser<TextSpan>, ISeekable
+    {
+        public const string StartChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+        private readonly bool _stripTrailingQuestion;
+
+        public bool CanSeek => true;
+
+        public char[] ExpectedChars { get; } = StartChars.ToCharArray();
+
+        public bool SkipWhitespace => false;
+
+        public IdentifierParser(bool stripTrailingQuestion = false)
+        {
+            _stripTrailingQuestion = stripTrailingQuestion;
+        }
+
+        public override bool Parse(ParseContext context, ref ParseResult<TextSpan> result)
+        {
+            context.EnterParser(this);
+            var cursor = context.Scanner.Cursor;
+
+            var current = cursor.Current;
+
+            var nonDigits = 0;
+            var lastIsDash = false;
+
+            var start = cursor.Position;
+            var lastDashPosition = cursor.Position;
+
+            if (IsNonDigitStart(current))
+            {
+                nonDigits++;
+            }
+            else if (char.IsDigit(current))
+            {
+            }
+            else
+            {
+                // Doesn't start with a letter or a digit
+
+                context.ExitParser(this);
+                return false;
+            }
+
+            // Read while it's an identifier part. and ensure we have at least a letter or it's a number
+
+            cursor.Advance();
+
+            var hasTrailingQuestion = false;
+
+            while (!cursor.Eof)
+            {
+                current = cursor.Current;
+
+                if (IsNonDigitStart(current))
+                {
+                    nonDigits++;
+                    lastIsDash = false;
+                }
+                else if (current == '-')
+                {
+                    lastDashPosition = cursor.Position;
+                    nonDigits++;
+                    lastIsDash = true;
+                }
+                else if (char.IsDigit(current))
+                {
+                    lastIsDash = false;
+                }
+                else if (_stripTrailingQuestion && current == '?' && !hasTrailingQuestion)
+                {
+                    // Allow one trailing '?' if the option is enabled
+                    hasTrailingQuestion = true;
+                    nonDigits++;
+                    lastIsDash = false;
+                }
+                else
+                {
+                    break;
+                }
+
+                cursor.Advance();
+            }
+
+            var end = cursor.Offset;
+
+            // Exclude the trailing '-' if it is next to an end tag
+            // c.f. https://github.com/sebastienros/fluid/issues/347
+            current = cursor.Current;
+
+            if (lastIsDash && !cursor.Eof && (current == '%' || current == '}'))
+            {
+                nonDigits--;
+                end--;
+                cursor.ResetPosition(lastDashPosition);
+            }
+
+            // Strip trailing '?' from the result if enabled and present
+            if (_stripTrailingQuestion && hasTrailingQuestion)
+            {
+                nonDigits--;
+                end--;
+            }
+
+            if (nonDigits == 0)
+            {
+                // Invalid identifier, only digits
+                cursor.ResetPosition(start);
+
+                context.ExitParser(this);
+                return false;
+            }
+
+            result.Set(start.Offset, end, new TextSpan(context.Scanner.Buffer, start.Offset, end - start.Offset));
+
+
+            context.ExitParser(this);
+            return true;
+        }
+
+        private static bool IsNonDigitStart(char ch)
+            =>
+               (ch >= 'a' && ch <= 'z') ||
+               (ch >= 'A' && ch <= 'Z') ||
+                (ch == '_')
+            ;
+    }
+}
+using Fluid.Ast;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class ParserBlockStatement<T> : TagStatement
+    {
+        public ParserBlockStatement(string tagName, T value, IReadOnlyList<Statement> statements, Func<T, IReadOnlyList<Statement>, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> render) : base(statements)
+        {
+            Value = value;
+            TagName = tagName ?? throw new ArgumentNullException(nameof(tagName));
+            Render = render ?? throw new ArgumentNullException(nameof(render));
+        }
+        public Func<T, IReadOnlyList<Statement>, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> Render { get; }
+
+        public string TagName { get; }
+
+        public T Value { get; }
+
+        public override ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            return Render(Value, Statements, writer, encoder, context);
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitParserBlockStatement(this);
+    }
+}
+using Fluid.Ast;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Parser
+{
+    public sealed class ParserTagStatement<T> : Statement
+    {
+        public ParserTagStatement(string tagName, T value, Func<T, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> render)
+        {
+            Value = value;
+            TagName = tagName ?? throw new ArgumentNullException(nameof(tagName));
+            Render = render ?? throw new ArgumentNullException(nameof(render));
+        }
+
+        public Func<T, TextWriter, TextEncoder, TemplateContext, ValueTask<Completion>> Render { get; }
+
+        public string TagName { get; }
+
+        public T Value { get; }
+
+        public override ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            return Render(Value, writer, encoder, context);
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitParserTagStatement(this);
+    }
+}
+using Fluid.Ast;
+using Parlot;
+using Parlot.Fluent;
+using Parlot.Rewriting;
+
+namespace Fluid.Parser
+{
+    public struct ForModifier
+    {
+        public bool IsReversed;
+        public bool IsLimit;
+        public bool IsOffset;
+        public Expression Value;
+    }
+
+    public readonly struct TagResult
+    {
+        public static readonly TagResult TagOpen = new(true, false);
+        public static readonly TagResult TagOpenTrim = new(true, true);
+        public static readonly TagResult TagClose = new(false, false);
+        public static readonly TagResult TagCloseTrim = new(false, true);
+
+        public TagResult(bool open, bool trim)
+        {
+            Open = open;
+            Trim = trim;
+        }
+
+        public readonly bool Open;
+        public readonly bool Trim;
+    }
+
+    public static class TagParsers
+    {
+        public static Parser<TagResult> TagStart() => new TagStartParser();
+        public static Parser<TagResult> TagEnd() => new TagEndParser();
+        public static Parser<TagResult> OutputTagStart() => new OutputTagStartParser();
+        public static Parser<TagResult> OutputTagEnd() => new OutputTagEndParser();
+
+        private sealed class TagStartParser : Parser<TagResult>
+        {
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                context.EnterParser(this);
+
+                var start = context.Scanner.Cursor.Position;
+
+                var p = (FluidParseContext)context;
+
+                if (p.InsideLiquidTag)
+                {
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, TagResult.TagOpen);
+
+                    context.ExitParser(this);
+                    return true;
+                }
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("{%"))
+#else
+                if (context.Scanner.ReadChar('{') && context.Scanner.ReadChar('%'))
+#endif
+                {
+                    var trim = context.Scanner.ReadChar('-');
+
+                    if (p.PreviousTextSpanStatement != null)
+                    {
+                        if (trim)
+                        {
+                            p.PreviousTextSpanStatement.StripRight = true;
+                        }
+
+                        p.PreviousTextSpanStatement.NextIsTag = true;
+
+                        p.PreviousTextSpanStatement = null;
+                    }
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagOpenTrim : TagResult.TagOpen);
+
+                    context.ExitParser(this);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+
+                    context.ExitParser(this);
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Search for `%}`, `-%}` to close a tag.
+        /// Also, if the tag is inside a `liquid` tag, it will only look for a new line to close the tag.
+        /// </summary>
+        private sealed class TagEndParser : Parser<TagResult>
+        {
+            public bool SkipWhitespace { get; set; } = true;
+
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                var p = (FluidParseContext)context;
+
+                var newLineIsPresent = false;
+
+                var start = context.Scanner.Cursor.Position;
+
+                if (SkipWhitespace)
+                {
+                    if (p.InsideLiquidTag)
+                    {
+                        var cursor = context.Scanner.Cursor;
+
+                        while (Character.IsWhiteSpace(cursor.Current))
+                        {
+                            cursor.Advance();
+                        }
+
+                        if (Character.IsNewLine(cursor.Current))
+                        {
+                            newLineIsPresent = true;
+                            while (Character.IsNewLine(cursor.Current))
+                            {
+                                cursor.Advance();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        context.SkipWhiteSpace();
+                    }
+                }
+
+                bool trim;
+
+                if (p.InsideLiquidTag)
+                {
+                    if (newLineIsPresent)
+                    {
+                        result.Set(start.Offset, context.Scanner.Cursor.Offset, TagResult.TagClose);
+                        return true;
+                    }
+                    else
+                    {
+                        trim = context.Scanner.ReadChar('-');
+
+#if NET6_0_OR_GREATER
+                        if (context.Scanner.ReadText("%}"))
+#else
+                        if (context.Scanner.ReadChar('%') && context.Scanner.ReadChar('}'))
+#endif
+                        {
+                            p.StripNextTextSpanStatement = trim;
+                            p.PreviousTextSpanStatement = null;
+                            p.PreviousIsTag = true;
+                            p.PreviousIsOutput = false;
+
+                            context.Scanner.Cursor.ResetPosition(start);
+
+                            result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagCloseTrim : TagResult.TagClose);
+                            return true;
+                        }
+
+                        context.Scanner.Cursor.ResetPosition(start);
+                        return false;
+                    }
+                }
+
+                trim = context.Scanner.ReadChar('-');
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("%}"))
+#else
+                if (context.Scanner.ReadChar('%') && context.Scanner.ReadChar('}'))
+#endif
+                {
+                    p.StripNextTextSpanStatement = trim;
+                    p.PreviousTextSpanStatement = null;
+                    p.PreviousIsTag = true;
+                    p.PreviousIsOutput = false;
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagCloseTrim : TagResult.TagClose);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+                    return false;
+                }
+            }
+        }
+
+        private sealed class OutputTagStartParser : Parser<TagResult>
+        {
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                var start = context.Scanner.Cursor.Position;
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("{{"))
+#else
+                if (context.Scanner.ReadChar('{') && context.Scanner.ReadChar('{'))
+#endif
+                {
+                    var trim = context.Scanner.ReadChar('-');
+
+                    var p = (FluidParseContext)context;
+
+                    if (p.PreviousTextSpanStatement != null)
+                    {
+                        if (trim)
+                        {
+                            p.PreviousTextSpanStatement.StripRight = true;
+                        }
+
+                        p.PreviousTextSpanStatement.NextIsOutput = true;
+
+                        p.PreviousTextSpanStatement = null;
+                    }
+
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagOpenTrim : TagResult.TagOpen);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+                    return false;
+                }
+            }
+        }
+
+        private sealed class OutputTagEndParser : Parser<TagResult>
+        {
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                context.EnterParser(this);
+
+                var start = context.Scanner.Cursor.Position;
+
+                context.SkipWhiteSpace();
+
+                var trim = context.Scanner.ReadChar('-');
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("}}"))
+#else
+                if (context.Scanner.ReadChar('}') && context.Scanner.ReadChar('}'))
+#endif
+                {
+                    var p = (FluidParseContext)context;
+
+                    p.StripNextTextSpanStatement = trim;
+                    p.PreviousTextSpanStatement = null;
+                    p.PreviousIsTag = false;
+                    p.PreviousIsOutput = true;
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagCloseTrim : TagResult.TagClose);
+
+
+                    context.ExitParser(this);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+
+                    context.ExitParser(this);
+                    return false;
+                }
+            }
+        }
+    }
+
+    public static class NonInlineLiquidTagParsers
+    {
+        public static Parser<TagResult> TagStart() => new TagStartParser();
+        public static Parser<TagResult> TagEnd() => new TagEndParser();
+        public static Parser<TagResult> OutputTagStart() => new OutputTagStartParser();
+        public static Parser<TagResult> OutputTagEnd() => new OutputTagEndParser();
+
+        private sealed class TagStartParser : Parser<TagResult>, ISeekable
+        {
+            public bool CanSeek => true;
+            public char[] ExpectedChars { get; set; } = ['{'];
+            public bool SkipWhitespace { get; } = false;
+
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                context.EnterParser(this);
+
+                var start = context.Scanner.Cursor.Position;
+
+                var p = (FluidParseContext)context;
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("{%"))
+#else
+                if (context.Scanner.ReadChar('{') && context.Scanner.ReadChar('%'))
+#endif
+                {
+                    var trim = context.Scanner.ReadChar('-');
+
+                    if (p.PreviousTextSpanStatement != null)
+                    {
+                        if (trim)
+                        {
+                            p.PreviousTextSpanStatement.StripRight = true;
+                        }
+
+                        p.PreviousTextSpanStatement.NextIsTag = true;
+
+                        p.PreviousTextSpanStatement = null;
+                    }
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagOpenTrim : TagResult.TagOpen);
+
+                    context.ExitParser(this);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+
+                    context.ExitParser(this);
+                    return false;
+                }
+            }
+        }
+
+        private sealed class TagEndParser : Parser<TagResult>, ISeekable
+        {
+            public bool CanSeek => true;
+            public char[] ExpectedChars { get; set; } = ['-', '%'];
+            public bool SkipWhitespace { get; set; } = false;
+
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                var p = (FluidParseContext)context;
+
+                var start = context.Scanner.Cursor.Position;
+
+                bool trim;
+
+                trim = context.Scanner.ReadChar('-');
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("%}"))
+#else
+                if (context.Scanner.ReadChar('%') && context.Scanner.ReadChar('}'))
+#endif
+                {
+                    p.StripNextTextSpanStatement = trim;
+                    p.PreviousTextSpanStatement = null;
+                    p.PreviousIsTag = true;
+                    p.PreviousIsOutput = false;
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagCloseTrim : TagResult.TagClose);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+                    return false;
+                }
+            }
+        }
+
+        private sealed class OutputTagStartParser : Parser<TagResult>, ISeekable
+        {
+            public bool CanSeek => true;
+
+            public char[] ExpectedChars { get; set; } = ['{'];
+
+            public bool SkipWhitespace { get; } = false;
+
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                var start = context.Scanner.Cursor.Position;
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("{{"))
+#else
+                if (context.Scanner.ReadChar('{') && context.Scanner.ReadChar('{'))
+#endif
+                {
+                    var trim = context.Scanner.ReadChar('-');
+
+                    var p = (FluidParseContext)context;
+
+                    if (p.PreviousTextSpanStatement != null)
+                    {
+                        if (trim)
+                        {
+                            p.PreviousTextSpanStatement.StripRight = true;
+                        }
+
+                        p.PreviousTextSpanStatement.NextIsOutput = true;
+
+                        p.PreviousTextSpanStatement = null;
+                    }
+
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagOpenTrim : TagResult.TagOpen);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+                    return false;
+                }
+            }
+        }
+
+        private sealed class OutputTagEndParser : Parser<TagResult>, ISeekable
+        {
+            public bool CanSeek => true;
+
+            public char[] ExpectedChars { get; set; } = ['-', '}'];
+
+            public bool SkipWhitespace { get; } = false;
+
+            public override bool Parse(ParseContext context, ref ParseResult<TagResult> result)
+            {
+                context.EnterParser(this);
+
+                var start = context.Scanner.Cursor.Position;
+
+                var trim = context.Scanner.ReadChar('-');
+
+#if NET6_0_OR_GREATER
+                if (context.Scanner.ReadText("}}"))
+#else
+                if (context.Scanner.ReadChar('}') && context.Scanner.ReadChar('}'))
+#endif
+                {
+                    var p = (FluidParseContext)context;
+
+                    p.StripNextTextSpanStatement = trim;
+                    p.PreviousTextSpanStatement = null;
+                    p.PreviousIsTag = false;
+                    p.PreviousIsOutput = true;
+
+                    result.Set(start.Offset, context.Scanner.Cursor.Offset, trim ? TagResult.TagCloseTrim : TagResult.TagClose);
+
+
+                    context.ExitParser(this);
+                    return true;
+                }
+                else
+                {
+                    context.Scanner.Cursor.ResetPosition(start);
+
+                    context.ExitParser(this);
+                    return false;
+                }
+            }
+        }
+    }
+
+}
+﻿namespace Fluid
+{
+    public sealed class ParseException : Exception
+    {
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class.
+        public ParseException() : base() { }
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class with a specified error
+        //     message.
+        //
+        // Parameters:
+        //   message:
+        //     The message that describes the error.
+        public ParseException(string message) : base(message) { }
+        //
+        // Summary:
+        //     Initializes a new instance of the System.Exception class with a specified error
+        //     message and a reference to the inner exception that is the cause of this exception.
+        //
+        // Parameters:
+        //   message:
+        //     The error message that explains the reason for the exception.
+        //
+        //   innerException:
+        //     The exception that is the cause of the current exception, or a null reference
+        //     (Nothing in Visual Basic) if no inner exception is specified.
+        public ParseException(string message, Exception innerException) : base(message, innerException) { }
+    }
+}
+#nullable enable
+
+using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+
+namespace Fluid
+{
+    internal static class ExceptionHelper
+    {
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentNullException(string paramName, string? message = null)
+        {
+            throw new ArgumentNullException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowInvalidOperationException(string message)
+        {
+            throw new InvalidOperationException(message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentOutOfRangeException(string paramName, string message)
+        {
+            throw new ArgumentOutOfRangeException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowArgumentException(string paramName, string message)
+        {
+            throw new ArgumentException(paramName, message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowParseException<T>(string message)
+        {
+            throw new ParseException(message);
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowMaximumRecursionException()
+        {
+            throw new InvalidOperationException("The maximum level of recursion has been reached. Your script must have a cyclic include statement.");
+        }
+
+        [DoesNotReturn]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void ThrowMaximumStatementsException()
+        {
+            throw new InvalidOperationException("The maximum number of statements has been reached. Your script took too long to run.");
+        }
+    }
+}

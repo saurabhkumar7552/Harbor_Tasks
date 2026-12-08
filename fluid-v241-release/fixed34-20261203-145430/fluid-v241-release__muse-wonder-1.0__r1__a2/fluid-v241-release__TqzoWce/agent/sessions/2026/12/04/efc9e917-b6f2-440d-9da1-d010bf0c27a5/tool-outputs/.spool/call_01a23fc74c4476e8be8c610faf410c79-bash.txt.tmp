@@ -1,0 +1,141 @@
+using System.Text.Encodings.Web;
+using Fluid.Values;
+
+namespace Fluid.Ast
+{
+    public sealed class AssignStatement : Statement
+    {
+        public AssignStatement(string identifier, Expression value)
+        {
+            Identifier = identifier;
+            Value = value;
+        }
+
+        public string Identifier { get; }
+
+        public Expression Value { get; }
+
+        public override ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            static async ValueTask<Completion> Awaited(ValueTask<FluidValue> task, TemplateContext context, string identifier)
+            {
+                var value = await task;
+
+                // Substitute the result if a custom callback is provided
+                if (context.Assigned != null)
+                {
+                    value = await context.Assigned.Invoke(identifier, value, context);
+                }
+
+                context.SetValue(identifier, value);
+                return Completion.Normal;
+            }
+
+            context.IncrementSteps();
+
+            var task = Value.EvaluateAsync(context);
+            if (!task.IsCompletedSuccessfully || context.Assigned != null)
+            {
+                return Awaited(task, context, Identifier);
+            }
+
+            context.SetValue(Identifier, task.Result);
+            return new ValueTask<Completion>(Completion.Normal);
+        }
+
+        protected internal override Statement Accept(AstVisitor visitor) => visitor.VisitAssignStatement(this);
+    }
+}
+using Fluid.Values;
+using System.Text.Encodings.Web;
+
+namespace Fluid.Ast
+{
+    /// <summary>
+    /// The render tag can only access immutable environments, which means the scope of the context that was passed to the main template, the options' scope, and the model.
+    /// </summary>
+#pragma warning disable CA1001 // Types that own disposable fields should be disposable
+    public sealed class RenderStatement : Statement
+#pragma warning restore CA1001
+    {
+        public const string ViewExtension = ".liquid";
+
+        public RenderStatement(FluidParser parser, string path, Expression with = null, Expression @for = null, string alias = null, IReadOnlyList<AssignStatement> assignStatements = null)
+        {
+            Parser = parser;
+            Path = path;
+            With = with;
+            For = @for;
+            Alias = alias;
+            AssignStatements = assignStatements ?? [];
+        }
+
+        public FluidParser Parser { get; }
+        public string Path { get; }
+        public IReadOnlyList<AssignStatement> AssignStatements { get; }
+        public Expression With { get; }
+        public Expression For { get; }
+        public string Alias { get; }
+
+        public override async ValueTask<Completion> WriteToAsync(TextWriter writer, TextEncoder encoder, TemplateContext context)
+        {
+            context.IncrementSteps();
+
+            var relativePath = Path;
+
+            if (!relativePath.EndsWith(ViewExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                relativePath += ViewExtension;
+            }
+
+            var fileProvider = context.Options.FileProvider;
+
+            var fileInfo = fileProvider.GetFileInfo(relativePath);
+
+            if (fileInfo == null || !fileInfo.Exists || fileInfo.IsDirectory)
+            {
+                throw new FileNotFoundException(relativePath);
+            }
+
+            if (context.Options.TemplateCache == null || !context.Options.TemplateCache.TryGetTemplate(relativePath, fileInfo.LastModified, out var template))
+            {
+                var content = "";
+
+                using (var stream = fileInfo.CreateReadStream())
+                using (var streamReader = new StreamReader(stream))
+                {
+                    content = await streamReader.ReadToEndAsync();
+                }
+
+                if (!Parser.TryParse(content, out template, out var errors))
+                {
+                    throw new ParseException(errors);
+                }
+
+                context.Options.TemplateCache?.SetTemplate(relativePath, fileInfo.LastModified, template);
+            }
+
+            var identifier = System.IO.Path.GetFileNameWithoutExtension(relativePath);
+
+            context.EnterChildScope();
+225:            _parser.TryParse("{% render 'product_alias' with products[0] as product %}", out var template);
+255:            _parser.TryParse("{% render 'product' %}", out var template);
+269:            _parser.TryParse("{% increment %}{% increment %}{% render 'incr' %}", out var template, out var error);
+282:            var result = _parser.TryParse("{% assign name = 'snippet' %}{% render name %}", out var template, out var error);
+312:            _parser.TryParse("{% render 'product' for products %}", out var template);
+328:            _parser.TryParse("{% assign outer_variable = 'should not be visible' %}{% render 'snippet' %}", out var template);
+359:            _parser.TryParse("{% render 'snippet' %}", out var template);
+626:            _parser.TryParse("{% render 'icon' with 'rating-star', class: 'rating__star' %}", out var template);
+641:            _parser.TryParse("{% render 'product' with my_product as p, price: '$99' %}", out var template);
+655:            _parser.TryParse("{% render 'button' with 'Click Me', size: 'large', color: 'blue' %}", out var template);
+671:            var parseResult = _parser.TryParse("{% render 'product' for products, tag: 'sale' %}", out var template, out var error);
+676:            var renderStmt = statements.FirstOrDefault() as RenderStatement;
+677:            Assert.NotNull(renderStmt);
+678:            Assert.NotNull(renderStmt.For);
+679:            Assert.Single(renderStmt.AssignStatements);
+680:            Assert.Equal("tag", renderStmt.AssignStatements[0].Identifier);
+683:            Assert.IsType<MemberExpression>(renderStmt.For);
+684:            var forValue = renderStmt.For.EvaluateAsync(context).GetAwaiter().GetResult();
+689:            var memberExpr = renderStmt.For as MemberExpression;
+708:            _parser.TryParse("{% render 'item' for items as i, status: 'active' %}", out var template);
+722:            _parser.TryParse("{% render 'snippet', class: 'test' %}{{ class }}", out var template);
