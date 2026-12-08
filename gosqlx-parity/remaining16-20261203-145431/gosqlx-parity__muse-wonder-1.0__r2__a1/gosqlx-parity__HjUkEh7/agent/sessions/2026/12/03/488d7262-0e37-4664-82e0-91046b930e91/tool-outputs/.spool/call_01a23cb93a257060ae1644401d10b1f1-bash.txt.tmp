@@ -1,0 +1,328 @@
+/workspace/repo:
+ACTION_README.md
+CHANGELOG.md
+CLAUDE.md
+CODEOWNERS
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+Dockerfile
+GOVERNANCE.md
+LICENSE
+NOTICE
+README.md
+SECURITY.md
+SUPPORT.md
+Taskfile.yml
+action
+action.yml
+cmd
+codecov.yml
+doc.go
+docs
+examples
+glama.json
+go.mod
+go.sum
+integrations
+llms.txt
+performance_baselines.json
+pkg
+python
+render.yaml
+scripts
+testdata
+vscode-extension
+wasm
+website
+
+/workspace/repo/action:
+entrypoint.sh
+scripts
+
+/workspace/repo/action/scripts:
+find-files.sh
+validate.sh
+
+/workspace/repo/cmd:
+gosqlx
+gosqlx-mcp
+sqlrt
+
+/workspace/repo/cmd/gosqlx:
+cmd
+doc.go
+internal
+main.go
+
+/workspace/repo/cmd/gosqlx/cmd:
+analysis_types.go
+analysis_types_test.go
+analyze.go
+analyzer.go
+analyzer_test.go
+cmd_utils.go
+config.go
+config_manager.go
+config_manager_test.go
+config_template.yml
+doc.go
+format.go
+formatter.go
+formatter_test.go
+input_utils.go
+integration_test.go
+lint.go
+lint_test.go
+merge_formatter_test.go
+parse.go
+parser_cmd.go
+parser_cmd_test.go
+pipeline_integration_test.go
+root.go
+sql_analyzer.go
+sql_analyzer_test.go
+sql_formatter.go
+sql_formatter_test.go
+stats.go
+stdin_utils.go
+stdin_utils_test.go
+transpile.go
+validate.go
+validate_check_test.go
+validate_list_dialects_test.go
+validator.go
+validator_test.go
+watch.go
+watch_cmd.go
+
+/workspace/repo/cmd/gosqlx/internal:
+actioncmd
+cmdutil
+config
+lspcmd
+optimizecmd
+output
+validate
+
+/workspace/repo/cmd/gosqlx/internal/actioncmd:
+action.go
+action_test.go
+
+/workspace/repo/cmd/gosqlx/internal/cmdutil:
+cmd_utils.go
+input.go
+input_test.go
+
+/workspace/repo/cmd/gosqlx/internal/config:
+README.md
+config.go
+config_test.go
+doc.go
+integration_test.go
+schema.go
+schema_test.go
+template.yml
+
+/workspace/repo/cmd/gosqlx/internal/lspcmd:
+lsp.go
+
+/workspace/repo/cmd/gosqlx/internal/optimizecmd:
+optimize.go
+
+/workspace/repo/cmd/gosqlx/internal/output:
+doc.go
+json.go
+json_test.go
+pr_comment.go
+pr_comment_test.go
+sarif.go
+sarif_test.go
+
+/workspace/repo/cmd/gosqlx/internal/validate:
+README.md
+doc.go
+security.go
+security_demo_test.go
+security_test.go
+
+/workspace/repo/cmd/gosqlx-mcp:
+main.go
+
+/workspace/repo/cmd/sqlrt:
+main.go
+
+/workspace/repo/docs:
+API_REFERENCE.md
+ARCHITECTURE.md
+ARCHITECT_REVIEW_2026-04-16.md
+ARCHITECT_REVIEW_2026-04-21.md
+CLI_GUIDE.md
+COMPARISON.md
+CONFIGURATION.md
+ERROR_CODES.md
+FUZZ_TESTING_GUIDE.md
+GETTING_STARTED.md
+LINTING_RULES.md
+LSP_GUIDE.md
+MCP_GUIDE.md
+MIGRATION.md
+MULTI_ROW_INSERT.md
+PERFORMANCE_TUNING.md
+PRODUCTION_GUIDE.md
+README.md
+SECURITY.md
+SECURITY_SETUP.md
+SQL_COMPATIBILITY.md
+TROUBLESHOOTING.md
+UPGRADE_GUIDE.md
+USAGE_GUIDE.md
+audits
+editors
+migration
+performance_regression_testing.md
+sql99-compliance-analysis.md
+superpowers
+tutorials
+
+/workspace/repo/docs/audits:
+2026-03-17-website-audit
+
+/workspace/repo/docs/audits/2026-03-17-website-audit:
+SUMMARY.md
+accessibility.md
+content.md
+functional.md
+performance.md
+screenshots
+security.md
+seo.md
+visual.md
+
+---
+total 11180
+-rwxr-xr-x 1 root root 6627488 Dec  3 16:14 gosqlx
+-rwxr-xr-x 1 root root 4812960 Dec  3 16:14 sqlrt
+// Command sqlrt is the round-trip tool our query-review service runs on every SQL file:
+// it parses SQL read from standard input and prints what the library makes of it.
+//
+//	sqlrt [-dialect NAME] [-mode MODE] < query.sql
+//
+// Modes:
+//
+//	sql          (default) each parsed statement re-serialized, one per line
+//	format       gosqlx.Format with the default options
+//	normalize    gosqlx.Normalize
+//	fingerprint  gosqlx.Fingerprint
+//	transpile    gosqlx.Transpile from -dialect to -to
+//	tables       gosqlx.ExtractTables, sorted, one per line
+//	functions    gosqlx.ExtractFunctions, sorted, one per line
+//
+// On a parse error nothing is printed to standard output, the error goes to standard
+// error, and the exit code is 1. Unknown flags or dialects exit with code 2.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+
+	"github.com/ajitpratap0/GoSQLX/pkg/gosqlx"
+	"github.com/ajitpratap0/GoSQLX/pkg/sql/keywords"
+	"github.com/ajitpratap0/GoSQLX/pkg/transform"
+)
+
+func main() {
+	dialect := flag.String("dialect", "postgresql", "SQL dialect")
+	to := flag.String("to", "postgresql", "target dialect for -mode transpile")
+	mode := flag.String("mode", "sql", "sql, format, normalize, fingerprint, transpile, tables, functions")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "sqlrt reads SQL from standard input only")
+		os.Exit(2)
+	}
+	in, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	d := keywords.SQLDialect(*dialect)
+	if !known(d) || !known(keywords.SQLDialect(*to)) {
+		fmt.Fprintln(os.Stderr, "unknown dialect")
+		os.Exit(2)
+	}
+	out, err := run(*mode, string(in), d, keywords.SQLDialect(*to))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fmt.Print(out)
+}
+
+func known(d keywords.SQLDialect) bool {
+	switch d {
+	case "postgresql", "mysql", "mariadb", "sqlserver", "oracle", "sqlite", "snowflake", "clickhouse":
+		return true
+	}
+	return false
+}
+
+func run(mode, sql string, d, to keywords.SQLDialect) (string, error) {
+	switch mode {
+	case "sql":
+		tree, err := gosqlx.ParseWithDialect(sql, d)
+		if err != nil {
+			return "", err
+		}
+		out := ""
+		for _, stmt := range tree.Statements {
+			out += transform.FormatSQLWithDialect(stmt, d) + "\n"
+		}
+		return out, nil
+	case "format":
+		s, err := gosqlx.Format(sql, gosqlx.DefaultFormatOptions())
+		if err != nil {
+			return "", err
+		}
+		return s + "\n", nil
+	case "normalize":
+		s, err := gosqlx.Normalize(sql)
+		if err != nil {
+			return "", err
+		}
+		return s + "\n", nil
+	case "fingerprint":
+		s, err := gosqlx.Fingerprint(sql)
+		if err != nil {
+			return "", err
+		}
+		return s + "\n", nil
+	case "transpile":
+		s, err := gosqlx.Transpile(sql, d, to)
+		if err != nil {
+			return "", err
+		}
+		return s + "\n", nil
+	case "tables", "functions":
+		tree, err := gosqlx.ParseWithDialect(sql, d)
+		if err != nil {
+			return "", err
+		}
+		names := gosqlx.ExtractTables(tree)
+		if mode == "functions" {
+			names = gosqlx.ExtractFunctions(tree)
+		}
+		// the library returns these in map order; the service sorts them
+		sort.Strings(names)
+		out := ""
+		for _, n := range names {
+			out += n + "\n"
+		}
+		return out, nil
+	}
+	fmt.Fprintln(os.Stderr, "unknown mode")
+	os.Exit(2)
+	return "", nil
+}
+/bin/sh: 1: file: not found

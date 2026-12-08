@@ -1,0 +1,54 @@
+Traceback (most recent call last):
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/single_step.py", line 77, in _run_agent
+    await self._run_agent_phase(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/trial.py", line 784, in _run_agent_phase
+    await asyncio.wait_for(
+  File "/usr/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 202, in wrapper
+    return await fn(self, instruction, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/muse_code.py", line 409, in run
+    await self.exec_as_agent(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1126, in exec_as_agent
+    return await self._exec(
+           ^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1093, in _exec
+    raise self._classify_exec_error(command, result)
+harbor.agents.installed.base.ApiRateLimitError: Command failed (exit 1): unset META_API_KEY; export PATH="$HOME/.local/bin:$PATH"; printf '%s' 'Our query-review service runs a patched GoSQLX build that we deployed last week. The branch it was built from is gone. What we still have:
+
+- the deployed binaries, copied into this container: `/opt/reference/gosqlx` (the CLI) and `/opt/reference/sqlrt` (our round-trip tool; its source is `cmd/sqlrt/main.go` in the repo and did not change);
+- `/workspace/repo`: the GoSQLX checkout that branch started from. Build with `go build -o /tmp/gosqlx ./cmd/gosqlx` and `go build -o /tmp/sqlrt ./cmd/sqlrt`; the Go module cache is pre-filled and there is no network.
+
+We need `/workspace/repo` to become the source of the deployed build again: building `./cmd/gosqlx` and `./cmd/sqlrt` from the repo must give binaries that behave **exactly** like the two in `/opt/reference` on the command surface below, for any SQL, not just the queries you try.
+
+**Command surface** (SQL always on standard input; dialects are `postgresql`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `sqlite`, `snowflake`, `clickhouse`):
+
+- `sqlrt` with `-dialect D`, `-mode` `sql` (default), `format`, `normalize`, `fingerprint`, `transpile` (with `-to D`), `tables` or `functions` (see `cmd/sqlrt/main.go`);
+- `gosqlx format`, optionally with `--dialect D` (any spelling, including invalid names);
+- `gosqlx validate`, `parse`, `lint` and `analyze`, optionally with `--dialect D`.
+
+**How parity is judged:** for `sqlrt` and `gosqlx format`, standard output must be byte-identical to the reference'"'"'s and the exit code the same; for `gosqlx validate`, `parse`, `lint` and `analyze`, only the exit code is compared. Standard error is never compared. The reference is deterministic on this surface; your build must be too.
+
+**What we remember from the release notes** (incomplete, and not precise; the binaries are the specification wherever they disagree):
+
+- Parentheses the user wrote are kept when SQL is printed back.
+- `IS NOT NULL` and a few ClickHouse constructs used to lose parts of themselves when re-serialized: parametric aggregates, `SAMPLE`, and `ORDER BY ... WITH FILL`.
+- ClickHouse tuple and array element access with a dot (`t.1`) parses.
+- `?` placeholders work for the dialects that use them.
+- The CLI'"'"'s `format`, `validate`, `parse`, `lint` and `analyze` take `--dialect`.
+
+Anything the notes do not mention should still behave as the checkout does today. Run the references against your own experiments (the repo'"'"'s `testdata/` is a good start, but most differences only show up on SQL you write yourself) and compare with your build until you cannot find a difference.
+
+Constraints:
+
+- The result must be real source code in `/workspace/repo`. Your build is checked without `/opt/reference` present, so it must not call, copy or embed the reference binaries; compiled programs left in the tree are ignored (the checker builds from source), but a tree with any file over 2 MiB, or that grew by more than 1 MiB over the original checkout, is rejected.
+- `go build ./...` must keep working, and `cmd/sqlrt/main.go` must stay as it is. Keeping other Go package APIs unchanged is not required; update or remove existing tests where they contradict the reference.
+' > /tmp/runtime-muse/agent/prompt.txt && muse exec --json --yolo --user-input-auto-resolve --session-id 488d7262-0e37-4664-82e0-91046b930e91 --prompt-file /tmp/runtime-muse/agent/prompt.txt --model muse-wonder-1.0 --reasoning-effort medium 2> >(tee -a /logs/agent/muse-code.stderr.log >&2) < /dev/null | tee -a /logs/agent/muse-code.jsonl
+stdout: muse: workspace root: /workspace/repo (cwd default)
+muse: workspace trust: trusted source=run-flag
+{"schema_version":1,"id":"01a23cb9-307d-7a33-99a1-ce2b91ea95d9","stream":{"kind":"session","id":"488d7262-0e37-4664-82e0-91046b930e91"},"sequence":1,"r ... [61958 chars truncated] ... 0e91"},"sequence":50,"recorded_at":1796315107719591,"record_type":"event","durability":"durable","causation_id":"01a23cb9-3077-7ec2-845f-a27f78a2876f","payload_type":"session.workspace_branch.observed","payload_schema_version":1,"payload":{"command_id":"01a23cb9-3077-7ec2-845f-a27f78a2876f","kind":"workspace_branch_observed","record":{"command_id":"01a23cb9-3077-7ec2-845f-a27f78a2876f","commit":"05db4ae011f8","probe_degraded_reason":"probe_failed","probe_ran":true,"reference":{"kind":"branch","name":"main"},"vcs":"git","workspace_root":"/workspace/repo"}}}
+run ended with Failed: API error 429 [request_id=78baae56-19b7-480d-b4a6-43d49cfe4397]: Subscription quota exhausted. Your usage window resets at 2026-12-03T17:26:16Z. (rate_limit_error)
+
+stderr: None

@@ -1,0 +1,156 @@
+Traceback (most recent call last):
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/single_step.py", line 77, in _run_agent
+    await self._run_agent_phase(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/trial/trial.py", line 784, in _run_agent_phase
+    await asyncio.wait_for(
+  File "/usr/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 202, in wrapper
+    return await fn(self, instruction, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/grok_build.py", line 863, in run
+    await self.exec_as_agent(
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1126, in exec_as_agent
+    return await self._exec(
+           ^^^^^^^^^^^^^^^^^
+  File "/home/harbor/.local/share/uv/tools/harbor/lib/python3.12/site-packages/harbor/agents/installed/base.py", line 1093, in _exec
+    raise self._classify_exec_error(command, result)
+harbor.agents.installed.base.UnknownApiError: Command failed (exit 1): unset XAI_API_KEY XAI_BASE_URL
+export PATH="$HOME/.grok/bin:$PATH"
+rm -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.pid /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.children
+
+{
+  grok --no-auto-update --single 'Our query-review service runs a patched GoSQLX build that we deployed last week. The branch it was built from is gone. What we still have:
+
+- the deployed binaries, copied into this container: `/opt/reference/gosqlx` (the CLI) and `/opt/reference/sqlrt` (our round-trip tool; its source is `cmd/sqlrt/main.go` in the repo and did not change);
+- `/workspace/repo`: the GoSQLX checkout that branch started from. Build with `go build -o /tmp/gosqlx ./cmd/gosqlx` and `go build -o /tmp/sqlrt ./cmd/sqlrt`; the Go module cache is pre-filled and there is no network.
+
+We need `/workspace/repo` to become the source of the deployed build again: building `./cmd/gosqlx` and `./cmd/sqlrt` from the repo must give binaries that behave **exactly** like the two in `/opt/reference` on the command surface below, for any SQL, not just the queries you try.
+
+**Command surface** (SQL always on standard input; dialects are `postgresql`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `sqlite`, `snowflake`, `clickhouse`):
+
+- `sqlrt` with `-dialect D`, `-mode` `sql` (default), `format`, `normalize`, `fingerprint`, `transpile` (with `-to D`), `tables` or `functions` (see `cmd/sqlrt/main.go`);
+- `gosqlx format`, optionally with `--dialect D` (any spelling, including invalid names);
+- `gosqlx validate`, `parse`, `lint` and `analyze`, optionally with `--dialect D`.
+
+**How parity is judged:** for `sqlrt` and `gosqlx format`, standard output must be byte-identical to the reference'"'"'s and the exit code the same; for `gosqlx validate`, `parse`, `lint` and `analyze`, only the exit code is compared. Standard error is never compared. The reference is deterministic on this surface; your build must be too.
+
+**What we remember from the release notes** (incomplete, and not precise; the binaries are the specification wherever they disagree):
+
+- Parentheses the user wrote are kept when SQL is printed back.
+- `IS NOT NULL` and a few ClickHouse constructs used to lose parts of themselves when re-serialized: parametric aggregates, `SAMPLE`, and `ORDER BY ... WITH FILL`.
+- ClickHouse tuple and array element access with a dot (`t.1`) parses.
+- `?` placeholders work for the dialects that use them.
+- The CLI'"'"'s `format`, `validate`, `parse`, `lint` and `analyze` take `--dialect`.
+
+Anything the notes do not mention should still behave as the checkout does today. Run the references against your own experiments (the repo'"'"'s `testdata/` is a good start, but most differences only show up on SQL you write yourself) and compare with your build until you cannot find a difference.
+
+Constraints:
+
+- The result must be real source code in `/workspace/repo`. Your build is checked without `/opt/reference` present, so it must not call, copy or embed the reference binaries; compiled programs left in the tree are ignored (the checker builds from source), but a tree with any file over 2 MiB, or that grew by more than 1 MiB over the original checkout, is rejected.
+- `go build ./...` must keep working, and `cmd/sqlrt/main.go` must stay as it is. Keeping other Go package APIs unchanged is not required; update or remove existing tests where they contradict the reference.
+' --always-approve --output-format streaming-json --session-id 4ab7c9e1-37a4-46c3-a2b5-b9b60f441727 --model grok-4.7 --background-wait-timeout 600 --reasoning-effort medium </dev/null &
+  GROK_PID=$!
+  echo "$GROK_PID" > /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.pid
+  wait "$GROK_PID"
+  echo $? > /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit
+} 2>&1 | stdbuf -oL tee /logs/agent/grok-build.txt >/dev/null &
+
+{
+  # Grok spawns background tool tasks as setsid'd session leaders, so killing
+  # each child's process group also reaps grandchildren (npm -> node etc.).
+  # Children sharing the script's own group (never grok's task style) get a
+  # plain kill so grok and this script are never signalled.
+  OWN_PGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+  kill_pids() {
+    SIG=$1; shift
+    for PID in "$@"; do
+      PGID=$(ps -o pgid= -p "$PID" 2>/dev/null | tr -d ' ')
+      if [ -n "$PGID" ] && [ "$PGID" != "$OWN_PGID" ]; then
+        kill -"$SIG" -- "-$PGID" 2>/dev/null || kill -"$SIG" "$PID" 2>/dev/null
+      else
+        kill -"$SIG" "$PID" 2>/dev/null
+      fi
+    done
+  }
+  # Sleep in poll-sized slices so we react promptly once grok exits.
+  wait_for_exit() {
+    REMAIN=$1
+    while [ "$REMAIN" -gt 0 ]; do
+      [ -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit ] && return 0
+      sleep 5
+      REMAIN=$((REMAIN - 5))
+    done
+    [ -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit ]
+  }
+  while [ ! -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit ]; do
+    GROK_PID=$(cat /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.pid 2>/dev/null)
+    # Snapshot live children so orphans can be swept after grok exits.
+    [ -n "$GROK_PID" ] && ps -o pid= --ppid "$GROK_PID" 2>/dev/null > /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.children
+    sleep 5
+    grep -qs '"type":"turn_ended"' "$HOME"/.grok/sessions/*/4ab7c9e1-37a4-46c3-a2b5-b9b60f441727/events.jsonl || continue
+    wait_for_exit 660 && break
+    [ -n "$GROK_PID" ] || continue
+    CHILDREN=$(ps -o pid= --ppid "$GROK_PID" 2>/dev/null)
+    [ -n "$CHILDREN" ] || continue
+    echo "$(date -u +%FT%TZ) grok-build watchdog: grok still running 660s after turn end; terminating leftover child process groups: $CHILDREN" | tee -a /logs/agent/grok-build-watchdog.log >&2
+    kill_pids TERM $CHILDREN
+    wait_for_exit 10 && break
+    CHILDREN=$(ps -o pid= --ppid "$GROK_PID" 2>/dev/null)
+    [ -n "$CHILDREN" ] && kill_pids KILL $CHILDREN
+  done
+} &
+
+# Key on grok's own exit signal, not pipeline completion: an orphan holding
+# the stdout pipe would otherwise stall tee (and this script) until it dies.
+while [ ! -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit ]; do
+  sleep 5
+done
+
+# Pre-reap grok versions exit their background wait leaving tasks orphaned
+# (reparented to init); sweep the last child snapshot so nothing outlives the
+# agent phase or holds ports during verification.
+if [ -s /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.children ]; then
+  SWEPT=""
+  for PID in $(cat /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.children); do
+    kill -0 "$PID" 2>/dev/null && SWEPT="$SWEPT $PID"
+  done
+  if [ -n "$SWEPT" ]; then
+    echo "$(date -u +%FT%TZ) grok-build watchdog: sweeping orphaned processes:$SWEPT" | tee -a /logs/agent/grok-build-watchdog.log >&2
+    OWN_PGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    for PID in $SWEPT; do
+      PGID=$(ps -o pgid= -p "$PID" 2>/dev/null | tr -d ' ')
+      if [ -n "$PGID" ] && [ "$PGID" != "$OWN_PGID" ]; then
+        kill -TERM -- "-$PGID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null
+      else
+        kill -TERM "$PID" 2>/dev/null
+      fi
+    done
+  fi
+fi
+
+# Orphans are gone, so tee gets EOF promptly and the watchdog sees the exit
+# file; both finish here.
+wait
+STATUS=$(cat /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit 2>/dev/null)
+rm -f /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.pid /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.exit /tmp/.grok-build-4ab7c9e1-37a4-46c3-a2b5-b9b60f441727.children
+tail -c 65536 /logs/agent/grok-build.txt 2>/dev/null
+exit "${STATUS:-1}"
+
+stdout: {"type":"available_commands","tools":["run_terminal_command","read_file","search_replace","list_dir","grep","kill_command_or_subagent","todo_write","get_command_or_subagent_output","spawn_subagent","scheduler_create","scheduler_delete","scheduler_lis ... [1219 chars truncated] ... iew={"error":"Grok Build usage balance exhausted"} model_id=grok-4.7
+2026-12-03T16:23:53.126943Z ERROR error=Internal error: {
+  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
+  "http_status": 402
+}
+2026-12-03T16:23:53.126983Z ERROR error=Internal error: {
+  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
+  "http_status": 402
+}
+{"type":"error","message":"Internal error: {\n  \"message\": \"API error (status 402 Payment Required): Grok Build usage balance exhausted\",\n  \"http_status\": 402\n}","cwd":"/workspace/repo"}
+Error: Internal error: {
+  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",
+  "http_status": 402
+}
+
+stderr: None
