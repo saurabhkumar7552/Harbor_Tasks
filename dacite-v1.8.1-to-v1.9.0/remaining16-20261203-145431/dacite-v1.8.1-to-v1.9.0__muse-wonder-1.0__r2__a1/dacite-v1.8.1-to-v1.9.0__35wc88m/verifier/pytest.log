@@ -1,0 +1,397 @@
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: Config.__init__() got an unexpected keyword argument 'convert_key'
+
+tests/core/test_convert_key.py:17: TypeError
+_________________________ test_generic_self_reference __________________________
+
+    def test_generic_self_reference():
+        data = {"name": "foo", "members": [{"name": "John"}], "subteams": [{"name": "bar", "members": [{"name": "Jane"}]}]}
+    
+>       result = from_dict(Team[Employee], data)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/core/test_forward_reference.py:51: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+dacite/core.py:51: in from_dict
+    data_class_hints = cache(get_type_hints)(data_class, localns=config.hashable_forward_references)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+obj = tests.core.test_forward_reference.Team[tests.core.test_forward_reference.Employee]
+globalns = {}, localns = {}, include_extras = False
+
+    def get_type_hints(obj, globalns=None, localns=None, include_extras=False):
+        """Return type hints for an object.
+    
+        This is often the same as obj.__annotations__, but it handles
+        forward references encoded as string literals and recursively replaces all
+        'Annotated[T, ...]' with 'T' (unless 'include_extras=True').
+    
+        The argument may be a module, class, method, or function. The annotations
+        are returned as a dictionary. For classes, annotations include also
+        inherited members.
+    
+        TypeError is raised if the argument is not of a type that can contain
+        annotations, and an empty dictionary is returned if no annotations are
+        present.
+    
+        BEWARE -- the behavior of globalns and localns is counterintuitive
+        (unless you are familiar with how eval() and exec() work).  The
+        search order is locals first, then globals.
+    
+        - If no dict arguments are passed, an attempt is made to use the
+          globals from obj (or the respective module's globals for classes),
+          and these are also used as the locals.  If the object does not appear
+          to have globals, an empty dictionary is used.  For classes, the search
+          order is globals first then locals.
+    
+        - If one dict argument is passed, it is used for both globals and
+          locals.
+    
+        - If two dict arguments are passed, they specify globals and
+          locals, respectively.
+        """
+        if getattr(obj, '__no_type_check__', None):
+            return {}
+        # Classes require a special treatment.
+        if isinstance(obj, type):
+            hints = {}
+            for base in reversed(obj.__mro__):
+                if globalns is None:
+                    base_globals = getattr(sys.modules.get(base.__module__, None), '__dict__', {})
+                else:
+                    base_globals = globalns
+                ann = base.__dict__.get('__annotations__', {})
+                if isinstance(ann, types.GetSetDescriptorType):
+                    ann = {}
+                base_locals = dict(vars(base)) if localns is None else localns
+                if localns is None and globalns is None:
+                    # This is surprising, but required.  Before Python 3.10,
+                    # get_type_hints only evaluated the globalns of
+                    # a class.  To maintain backwards compatibility, we reverse
+                    # the globalns and localns order so that eval() looks into
+                    # *base_globals* first rather than *base_locals*.
+                    # This only affects ForwardRefs.
+                    base_globals, base_locals = base_locals, base_globals
+                for name, value in ann.items():
+                    if value is None:
+                        value = type(None)
+                    if isinstance(value, str):
+                        value = ForwardRef(value, is_argument=False, is_class=True)
+                    value = _eval_type(value, base_globals, base_locals, base.__type_params__)
+                    hints[name] = value
+            return hints if include_extras else {k: _strip_annotations(t) for k, t in hints.items()}
+    
+        if globalns is None:
+            if isinstance(obj, types.ModuleType):
+                globalns = obj.__dict__
+            else:
+                nsobj = obj
+                # Find globalns for the unwrapped object.
+                while hasattr(nsobj, '__wrapped__'):
+                    nsobj = nsobj.__wrapped__
+                globalns = getattr(nsobj, '__globals__', {})
+            if localns is None:
+                localns = globalns
+        elif localns is None:
+            localns = globalns
+        hints = getattr(obj, '__annotations__', None)
+        if hints is None:
+            # Return empty annotations for something that _could_ have them.
+            if isinstance(obj, _allowed_types):
+                return {}
+            else:
+>               raise TypeError('{!r} is not a module, class, method, '
+                                'or function.'.format(obj))
+E               TypeError: tests.core.test_forward_reference.Team[tests.core.test_forward_reference.Employee] is not a module, class, method, or function.
+
+/usr/local/lib/python3.12/typing.py:2300: TypeError
+______________________________ test_multi_generic ______________________________
+
+    def test_multi_generic():
+        data = {
+            "x": {
+                "a": "foo",
+            },
+            "y": [1, 2, 3],
+        }
+    
+>       result = from_dict(data_class=A[X, int], data=data)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/core/test_generics.py:28: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+dacite/core.py:51: in from_dict
+    data_class_hints = cache(get_type_hints)(data_class, localns=config.hashable_forward_references)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+obj = tests.core.test_generics.A[tests.core.test_generics.X, int], globalns = {}
+localns = {}, include_extras = False
+
+    def get_type_hints(obj, globalns=None, localns=None, include_extras=False):
+        """Return type hints for an object.
+    
+        This is often the same as obj.__annotations__, but it handles
+        forward references encoded as string literals and recursively replaces all
+        'Annotated[T, ...]' with 'T' (unless 'include_extras=True').
+    
+        The argument may be a module, class, method, or function. The annotations
+        are returned as a dictionary. For classes, annotations include also
+        inherited members.
+    
+        TypeError is raised if the argument is not of a type that can contain
+        annotations, and an empty dictionary is returned if no annotations are
+        present.
+    
+        BEWARE -- the behavior of globalns and localns is counterintuitive
+        (unless you are familiar with how eval() and exec() work).  The
+        search order is locals first, then globals.
+    
+        - If no dict arguments are passed, an attempt is made to use the
+          globals from obj (or the respective module's globals for classes),
+          and these are also used as the locals.  If the object does not appear
+          to have globals, an empty dictionary is used.  For classes, the search
+          order is globals first then locals.
+    
+        - If one dict argument is passed, it is used for both globals and
+          locals.
+    
+        - If two dict arguments are passed, they specify globals and
+          locals, respectively.
+        """
+        if getattr(obj, '__no_type_check__', None):
+            return {}
+        # Classes require a special treatment.
+        if isinstance(obj, type):
+            hints = {}
+            for base in reversed(obj.__mro__):
+                if globalns is None:
+                    base_globals = getattr(sys.modules.get(base.__module__, None), '__dict__', {})
+                else:
+                    base_globals = globalns
+                ann = base.__dict__.get('__annotations__', {})
+                if isinstance(ann, types.GetSetDescriptorType):
+                    ann = {}
+                base_locals = dict(vars(base)) if localns is None else localns
+                if localns is None and globalns is None:
+                    # This is surprising, but required.  Before Python 3.10,
+                    # get_type_hints only evaluated the globalns of
+                    # a class.  To maintain backwards compatibility, we reverse
+                    # the globalns and localns order so that eval() looks into
+                    # *base_globals* first rather than *base_locals*.
+                    # This only affects ForwardRefs.
+                    base_globals, base_locals = base_locals, base_globals
+                for name, value in ann.items():
+                    if value is None:
+                        value = type(None)
+                    if isinstance(value, str):
+                        value = ForwardRef(value, is_argument=False, is_class=True)
+                    value = _eval_type(value, base_globals, base_locals, base.__type_params__)
+                    hints[name] = value
+            return hints if include_extras else {k: _strip_annotations(t) for k, t in hints.items()}
+    
+        if globalns is None:
+            if isinstance(obj, types.ModuleType):
+                globalns = obj.__dict__
+            else:
+                nsobj = obj
+                # Find globalns for the unwrapped object.
+                while hasattr(nsobj, '__wrapped__'):
+                    nsobj = nsobj.__wrapped__
+                globalns = getattr(nsobj, '__globals__', {})
+            if localns is None:
+                localns = globalns
+        elif localns is None:
+            localns = globalns
+        hints = getattr(obj, '__annotations__', None)
+        if hints is None:
+            # Return empty annotations for something that _could_ have them.
+            if isinstance(obj, _allowed_types):
+                return {}
+            else:
+>               raise TypeError('{!r} is not a module, class, method, '
+                                'or function.'.format(obj))
+E               TypeError: tests.core.test_generics.A[tests.core.test_generics.X, int] is not a module, class, method, or function.
+
+/usr/local/lib/python3.12/typing.py:2300: TypeError
+_____________________________ test_generic_parent ______________________________
+
+    def test_generic_parent():
+        @dataclass
+        class B(A[X, int]):
+            z: str
+    
+        data = {
+            "x": {
+                "a": "foo",
+            },
+            "y": [1, 2, 3],
+            "z": "bar",
+        }
+    
+>       result = from_dict(data_class=B, data=data)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/core/test_generics.py:50: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+data_class = <class 'tests.core.test_generics.test_generic_parent.<locals>.B'>
+data = {'x': {'a': 'foo'}, 'y': [1, 2, 3], 'z': 'bar'}
+config = Config(type_hooks={}, cast=[], forward_references=None, check_types=True, strict=False, strict_unions_match=False)
+
+    def from_dict(data_class: Type[T], data: Data, config: Optional[Config] = None) -> T:
+        """Create a data class instance from a dictionary.
+    
+        :param data_class: a data class type
+        :param data: a dictionary of a input data
+        :param config: a configuration of the creation process
+        :return: an instance of a data class
+        """
+        init_values: MutableMapping[str, Any] = {}
+        post_init_values: MutableMapping[str, Any] = {}
+        config = config or Config()
+        try:
+            data_class_hints = cache(get_type_hints)(data_class, localns=config.hashable_forward_references)
+        except NameError as error:
+            raise ForwardReferenceError(str(error))
+        data_class_fields = cache(get_fields)(data_class)
+        if config.strict:
+            extra_fields = set(data.keys()) - {f.name for f in data_class_fields}
+            if extra_fields:
+                raise UnexpectedDataError(keys=extra_fields)
+        for field in data_class_fields:
+            field_type = data_class_hints[field.name]
+            if field.name in data:
+                try:
+                    field_data = data[field.name]
+                    value = _build_value(type_=field_type, data=field_data, config=config)
+                except DaciteFieldError as error:
+                    error.update_path(field.name)
+                    raise
+                if config.check_types and not is_instance(value, field_type):
+>                   raise WrongTypeError(field_path=field.name, field_type=field_type, value=value)
+E                   dacite.exceptions.WrongTypeError: wrong value type for field "x" - should be "T" instead of value "{'a': 'foo'}" of type "dict"
+
+dacite/core.py:69: WrongTypeError
+______________________________ test_generic_field ______________________________
+
+    def test_generic_field():
+        @dataclass
+        class C:
+            z: A[X, int]
+    
+        data = {
+            "z": {
+                "x": {
+                    "a": "foo",
+                },
+                "y": [1, 2, 3],
+            }
+        }
+    
+>       result = from_dict(data_class=C, data=data)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/core/test_generics.py:69: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+data_class = <class 'tests.core.test_generics.test_generic_field.<locals>.C'>
+data = {'z': {'x': {'a': 'foo'}, 'y': [1, 2, 3]}}
+config = Config(type_hooks={}, cast=[], forward_references=None, check_types=True, strict=False, strict_unions_match=False)
+
+    def from_dict(data_class: Type[T], data: Data, config: Optional[Config] = None) -> T:
+        """Create a data class instance from a dictionary.
+    
+        :param data_class: a data class type
+        :param data: a dictionary of a input data
+        :param config: a configuration of the creation process
+        :return: an instance of a data class
+        """
+        init_values: MutableMapping[str, Any] = {}
+        post_init_values: MutableMapping[str, Any] = {}
+        config = config or Config()
+        try:
+            data_class_hints = cache(get_type_hints)(data_class, localns=config.hashable_forward_references)
+        except NameError as error:
+            raise ForwardReferenceError(str(error))
+        data_class_fields = cache(get_fields)(data_class)
+        if config.strict:
+            extra_fields = set(data.keys()) - {f.name for f in data_class_fields}
+            if extra_fields:
+                raise UnexpectedDataError(keys=extra_fields)
+        for field in data_class_fields:
+            field_type = data_class_hints[field.name]
+            if field.name in data:
+                try:
+                    field_data = data[field.name]
+                    value = _build_value(type_=field_type, data=field_data, config=config)
+                except DaciteFieldError as error:
+                    error.update_path(field.name)
+                    raise
+                if config.check_types and not is_instance(value, field_type):
+>                   raise WrongTypeError(field_path=field.name, field_type=field_type, value=value)
+E                   dacite.exceptions.WrongTypeError: wrong value type for field "z" - should be "A" instead of value "{'x': {'a': 'foo'}, 'y': [1, 2, 3]}" of type "dict"
+
+dacite/core.py:69: WrongTypeError
+___ test_optional_and_union_none_does_not_pollute_scope_via_caching_pep_604 ____
+
+collection = str | None
+
+    @cache
+    def extract_origin_collection(collection: Type) -> Type:
+        try:
+>           return collection.__extra__
+                   ^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'types.UnionType' object has no attribute '__extra__'. Did you mean: '__str__'?
+
+dacite/types.py:22: AttributeError
+
+During handling of the above exception, another exception occurred:
+
+    @pep_604_support
+    def test_optional_and_union_none_does_not_pollute_scope_via_caching_pep_604():
+>       is_generic_collection(str | None)
+
+tests/test_types.py:412: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+dacite/types.py:147: in is_generic_collection
+    origin = extract_origin_collection(type_)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+collection = str | None
+
+    @cache
+    def extract_origin_collection(collection: Type) -> Type:
+        try:
+            return collection.__extra__
+        except AttributeError:
+>           return collection.__origin__
+                   ^^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'types.UnionType' object has no attribute '__origin__'
+
+dacite/types.py:24: AttributeError
+
+---------------------------------------------------------------------------------------------------- benchmark: 8 tests ----------------------------------------------------------------------------------------------------
+Name (time in us)                       Min                    Max                   Mean                StdDev                 Median                   IQR            Outliers           OPS            Rounds  Iterations
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+test_casting                         3.8170 (1.0)          37.4100 (1.0)           5.0019 (1.0)          1.8599 (1.0)           3.9871 (1.0)          2.2240 (1.0)        327;51  199,925.2263 (1.0)       10083           1
+test_basic_scenario                 43.1700 (11.31)       938.7680 (25.09)        51.8349 (10.36)       16.5877 (8.92)         44.9440 (11.27)        5.4755 (2.46)    1364;1795   19,292.0237 (0.10)       7611           1
+test_collection_of_union           103.5430 (27.13)     1,017.3240 (27.19)       115.1621 (23.02)       24.3065 (13.07)       106.4280 (26.69)        5.3583 (2.41)      368;783    8,683.4095 (0.04)       3691           1
+test_forward_references          1,665.8310 (436.42)    3,027.5670 (80.93)     1,820.8141 (364.03)     190.4875 (102.42)    1,748.4860 (438.54)      51.0445 (22.95)       51;89      549.2049 (0.00)        487           1
+test_union_matching              1,666.1220 (436.50)    2,824.3790 (75.50)     1,793.6203 (358.59)     172.5627 (92.78)     1,737.1490 (435.70)      60.9140 (27.39)       47;71      557.5316 (0.00)        498           1
+test_strict_unions_match         1,673.1450 (438.34)    2,595.5130 (69.38)     1,780.2165 (355.91)     140.5793 (75.59)     1,730.4420 (434.02)      45.9140 (20.64)       63;93      561.7294 (0.00)        563           1
+test_type_hooks                  1,693.4930 (443.67)    3,098.5780 (82.83)     1,908.9895 (381.66)     324.4173 (174.43)    1,767.1910 (443.23)     159.0377 (71.51)       58;70      523.8373 (0.00)        543           1
+test_parsing_multiple_items     42,868.3350 (>1000.0)  62,519.7350 (>1000.0)  45,610.8331 (>1000.0)  4,547.7637 (>1000.0)  43,998.8310 (>1000.0)  1,359.5770 (611.32)        3;3       21.9246 (0.00)         23           1
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Legend:
+  Outliers: 1 Standard Deviation from Mean; 1.5 IQR (InterQuartile Range) from 1st Quartile and 3rd Quartile.
+  OPS: Operations Per Second, computed as 1 / Mean
+8 failed, 189 passed in 7.59s
+
+
+Wrote benchmark data in: benchmark.json
+
+Saved benchmark data in: /workspace/repo/.benchmarks/Linux-CPython-3.12-64bit/0001_unknown_20261203_160410.json
