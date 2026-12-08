@@ -1,0 +1,184 @@
+/workspace/spec:
+CHANGES-1.3.0-to-2.0.0.md
+INTERFACE-NOTES.md
+README-2.0.0.md
+api
+doc
+docs-changes.diff
+
+/workspace/spec/api:
+cmdliner.mli
+cmdliner.mli.diff
+
+/workspace/spec/doc:
+cli.mld
+cookbook.mld
+examples.mld
+index.mld
+tool_man.mld
+tutorial.mld
+---
+total 104
+drwxr-xr-x 1 root root  4096 Dec  3 12:53 .
+drwxr-xr-x 1 root root  4096 Dec  3 12:53 ..
+drwxr-xr-x 8 root root  4096 Dec  3 12:53 .git
+-rw-r--r-- 1 root root    48 Dec  1 03:22 .gitignore
+-rw-r--r-- 1 root root    35 Dec  1 03:22 .merlin
+-rw-r--r-- 1 root root    51 Dec  1 03:22 .ocp-indent
+-rw-r--r-- 1 root root  2162 Dec  1 03:22 B0.ml
+-rw-r--r-- 1 root root    26 Dec  1 03:22 BRZO
+-rw-r--r-- 1 root root 18451 Dec  1 03:22 CHANGES.md
+-rw-r--r-- 1 root root   742 Dec  1 03:22 LICENSE.md
+-rw-r--r-- 1 root root  2053 Dec  1 03:22 Makefile
+-rw-r--r-- 1 root root  1638 Dec  1 03:22 README.md
+-rw-r--r-- 1 root root    80 Dec  1 03:22 _tags
+-rw-r--r-- 1 root root  4427 Dec  1 03:22 build.ml
+-rw-r--r-- 1 root root  1416 Dec  1 03:22 cmdliner.opam
+drwxrwxr-x 1 root root  4096 Dec  3 12:21 doc
+-rw-r--r-- 1 root root    85 Dec  1 03:22 dune
+-rw-r--r-- 1 root root    31 Dec  1 03:22 dune-project
+drwxrwxr-x 1 root root  4096 Dec  3 12:21 pkg
+drwxrwxr-x 1 root root  4096 Dec  3 12:53 src
+drwxrwxr-x 1 root root  4096 Dec  3 12:21 test
+---
+# Interface notes for the cmdliner 2.0.0 tests
+
+## What we test
+
+Our tests are the test programs of cmdliner 2.0.0 (`test/`): `test_arg`, `test_cmd`, `test_completion`, `test_deprecation`, `test_legacy_prefix`,
+`test_man` and `test_term`, plus the helper module `testing_cmdliner`. They use the `B0_testing` library of `b0.std` and check the library **by
+snapshot**: a test defines a command with the public `Cmdliner` API, evaluates command lines against it and compares what comes out with the text the
+finished library produces:
+
+- the value or the error of the evaluation (`` `Ok v ``, `` `Parse ``, `` `Term ``, `` `Help ``, ...),
+- the text written on the error formatter, including the usage line, the error message and their ANSI styling (see below),
+- the plain text rendering of the manual page of the command (`--help=plain`),
+- the output of the shell completion protocol (`--__complete=...`),
+- the deprecation warnings.
+
+The spec files describe all of this: the documentation in `doc/` (in particular `cli.mld`, `cookbook.mld` and `tool_man.mld`), the change log, and the
+documentation strings of `api/cmdliner.mli`. Follow the documented formats exactly; where the documentation and the change log are silent, keep the
+behaviour (and the wording) cmdliner 1.3.0 has.
+
+## How we build and run them
+
+1. Every `src/*.ml` and `src/*.mli` of your tree (not `src/tool/`) is compiled with `ocamlfind ocamlopt` in dependency order (`ocamlfind ocamldep -sort`),
+   so the modules of the library must stay in `src/` as individual files, with `src/cmdliner.ml` as the entry point.
+2. The compiled modules are packed under the module name `Cmdlinerx` (because `b0.std` has its own cmdliner linked in) and our test sources are rewritten
+   so that `Cmdliner` refers to `Cmdlinerx.Cmdliner`. You can do the same with your own tests:
+
+   ```sh
+   mkdir -p /tmp/lib && cp src/*.ml src/*.mli /tmp/lib && cd /tmp/lib
+   for f in $(ocamlfind ocamldep -sort *.ml *.mli); do ocamlfind ocamlopt -for-pack Cmdlinerx -c $f; done
+   ocamlfind ocamlopt -pack -o cmdlinerx.cmx $(ls *.cmx)   # in dependency order
+   ocamlfind ocamlopt -a -o cmdlinerx.cmxa cmdlinerx.cmx
+   ocamlfind ocamlopt -package unix -linkpkg -I /tmp/lib cmdlinerx.cmxa my_test.ml -o my_test   # my_test.ml uses Cmdlinerx.Cmdliner
+   ```
+   We link our programs with `-package b0.std` as well. `b0.std` was compiled against a newer cmdliner (2.1.1) that is not in this
+   environment (it would give away the answer); the grader supplies it only while grading, so you cannot link `b0.std` or `B0_testing`
+   yourself. Write your own checks as plain programs that print or compare what your library produces.
+3. Each test program is run with `TERM=xterm` (and without `NO_COLOR`), which turns ANSI styling of messages on, once per test case selected with
+   `-i NAME`. A test case passes when the program exits with 0, which means that every snapshot of that case matched.
+4. A test definition that does not compile against your library is cut out of its program and counts as failed.
+
+## Things the tests rely on
+
+- Styling is decided by the environment the evaluation function is given (`~env`, defaulting to the process environment): `TERM` unset or `dumb`
+  (or a non-empty `NO_COLOR`) means plain text, anything else means ANSI styled text. Some tests pass an environment that sets `TERM=dumb`.
+- The shell completion protocol output format (version 1) and the reserved `--__complete` option are the ones documented in `doc/`.
+- `CMDLINER_LEGACY_PREFIXES=true` restores unambiguous-prefix matching of command names, option names and `Arg.enum` values; without it prefixes are errors.
+- `Term.env`, `Cmd.make`, `Cmd.Env.info_var`, `Arg.Conv`, `Arg.Completion`, `Arg.{path,file,dir}`, the `doc_envs` and `docv` parameters are used by the tests
+  exactly as `api/cmdliner.mli` declares them.
+
+## Output formats the snapshot tests compare byte for byte
+
+These are not spelled out in the manual; the snapshots depend on them. Doc strings are rendered with the documentation language of
+`doc/` (`$(b,x)` bold, `$(i,x)` / `$(docv)` underlined, `$(env)` and the other variables substituted) to ANSI text, never left raw.
+
+### Deprecation warnings (written to the error formatter before the term runs)
+The block starts with the name of the *main* (root) command followed by a colon and a space, e.g. `test_group: `, even when the warning is
+about a subcommand (a deprecated subcommand `camels` of `test_group` still gives `test_group: deprecated command camels: ...`).
+That prefix is printed once; every further warning goes on its own line, indented by the width of the prefix (`test_group: ` = 12 columns).
+When a warning wraps, its continuation lines are aligned under the first letter after `deprecated ` (prefix width + 11 columns), not
+under `deprecated`. A line is built from these pieces:
+
+- the word `deprecated` in yellow (`ESC[33m` … `ESC[m`), a space, then
+  - for the invoked command, when its `Cmd.info ~deprecated` is set: `command NAME: MSG`, with NAME in bold (`ESC[01m`).
+  - for an argument given on the command line whose `Arg.info ~deprecated` is set: `option N1 N2: MSG` (several option names if it was
+    given several times under different names, `options` when more than one) or `argument A1: MSG` (`arguments` when more than one), each name bold.
+  - for an environment variable that is defined in the environment and used because the argument was not given on the command line, and
+    whose `Cmd.Env.info ~deprecated` is set: `environment variable VAR: MSG`, VAR bold. If the option is on the command line, the option is reported,
+    not the variable.
+- MSG is the deprecation string rendered like a doc string. Inside an argument's message `$(env)` is its environment variable name and
+  `$(docv)` its docv; inside an environment variable's message `$(env)` is the variable name. Rendered text is word wrapped at 78 columns
+  like all other messages (spaces and newlines collapse to one space).
+- The order is: the command warning first, then the argument and environment warnings in the order the arguments were defined. All these
+  lines form one block (the continuation lines are aligned under the first line) and the block ends with a newline.
+
+### Completion protocol (`--__complete=TOKEN`)
+Output is `1\n` followed by directives. Text (item docs, messages) is the rendered ANSI text wrapped at 78 columns.
+
+- Order of the output: first the `Values` group (completions of an argument value), then the `Options` group, then the `Subcommands` group
+  (and the `message`, `dirs`, `files` and `restart` directives where they apply). Each group present is printed as `group`, its name, then its items.
+- `Values` appears when the token is in the position of an argument value: the value of an option (glued as `--opt=TOKEN`, or the token after an
+  option that takes a value, e.g. `--can-fly --__complete=`) or a positional argument. It lists the completions of that argument's converter
+  (`Arg.enum` and `Arg.bool` names that start with the token, or what an `Arg.Completion.make` function returns, unfiltered) in the order
+  produced; each item has an empty doc (a blank line). A converter without completion (e.g. `Arg.string`) produces no `Values` group.
+  If the converter's completion is `Arg.Completion.complete_restart`: when there is no `--` token before the completed token nothing is
+  output for the value (no group, no directive); after a `--` token the whole output is `1\nrestart\n`.
+- `Options` appears only when the token is empty or starts with `-`, no `--` token was seen, and the token is not the value of an option
+  (when completing an option's value only `Values` is printed). It lists, for each option with at least one name starting with the token,
+  one item per matching name, in the order of the names given to `Arg.info`, each with the doc of the option (a blank line if empty).
+  Options are ordered by the order in which their `Arg.info` values were created in the program; the standard options of the
+  command come after those: `--version` (doc `Show version information.`, only when the command has a version) then `--help` (doc
+  `Show this help in format FMT. The value FMT must be one of auto, pager, groff or plain. With auto, the format is pager or plain whenever the TERM env var is dumb or undefined.`, with FMT underlined and the three values and TERM bold).
+- `Subcommands` appears only for a command that has subcommands, when the token is the first argument after the command path (nothing
+  between the last command name and the token) and the token does not start with `--`. It lists the child commands whose name starts with the
+  token in the order they were given to `Cmd.group`, each with its doc (empty doc = blank line). It is printed even when no child matches:
+  for `birds --__complete=-` the output ends with `group\nSubcommands\n` (no items), while `birds --__complete=--` has no `Subcommands` group
+  and `birds --can-fly=true --__complete=` has none either (the token is not the first argument).
+- With `--` before the token and an argument value that has no completion, the output is just `1\n`.
+- The doc of an item is rendered ANSI text word wrapped at 78 columns, so it can span several lines (the `--help` doc takes three lines).
+
+
+### Usage line (written on the error formatter before every usage error message)
+A usage error prints two things: first one line `Usage: SYNOPSIS`, then the message line below (no `Try ... --help` line any more).
+SYNOPSIS is the command's synopsis as the man page SYNOPSIS builds it (same rules as 1.3.0, with the #203 fix: a required option is
+not in brackets), with exactly one addition: ` [--help]` is inserted **right after the command path**, before everything else. The
+man page SYNOPSIS itself does not get `[--help]`. The line is styled with the doc language and rendered like other messages:
+
+- `Usage: ` is plain text;
+- the command path (the names of the main command and of the subcommands down to the evaluated one, separated by single spaces) is
+  **one** bold span (`ESC[01m` … `ESC[m`), preceded by `(Deprecated) ` (plain) if that command is deprecated;
+- in `[--help]` the brackets are plain and `--help` is bold;
+- option names are bold, metavariables (docvs, `OPTION`, `COMMAND`) are underlined (`ESC[04m` … `ESC[m`); brackets, `=`, `…` and
+  spaces are plain.
+
+Example (bold written as *x*, underlined as _X_), for a tool `zoo` with a subcommand `feed` that has a required option `--kind` with
+docv `KIND`, an optional flag `--dry-run` and an optional positional `ANIMAL`:
+`Usage: *zoo feed* [*--help*] [*--dry-run*] *--kind*=_KIND_ [_OPTION_]… [_ANIMAL_]` (options sorted by name as in 1.3.0); for a group `zoo` whose own term takes no
+arguments: `Usage: *zoo* [*--help*] _COMMAND_ …` (`[_COMMAND_] …` when the group term has arguments). With styling off (e.g. `TERM=dumb`)
+the same text is printed without escape sequences: `Usage: zoo feed [--help] [--dry-run] --kind=KIND [OPTION]… [ANIMAL]`.
+
+### Error messages (written on the error formatter after the usage line)
+The message line starts with the main command's name, a colon and a space (e.g. `test_group: `). Names that 1.3.0 put in single quotes
+(option names, command names, argument values, alternatives) are now written in bold (`ESC[01m` … `ESC[m`) **without** quotes; metavariables
+(`COMMAND`, docvs of positional arguments) are underlined (`ESC[04m` … `ESC[m`). Exactly the key words shown in red (`ESC[31m` … `ESC[m`)
+below are red; nothing else is. When a message is longer than 78 columns it is word wrapped and continuation lines are indented by the width
+of the `NAME: ` prefix. Templates (bold parts written as *x*, underlined as _X_, red as [red: ...]):
+
+- `[red: unknown] option *-z*` (no hint, no final full stop)
+- `[red: unknown] option *--spe*. Did you mean *--speed*?` and `[red: unknown] command *bir*. Did you mean *birds*?`
+  (1.3.0 had `, did you mean ...?`; the hint is now a new sentence)
+- `[red: unknown] command *bla*. Must be one of *birds*, *camels*, *fishs*, *lookup* or *mammals*` (1.3.0 had `, must be ... .`;
+  now a new sentence, no final full stop)
+- `required _COMMAND_ name is [red: missing], must be one of *birds*, *camels*, *fishs*, *lookup* or *mammals*` (no final full stop)
+- `option *-k* [red: needs an argument]`
+- `[red: too many arguments], don't know what to do with *land*`
+- `required option *--req* is [red: missing]`
+- `required argument _RIGHT_ is [red: missing]` and `required arguments _R1_, _R2_, _R3_, _RIGHT_ are [red: missing]`
+
+### Default docv of the predefined converters
+When `Arg.info` has no `~docv`, the converter's docv is used (see `Arg.Conv.docv`). `Arg.bool` has docv `BOOL` (e.g. `--can-fly=BOOL`),
+`Arg.file` has docv `PATH` (e.g. synopsis `[PATH]…`), `Arg.enum` defaults to `ENUM`. `Arg.string` has none, so the 1.3.0 defaults stay:
+`VAL` for an option value and `ARG` for a positional argument.

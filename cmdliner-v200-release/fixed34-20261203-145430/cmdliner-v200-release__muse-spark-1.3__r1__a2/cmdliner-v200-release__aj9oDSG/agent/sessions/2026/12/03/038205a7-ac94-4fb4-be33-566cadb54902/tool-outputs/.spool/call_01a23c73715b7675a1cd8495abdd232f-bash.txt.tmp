@@ -1,0 +1,651 @@
+   val map : ('a -> 'b) -> 'a t -> 'b t
+   (** [map f t] is [app (const f) t]. *)
+@@ -190,24 +193,34 @@
+   val product : 'a t -> 'b t  -> ('a * 'b) t
+   (** [product t0 t1] is [app (app (map (fun x y -> (x, y)) t0) t1)] *)
+ 
+-  (** [let] operators. *)
++  val ( $ ) : ('a -> 'b) t -> 'a t -> 'b t
++  (** [f $ v] is {!app}[ f v]. *)
++
++  (** [let] operators.
++
++      See how to use them in the {{!page-cookbook.blueprints}blueprints}. *)
+   module Syntax : sig
+     val ( let+ ) : 'a t -> ('a -> 'b) -> 'b t
+     (** [( let+ )] is {!map}. *)
+ 
+     val ( and+ ) : 'a t -> 'b t -> ('a * 'b) t
+-    (** [( and* )] is {!product}. *)
++    (** [( and+ )] is {!product}. *)
+   end
+ 
+-  (** {1 Interacting with Cmdliner's evaluation} *)
++  (** {1 Interacting with {!Cmd.t} evaluation}
++
++      These special terms allow to interact with the
++      {{!Cmd.section-eval_low}low-level evaluation process} performed
++      on commands. *)
+ 
+   val term_result : ?usage:bool -> ('a, [`Msg of string]) result t -> 'a t
+-  (** [term_result ~usage t] evaluates to
++  (** [term_result] is such that:
+       {ul
+-      {- [`Ok v] if [t] evaluates to [Ok v]}
+-      {- [`Error `Term] with the error message [e] and usage shown according
+-         to [usage] (defaults to [false]), if [t] evaluates to
+-         [Error (`Msg e)].}}
++      {- [term_result ~usage (Ok v)] {{!Cmd.eval_value}evaluates}
++         to [Ok (`Ok v)].}
++      {- [term_result ~usage (Error (`Msg e))]
++         {{!Cmd.eval_value}evaluates} to [Error `Term] with the error message
++         [e] and usage shown according to [usage] (defaults to [false])}}
+ 
+       See also {!term_result'}. *)
+ 
+@@ -216,17 +229,17 @@
+       error case. *)
+ 
+   val cli_parse_result : ('a, [`Msg of string]) result t -> 'a t
+-  (** [cli_parse_result t] is a term that evaluates to:
++  (** [cli_parse_result] is such that:
+       {ul
+-      {- [`Ok v] if [t] evaluates to [Ok v].}
+-      {- [`Error `Parse] with the error message [e]
+-         if [t] evaluates to [Error (`Msg e)].}}
+-
++      {- [cli_parse_result (Ok v)] {{!Cmd.eval_value}evaluates}
++         [Ok (`Ok v)).}
++      {- [cli_parse_result (Error (`Msg e))]] {{!Cmd.eval_value}evaluates}
++         [Error `Parse].}}
+       See also {!cli_parse_result'}. *)
+ 
+   val cli_parse_result' : ('a, string) result t -> 'a t
+-  (** [cli_parse_result'] is like {!cli_parse_result} but with a [string]
+-      error case. *)
++  (** [cli_parse_result'] is like {!cli_parse_result} but with a
++      [string] error case. *)
+ 
+   val main_name : string t
+   (** [main_name] is a term that evaluates to the main command name;
+@@ -257,262 +270,22 @@
+       {- [`Help (format, name)], the evaluation fails and [Cmdliner] prints
+          a manpage in format [format]. If [name] is [None] this is the
+          the main command's manpage. If [name] is [Some c] this is
+-         the man page of the sub command [c] of the main command.}}
+-
+-      {b Note.} While not deprecated you are encouraged not use this API. *)
+-
+-  (** {1:deprecated Deprecated Term evaluation interface}
+-
+-      This interface is deprecated in favor of {!Cmdliner.Cmd}. Follow
+-      the compiler deprecation warning hints to transition. *)
+-
+-  (** {2:tinfo Term information}
+-
+-      Term information defines the name and man page of a term.
+-      For simple evaluation this is the name of the program and its
+-      man page. For multiple term evaluation, this is
+-      the name of a command and its man page. *)
+-
+-  [@@@alert "-deprecated"] (* Need to be able to mention them ! *)
+-
+-  type exit_info
+-  [@@ocaml.deprecated "Use Cmd.Exit.info instead."]
+-  (** The type for exit status information. *)
+-
+-  val exit_info : ?docs:string -> ?doc:string -> ?max:int -> int -> exit_info
+-  [@@ocaml.deprecated "Use Cmd.Exit.info instead."]
+-  (** [exit_info ~docs ~doc min ~max] describe the range of exit
+-      statuses from [min] to [max] (defaults to [min]). [doc] is the
+-      man page information for the statuses, defaults to ["undocumented"].
+-      [docs] is the title of the man page section in which the statuses
+-      will be listed, it defaults to {!Manpage.s_exit_status}.
+-
+-      In [doc] the {{!page-tool_man.doclang}documentation markup language}
+-      can be used with following variables:
+-      {ul
+-      {- [$(status)], the value of [min].}
+-      {- [$(status_max)], the value of [max].}
+-      {- The variables mentioned in {!val-info}}} *)
+-
+-  val default_exits : exit_info list
+-  [@@ocaml.deprecated
+-    "Use Cmd.Exit.defaults or Cmd.info's defaults ~exits value instead."]
+-  (** [default_exits] is information for exit status {!exit_status_success}
+-      added to {!default_error_exits}. *)
+-
+-  val default_error_exits : exit_info list
+-  [@@ocaml.deprecated "List.filter the Cmd.Exit.defaults value instead."]
+-  (** [default_error_exits] is information for exit statuses
+-      {!exit_status_cli_error} and {!exit_status_internal_error}. *)
+-
+-  type env_info
+-  [@@ocaml.deprecated "Use Cmd.Env.info instead."]
+-  (** The type for environment variable information. *)
+-
+-  val env_info : ?docs:string -> ?doc:string -> string -> env_info
+-  [@@ocaml.deprecated "Use Cmd.Env.info instead."]
+-  (** [env_info ~docs ~doc var] describes an environment variable
+-      [var]. [doc] is the man page information of the environment
+-      variable, defaults to ["undocumented"]. [docs] is the title of
+-      the man page section in which the environment variable will be
+-      listed, it defaults to {!Cmdliner.Manpage.s_environment}.
+-
+-      In [doc] the {{!page-tool_man.doclang}documentation markup language}
+-      can be used with following variables:
+-      {ul
+-      {- [$(env)], the value of [var].}
+-      {- The variables mentioned in {!val-info}}} *)
+-
+-  type info
+-  [@@ocaml.deprecated "Use Cmd.info instead."]
+-  (** The type for term information. *)
+-
+-  val info :
+-    ?man_xrefs:Manpage.xref list -> ?man:Manpage.block list ->
+-    ?envs:env_info list -> ?exits:exit_info list -> ?sdocs:string ->
+-    ?docs:string -> ?doc:string -> ?version:string -> string -> info
+-  [@@ocaml.deprecated "Use Cmd.info instead."]
+-  (** [info sdocs man docs doc version name] is a term information
+-      such that:
+-      {ul
+-      {- [name] is the name of the program or the command.}
+-      {- [version] is the version string of the program, ignored
+-         for commands.}
+-      {- [doc] is a one line description of the program or command used
+-         for the [NAME] section of the term's man page. For commands this
+-         description is also used in the list of commands of the main
+-         term's man page.}
+-      {- [docs], only for commands, the title of the section of the main
+-         term's man page where it should be listed (defaults to
+-         {!Manpage.s_commands}).}
+-      {- [sdocs] defines the title of the section in which the
+-         standard [--help] and [--version] arguments are listed
+-         (defaults to {!Manpage.s_options}).}
+-      {- [exits] is a list of exit statuses that the term evaluation
+-         may produce.}
+-      {- [envs] is a list of environment variables that influence
+-         the term's evaluation.}
+-      {- [man] is the text of the man page for the term.}
+-      {- [man_xrefs] are cross-references to other manual pages. These
+-         are used to generate a {!Manpage.s_see_also} section.}}
+-      [doc], [man], [envs] support the {{!page-tool_man.doclang}documentation
+-      markup language} in which the following variables are recognized:
+-      {ul
+-      {- [$(tname)] the term's name.}
+-      {- [$(mname)] the main term's name.}} *)
+-
+-  val name : info -> string
+-  [@@ocaml.deprecated "Use Cmd.name instead."]
+-  (** [name ti] is the name of the term information. *)
+-
+- (** {2:evaluation Evaluation} *)
+-
+-  type 'a result =
+-    [ `Ok of 'a | `Error of [`Parse | `Term | `Exn ] | `Version | `Help ]
+-  (** The type for evaluation results.
+-      {ul
+-      {- [`Ok v], the term evaluated successfully and [v] is the result.}
+-      {- [`Version], the version string of the main term was printed
+-       on the help formatter.}
+-      {- [`Help], man page about the term was printed on the help formatter.}
+-      {- [`Error `Parse], a command line parse error occurred and was
+-         reported on the error formatter.}
+-      {- [`Error `Term], a term evaluation error occurred and was reported
+-         on the error formatter (see {!Term.val-ret}').}
+-      {- [`Error `Exn], an exception [e] was caught and reported
+-         on the error formatter (see the [~catch] parameter of {!eval}).}} *)
+-
+-  val eval :
+-    ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool ->
+-    ?env:(string -> string option) -> ?argv:string array -> ('a t * info) ->
+-    'a result
+-  [@@ocaml.deprecated "Use Cmd.v and one of Cmd.eval* instead."]
+-  (** [eval help err catch argv (t,i)]  is the evaluation result
+-      of [t] with command line arguments [argv] (defaults to {!Sys.argv}).
+-
+-      If [catch] is [true] (default) uncaught exceptions
+-      are intercepted and their stack trace is written to the [err]
+-      formatter.
+-
+-      [help] is the formatter used to print help or version messages
+-      (defaults to {!Format.std_formatter}). [err] is the formatter
+-      used to print error messages (defaults to {!Format.err_formatter}).
+-
+-      [env] is used for environment variable lookup, the default
+-      uses {!Sys.getenv}. *)
+-
+-  val eval_choice :
+-    ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool ->
+-    ?env:(string -> string option) -> ?argv:string array ->
+-    'a t * info -> ('a t * info) list -> 'a result
+-  [@@ocaml.deprecated "Use Cmd.group and one of Cmd.eval* instead."]
+-  (** [eval_choice help err catch argv (t,i) choices] is like {!eval}
+-      except that if the first argument on the command line is not an option
+-      name it will look in [choices] for a term whose information has this
+-      name and evaluate it.
+-
+-      If the command name is unknown an error is reported. If the name
+-      is unspecified the "main" term [t] is evaluated. [i] defines the
+-      name and man page of the program. *)
+-
+-  val eval_peek_opts :
+-    ?version_opt:bool -> ?env:(string -> string option) ->
+-    ?argv:string array -> 'a t -> 'a option * 'a result
+-  [@@ocaml.deprecated "Use Cmd.eval_peek_opts instead."]
+-  (** [eval_peek_opts version_opt argv t] evaluates [t], a term made
+-      of optional arguments only, with the command line [argv]
+-      (defaults to {!Sys.argv}). In this evaluation, unknown optional
+-      arguments and positional arguments are ignored.
+-
+-      The evaluation returns a pair. The first component is
+-      the result of parsing the command line [argv] stripped from
+-      any help and version option if [version_opt] is [true] (defaults
+-      to [false]). It results in:
+-      {ul
+-      {- [Some _] if the command line would be parsed correctly given the
+-         {e partial} knowledge in [t].}
+-      {- [None] if a parse error would occur on the options of [t]}}
+-
+-      The second component is the result of parsing the command line
+-      [argv] without stripping the help and version options. It
+-      indicates what the evaluation would result in on [argv] given
+-      the partial knowledge in [t] (for example it would return
+-      [`Help] if there's a help option in [argv]). However in
+-      contrasts to {!eval} and {!eval_choice} no side effects like
+-      error reporting or help output occurs.
+-
+-      {b Note.} Positional arguments can't be peeked without the full
+-      specification of the command line: we can't tell apart a
+-      positional argument from the value of an unknown optional
+-      argument.  *)
+-
+-  (** {2:exits Turning evaluation results into exit codes}
++         the man page of the subcommand [c] of the main command.}} *)
+ 
+-      {b Note.} If you are using the following functions to handle
+-      the evaluation result of a term you should add {!default_exits} to
+-      the term's information {{!val-info}[~exits]} argument.
+-
+-      {b WARNING.} You should avoid status codes strictly greater than 125
+-      as those may be used by
+-      {{:https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html}
+-       some} shells. *)
+-
+-  val exit_status_success : int
+-  [@@ocaml.deprecated "Use Cmd.Exit.ok instead."]
+-  (** [exit_status_success] is 0, the exit status for success. *)
+-
+-  val exit_status_cli_error : int
+-  [@@ocaml.deprecated "Use Cmd.Exit.cli_error instead."]
+-  (** [exit_status_cli_error] is 124, an exit status for command line
+-      parsing errors. *)
+-
+-  val exit_status_internal_error : int
+-  [@@ocaml.deprecated "Use Cmd.Exit.internal_error instead."]
+-  (** [exit_status_internal_error] is 125, an exit status for unexpected
+-      internal errors. *)
+-
+-  val exit_status_of_result : ?term_err:int -> unit result -> int
+-  [@@ocaml.deprecated "Use Cmd.eval instead."]
+-  (** [exit_status_of_result ~term_err r] is an [exit(3)] status
+-      code determined from [r] as follows:
+-      {ul
+-      {- {!exit_status_success} if [r] is one of [`Ok ()], [`Version], [`Help]}
+-      {- [term_err] if [r] is [`Error `Term], [term_err] defaults to [1].}
+-      {- {!exit_status_cli_error} if [r] is [`Error `Parse]}
+-      {- {!exit_status_internal_error} if [r] is [`Error `Exn]}} *)
+-
+-  val exit_status_of_status_result : ?term_err:int -> int result -> int
+-  [@@ocaml.deprecated "Use Cmd.eval' instead."]
+-  (** [exit_status_of_status_result] is like {!exit_status_of_result}
+-      except for [`Ok n] where [n] is used as the status exit code. *)
+-
+-  val exit : ?term_err:int -> unit result -> unit
+-  [@@ocaml.deprecated "Use Stdlib.exit and Cmd.eval instead."]
+-  (** [exit ~term_err r] is
+-      [Stdlib.exit @@ exit_status_of_result ~term_err r] *)
+-
+-  val exit_status : ?term_err:int -> int result -> unit
+-  [@@ocaml.deprecated "Use Stdlib.exit and Cmd.eval' instead."]
+-  (** [exit_status ~term_err r] is
+-      [Stdlib.exit @@ exit_status_of_status_result ~term_err r] *)
+-
+-  (**/**)
+-  val pure : 'a -> 'a t
+-  [@@ocaml.deprecated "Use Term.const instead."]
+-  (** @deprecated use {!const} instead. *)
+-
+-  val man_format : Manpage.format t
+-  [@@ocaml.deprecated "Use Arg.man_format instead."]
+-  (** @deprecated Use {!Arg.man_format} instead. *)
+-  (**/**)
++  val env : (string -> string option) t
++  (** [env] is the [env] argument given to {{!Cmd.section-eval}command
++      evaluation functions}. If you need to refine the environment
++      lookup done by Cmdliner's machinery you should use this rather
++      than direct calls to {!Sys.getenv_opt}. *)
+ end
+ 
+ (** Commands.
+ 
+-    Command line syntaxes are implicitely defined by {!Term}s. A command
+-    value binds a syntax and its documentation to a command name.
++    Command line syntaxes are implicitely defined by {!Term.t}
++    values. A command value binds a term and its documentation to a
++    command name.
+ 
+-    A command can group a list of sub commands (and recursively). In this
++    A command can group a list of subcommands (and recursively). In this
+     case your tool defines a tree of commands, each with its own command
+     line syntax. The root of that tree is called the {e main command};
+     it represents your tool and its name. *)
+@@ -535,12 +308,16 @@
+         {{:https://www.gnu.org/software/bash/manual/html_node/Exit-Status.html}
+         some} shells. *)
+ 
++    (** {2:predefined Predefined codes}
++
++        These are documented by {!defaults}. *)
++
+     val ok : code
+     (** [ok] is [0], the exit status for success. *)
+ 
+     val some_error : code
+-    (** [some_error] is [123], an exit status for indisciminate errors
+-        reported on stderr. *)
++    (** [some_error] is [123], an exit status for indiscriminate errors
++        reported on [stderr]. *)
+ 
+     val cli_error : code
+     (** [cli_error] is [124], an exit status for command line parsing
+@@ -555,25 +332,28 @@
+     type info
+     (** The type for exit code information. *)
+ 
+-    val info : ?docs:string -> ?doc:string -> ?max:code -> code -> info
+-    (** [exit_info ~docs ~doc min ~max] describe the range of exit
+-      statuses from [min] to [max] (defaults to [min]). [doc] is the
+-      man page information for the statuses, defaults to ["undocumented"].
+-      [docs] is the title of the man page section in which the statuses
+-      will be listed, it defaults to {!Manpage.s_exit_status}.
+-
+-      In [doc] the {{!page-tool_man.doclang}documentation markup language}
+-      can be used with following variables:
+-      {ul
+-      {- [$(status)], the value of [min].}
+-      {- [$(status_max)], the value of [max].}
+-      {- The variables mentioned in the {!Cmd.val-info}}} *)
++    val info :
++      ?docs:Manpage.section_name -> ?doc:string -> ?max:code -> code -> info
++    (** [info ~docs ~doc min ~max] describe the range of exit
++        statuses from [min] to [max] (defaults to [min]).
++        {ul
++        {- [doc] is the man page information for the statuses,
++           defaults to ["undocumented"]. The
++           {{!page-tool_man.doclang}documentation markup language}
++           can be used with following variables:
++           {ul
++           {- [$(status)], the value of [min].}
++           {- [$(status_max)], the value of [max].}
++           {- The variables mentioned in the documentation of
++              {!Cmd.val-info}}}}
++        {- [docs] is the title of the man page section in which the statuses
++           will be listed, it defaults to {!Manpage.s_exit_status}.}} *)
+ 
+     val info_code : info -> code
+     (** [info_code i] is the minimal code of [i]. *)
+ 
+     val defaults : info list
+-    (** [defaults] are exit code information for {!ok}, {!some_error}
++    (** [defaults] are exit code information for {!ok}, {!some_error},
+         {!cli_error} and {!internal_error}. *)
+   end
+ 
+@@ -583,32 +363,41 @@
+     (** {1:envvars Environment variables} *)
+ 
+     type var = string
+-    (** The type for environment names. *)
++    (** The type for environment variable names. *)
+ 
+     (** {1:info Environment variable information} *)
+ 
+-    [@@@alert "-deprecated"]
+-    type info = Term.env_info (* because of Arg. *)
++    type info
+     (** The type for environment variable information. *)
+-    [@@@alert "+deprecated"]
+ 
+-    val info : ?deprecated:string -> ?docs:string -> ?doc:string -> var -> info
++    val info :
++      ?deprecated:string -> ?docs:Manpage.section_name -> ?doc:string -> var ->
++      info
+     (** [info ~docs ~doc var] describes an environment variable
+         [var] such that:
+         {ul
+         {- [doc] is the man page information of the environment
+-            variable, defaults to ["undocumented"].}
++            variable, defaults to ["See option $(opt)."].}
+         {- [docs] is the title of the man page section in which the environment
+           variable will be listed, it defaults to
+           {!Cmdliner.Manpage.s_environment}.}
+-        {- [deprecated], if specified the environment is deprecated and the
+-           string is a message output on standard error when the environment
+-           variable gets used to lookup the default value of an argument.}}
+-        In [doc] the {{!page-tool_man.doclang}documentation markup language}
+-        can be used with following variables:
++        {- [deprecated], if specified the environment variable is
++           deprecated.  Use of the variable warns on dep[stderr] This
++           message which should be a capitalized sentence is
++           preprended to [doc] and output on standard error when the
++           environment variable ends up being used.}}
++
++        In [doc] and [deprecated] the {{!page-tool_man.doclang}documentation
++        markup language} can be used with following variables:
++
+         {ul
++        {- [$(opt)], if any the option name of the argument the variable is
++           looked up for.}
+         {- [$(env)], the value of [var].}
+-        {- The variables mentioned in {!val-info}.}} *)
++        {- The variables mentioned in the doc string of {!Cmd.val-info}.}} *)
++
++    val info_var : info -> var
++    (** [info_var info] is the variable described by [info]. *)
+   end
+ 
+   type info
+@@ -617,17 +406,19 @@
+   val info :
+     ?deprecated:string -> ?man_xrefs:Manpage.xref list ->
+     ?man:Manpage.block list -> ?envs:Env.info list -> ?exits:Exit.info list ->
+-    ?sdocs:string -> ?docs:string -> ?doc:string -> ?version:string ->
+-    string -> info
++    ?sdocs:Manpage.section_name -> ?docs:Manpage.section_name -> ?doc:string ->
++    ?version:string -> string -> info
+   (** [info ?sdocs ?man ?docs ?doc ?version name] is a term information
+       such that:
+       {ul
+       {- [name] is the name of the command.}
+       {- [version] is the version string of the command line tool, this
+          is only relevant for the main command and ignored otherwise.}
+-      {- [deprecated], if specified the command is deprecated and the
+-         string is a message output on standard error when the command
+-         is used.}
++      {- [deprecated], if specified the command is deprecated. Use of the
++          variable warns on [stderr]. This
++          message which should be a capitalized sentence is
++          preprended to [doc] and output on standard error when the
++          environment variable ends up being used.}
+       {- [doc] is a one line description of the command used
+          for the [NAME] section of the command's man page and in command
+          group listings.}
+@@ -645,14 +436,21 @@
+       {- [man_xrefs] are cross-references to other manual pages. These
+          are used to generate a {!Manpage.s_see_also} section.}}
+ 
+-      [doc], [man], [envs] support the {{!page-tool_man.doclang}documentation
+-      markup language} in which the following variables are recognized:
++      [doc], [deprecated], [man], [envs], [exits] support the
++      {{!page-tool_man.doclang} documentation markup language} in which the
++      following variables are recognized:
++
+       {ul
+-      {- [$(tname)] the (term's) command's name.}
+-      {- [$(mname)] the main command name.}
+-      {- [$(iname)] the command invocation from main command to the
+-         command name.}}
+-  *)
++      {- [$(tool)] the main, topmost, command name.}
++      {- [$(cmd)] the command invocation from main command to the
++         command name.}
++      {- [$(cmd.name)] the command's name.}
++      {- [$(cmd.parent)] the command's parent or the main command if none.}}
++
++      Previously some of these names were refered to as [$(tname)],
++      [$(mname)] and [$(iname)], they still work but do not use them,
++      they are obscure. *)
++
+ 
+   (** {1:cmds Commands} *)
+ 
+@@ -660,22 +458,29 @@
+   (** The type for commands whose evaluation result in a value of
+       type ['a]. *)
+ 
+-  val v : info -> 'a Term.t -> 'a t
+-  (** [v i t] is a command with information [i] and command line syntax
++  val make : info -> 'a Term.t -> 'a t
++  (** [make i t] is a command with information [i] and command line syntax
+       parsed by [t]. *)
+ 
++  val v : info -> 'a Term.t -> 'a t
++  (** [v] is an old name for {!make} which should be preferred. *)
++
+   val group : ?default:'a Term.t -> info -> 'a t list -> 'a t
+   (** [group i ?default cmds] is a command with information [i] that
+-      groups sub commands [cmds]. [default] is the command line syntax
+-      to parse if no sub command is specified on the command line. If
+-      [default] is [None] (default), the tool errors when no sub
+-      command is specified. *)
++      groups subcommands [cmds]. [default] is the command line syntax
++      to parse if no subcommand is specified on the command line. If
++      [default] is [None] (default), the tool errors when no subcommand
++      is specified. *)
+ 
+   val name : 'a t -> string
+   (** [name c] is the name of [c]. *)
+ 
+   (** {1:eval Evaluation}
+ 
++      Read {!page-cookbook.cmds_which_eval} in the cookbook if you
++      struggle to choose between this menagerie of evaluation
++      functions.
++
+       These functions are meant to be composed with {!Stdlib.exit}.
+       The following exit codes may be returned by all these functions:
+       {ul
+@@ -686,7 +491,7 @@
+          a term error occurs.}}
+ 
+       These exit codes are described in {!Exit.defaults} which is the
+-      default value of the [?exits] argument of function {!val-info}. *)
++      default value of the [?exits] argument of the function {!val-info}. *)
+ 
+   val eval :
+     ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool ->
+@@ -727,7 +532,8 @@
+   (** {2:eval_low Low level evaluation}
+ 
+       This interface gives more information on command evaluation results
+-      and lets you choose how to map evaluation results to exit codes. *)
++      and lets you choose how to map evaluation results to exit codes.
++      All evaluation functions are wrappers around {!eval_value}. *)
+ 
+   type 'a eval_ok =
+   [ `Ok of 'a (** The term of the command evaluated to this value. *)
+@@ -741,10 +547,6 @@
+   | `Exn (** An uncaught exception occurred. *) ]
+   (** The type for erroring evaluation results. *)
+ 
+-  type 'a eval_exit =
+-  [ `Ok of 'a (** The term of the command evaluated to this value. *)
+-  | `Exit of Exit.code (** The evaluation wants to exit with this code. *) ]
+-
+   val eval_value :
+     ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool ->
+     ?env:(string -> string option) -> ?argv:string array -> 'a t ->
+@@ -758,25 +560,37 @@
+       {- [catch] if [true] (default) uncaught exceptions
+          are intercepted and their stack trace is written to the [err]
+          formatter}
+-      {- [help] is the formatter used to print help or version messages
+-         (defaults to {!Format.std_formatter})}
++      {- [help] is the formatter used to print help, version messages
++         or completions, (defaults to {!Format.std_formatter}). Note
++         that the completion protocol needs to output ['\n'] line ending,
++         if you are outputing to a channel make sure it is in binary
++         mode to avoid newline translation (this is done automatically
++         before completion when [help] is {!Format.std_formatter}).}
+       {- [err] is the formatter used to print error messages
+          (defaults to {!Format.err_formatter}).}} *)
+ 
++  type 'a eval_exit =
++  [ `Ok of 'a (** The term of the command evaluated to this value. *)
++  | `Exit of Exit.code (** The evaluation wants to exit with this code. *) ]
++  (** The type for evaluation exits. *)
++
+   val eval_value' :
+     ?help:Format.formatter -> ?err:Format.formatter -> ?catch:bool ->
+     ?env:(string -> string option) -> ?argv:string array -> ?term_err:int ->
+     'a t -> 'a eval_exit
+   (** [eval_value'] is like {!eval_value}, but if the command term
+-      does not evaluate, returns an exit code like the
+-      {{!eval}evaluation} function do (which can be {!Exit.ok} in case
+-      help or version was requested). *)
++      does not evaluate to [Ok (`Ok v)], returns an exit code like the
++      higher-level {{!val-eval}evaluation} functions do (which can be
++      {!Exit.ok} in case help or version was requested). *)
+ 
+   val eval_peek_opts :
+     ?version_opt:bool -> ?env:(string -> string option) ->
+     ?argv:string array -> 'a Term.t ->
+     'a option * ('a eval_ok, eval_error) result
+-  (** [eval_peek_opts version_opt argv t] evaluates [t], a term made
++  (** {b WARNING.} You are highly encouraged not to use this
++      function it may be removed in the future.
++
++      [eval_peek_opts version_opt argv t] evaluates [t], a term made
+       of optional arguments only, with the command line [argv]
+       (defaults to {!Sys.argv}). In this evaluation, unknown optional
+       arguments and positional arguments are ignored.
+@@ -801,7 +615,7 @@
+       {b Note.} Positional arguments can't be peeked without the full
+       specification of the command line: we can't tell apart a
+       positional argument from the value of an unknown optional
+-      argument.  *)
++      argument. *)
+ end
+ 
+ (** Terms for command line arguments.
+@@ -814,135 +628,273 @@
+     be specified during the {{!Arg.argterms}conversion} to a term. *)
+ module Arg : sig
+ 
+-(** {1:argconv Argument converters}
++  (** {1:argconv Argument converters} *)
+ 
+-    An argument converter transforms a string argument of the command
+-    line to an OCaml value. {{!converters}Predefined converters}
+-    are provided for many types of the standard library. *)
++  (** Argument completion.
+ 
+-  type 'a parser = string -> [ `Ok of 'a | `Error of string ]
+-  [@@ocaml.deprecated "Use Arg.conv or Arg.conv' instead."]
+-  (** The type for argument parsers.
++      This module provides a type to describe how positional and
++      optional argument values of {{!Arg.type-conv}argument
++      converters} can be completed. It defines which completion
++      directives from the {{!page-cli.completion_protocol}protocol}

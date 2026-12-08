@@ -1,0 +1,1226 @@
+diff -ru v1.3.0/doc/cli.mld v2.0.0/doc/cli.mld
+--- v1.3.0/doc/cli.mld	2026-11-14 11:19:16.947135900 +0530
++++ v2.0.0/doc/cli.mld	2026-11-14 11:19:19.037656900 +0530
+@@ -1,14 +1,19 @@
+ {0:cmdline Command line interface}
+ 
+-For tools evaluating a command without sub commands the most general
++This manual describes how your tool ends up interacting
++with shells when you use Cmdliner.
++
++{1:invocation Tool invocation}
++
++For tools evaluating a command without subcommands the most general
+ form of invocation is:
+ 
+-{[
++{v
+ tool [OPTION]… [ARG]…
+-]}
++v}
+ 
+-The tool automatically reponds to the [--help] option by printing the
+-help. If a version string is provided in the
++The tool automatically reponds to the [--help] option by printing
++{{!help}the help}. If a version string is provided in the
+ {{!Cmdliner.Cmd.val-info}command information}, it also automatically
+ responds to the [--version] option by printing this string on standard
+ output.
+@@ -17,22 +22,23 @@
+ {{!posargs}{e positional}}. Both can be freely interleaved but since
+ [Cmdliner] accepts many optional forms this may result in
+ ambiguities. The special {{!posargs} token [--]} can be used to
+-resolve them; anything that follows it is treated as a positional
++resolve them: anything that follows it is treated as a positional
+ argument.
+ 
+-Tools evaluating commands with sub commands have this form of invocation
++Tools evaluating commands with subcommands have this form of invocation
+ 
+-{[
++{v
+ tool [COMMAND]… [OPTION]… [ARG]…
+-]}
++v}
+ 
+ Commands automatically respond to the [--help] option by printing
+-their help. The sequence of [COMMAND] strings must be the first
++{{!help}their help}. The sequence of [COMMAND] strings must be the first
+ strings following the tool name – as soon as an optional argument is
+-seen the search for a sub command stops. Command names may be specified by
+-a prefixe as long as they are not ambiguous.
++seen the search for a subcommand stops.
++
++{1:args Arguments}
+ 
+-{1:optargs Optional arguments}
++{2:optargs Optional arguments}
+ 
+ An optional argument is specified on the command line by a {e name}
+ possibly followed by a {e value}.
+@@ -48,7 +54,7 @@
+ More than one name may refer to the same optional argument.  For
+ example in a given program the names [-q], [--quiet] and [--silent]
+ may all stand for the same boolean argument indicating the program to
+-be quiet.  Long names can be specified by any non ambiguous prefix.
++be quiet.
+ 
+ The value of an option can be specified in three different ways.
+ 
+@@ -74,7 +80,7 @@
+ {- [-vxf opt] will be parsed as [-v -x -fopt].}
+ {- [-fvx] will be parsed as [-f=vx].}}
+ 
+-{1:posargs Positional arguments}
++{2:posargs Positional arguments}
+ 
+ Positional arguments are tokens on the command line that are not
+ option names and are not the value of an optional argument. They are
+@@ -85,14 +91,28 @@
+ that follows the special token ["--"] on the command line is
+ considered to be a positional argument:
+ 
+-{[
+-tool --option -- we -are --all positional --argu=ments
+-]}
++{v
++tool --option -- but --now we -are --all positional --argu=ments
++v}
++
++{2:constraints Constraints on option names}
++
++Using the cmdliner library puts the following constraints on your
++command line interface:
++
++{ul
++{- The option names [--cmdliner] and [--__complete] are reserved by the
++   library.}
++{- The option name [--help], (and [--version] if you specify a version
++   string) is reserved by the library. Using it as a term or option
++   name may result in undefined behaviour.}
++{- Defining the same option or command name via two different
++   arguments or terms is illegal and raises [Invalid_argument].}}
+ 
+ {1:envlookup Environment variables}
+ 
+ Non-required command line arguments can be backed up by an environment
+-variable.  If the argument is absent from the command line and that
++variable.  If the argument is absent from the command line and
+ the environment variable is defined, its value is parsed using the
+ argument converter and defines the value of the argument.
+ 
+@@ -105,17 +125,360 @@
+ {- ["true"], ["yes"], ["y"] or ["1"] is [true].}
+ {- Any other string is an error.}}
+ 
+-Note that environment variables are not supported for {!Cmdliner.Arg.vflag} and
+-{!Cmdliner.Arg.vflag_all}.
++Note that environment variables are not supported for
++{!Cmdliner.Arg.vflag} and {!Cmdliner.Arg.vflag_all}.
++
++{1:help Help and man pages}
++
++Help and man pages are are generated when you call your tool or a subcommand
++with [--help]. By default, if the [TERM] environment variable
++is not [dumb] or unset, the tool tries to {{!paging}page} the manual
++so that you can directly search it. Otherwise it outputs the manual
++as plain text.
++
++Alternative help formats can be specified with the optional argument
++of [--help], see your own [tool --help] for more information.
++
++{@sh[
++tool --help
++tool cmd --help
++tool --help=groff > tool.1
++]}
++
++{2:paging Paging}
++
++The pager is selected by looking up, in order:
++
++{ol
++{- The [MANPAGER] variable.}
++{- The [PAGER] variable.}
++{- The tool [less].}
++{- The tool [more].}}
++
++Regardless of the pager, it is invoked with [LESS=FRX] set in the
++environment unless, the [LESS] environment variable is set in your
++environment.
++
++{2:install_tool_manpages Install}
++
++The manpages of a tool and its subcommands can be installed to a root
++[man] directory [$MANDIR] by invoking:
++
++{@shell[
++cmdliner install tool-manpages thetool $MANDIR
++]}
+ 
+-{1:reserved Reserved option names}
++This looks up [thetool] in the [PATH]. Use an explicit file path like
++[./thetool] to directly specify an executable.
+ 
+-Using the cmdliner library puts the following constraints o
++If you are also {{!install_tool_completion}installing completions}
++rather use the [install tool-support] command, see this
++{{!page-cookbook.tip_tool_support}cookbook tip} which also has
++instructions on how to install if you are using [opam].
++
++{1:cli_completion Command line completion}
++
++Cmdliner programs automatically get support for shell command line
++completion.
++
++The completion process happens via a {{!completion_protocol}protocol}
++which is interpreted by generic shell completion scripts that are
++installed by the library. For now the [zsh] and [bash] shells are
++supported.
++
++Tool developers can easily {{!install_tool_completion}install}
++completion definitions that invoke these completion scripts. Tool
++end-users need to {{!user_configuration}make sure} these definitions are
++looked up by their shell.
++
++{2:user_configuration End-user configuration}
++
++If you are the user of a cmdliner based tool, the following
++shell-dependent steps need to be performed in order to benefit from
++command line completion.
++
++{3:user_zsh For [zsh]}
++
++The [FPATH] environment variable must be setup to include the
++directory where the generic cmdliner completion function is
++{{!install_completion} installed} {b before} properly initializing the
++completion system.
++
++For example, {{:https://github.com/ocaml/opam/issues/6427}for now}, if
++you are using [opam]. You should add something like this to your
++[.zshrc]:
++
++{@sh[
++FPATH="$(opam var share)/zsh/site-functions:${FPATH}"
++autoload -Uz compinit
++compinit -u
++]}
++
++Also make sure this {b happens before} [opam]'s [zsh] init script
++inclusion, see {{:https://github.com/ocaml/opam/issues/6428}this
++issue}. Note that these instruction do not react dynamically
++to [opam] switches changes so you may see odd completion behaviours
++when you do so, see this {{:https://github.com/ocaml/opam/issues/6427}this
++opam issue}.
++
++After this, to test everything is right, check that the [_cmdliner_generic]
++function can be looked by invoking it (this will result in an error).
++
++{@sh[
++> autoload _cmdliner_generic
++> _cmdliner_generic
++_cmdliner_generic:1: words: assignment to invalid subscript range
++]}
++
++If the function cannnot be found make sure the [cmdliner] library is
++installed, that the generic scripts were
++{{!install_generic_completion}installed} and that the
++[_cmdliner_generic] file can be found in one of the directories
++mentioned in the [FPATH] variable.
++
++With this setup, if you are using a cmdliner based tool named
++[thetool] that did not {{!install_tool_completion}install} a completion
++definition. You can always do it yourself by invoking:
++
++{@sh[
++autoload _cmdliner_generic
++compdef _cmdliner_generic thetool
++]}
++
++{3:user_bash For [bash]}
++
++These instructions assume that you have
++{{:https://repology.org/project/bash-completion/versions}[bash-completion]}
++installed and setup in some way in your [.bashrc].
++
++The [XDG_DATA_DIRS] environment variable must be setup to include the
++[share] directory where the generic cmdliner completion function is
++{{!install_completion}installed}.
++
++For example, {{:https://github.com/ocaml/opam/issues/6427}for now}, if
++you are using [opam]. You should add something like this to your
++[.bashrc]:
++{@sh[
++XDG_DATA_DIRS="$(opam var share):${XDG_DATA_DIRS}"
++]}
++
++Note that these instruction do not react dynamically to [opam]
++switches changes so you may see odd completion behaviours when you do
++so, see this {{:https://github.com/ocaml/opam/issues/6427}this opam
++issue}.
++
++After this, to test everything is right, check that the [_cmdliner_generic]
++function can be looked up:
++
++{@sh[
++> _completion_loader _cmdliner_generic
++> declare -F _cmdliner_generic &>/dev/null && echo "Found" || echo "Not found"
++Found!
++]}
++
++If the function cannot be found make sure the [cmdliner] library is
++installed, that the generic scripts were
++{{!install_generic_completion}installed} and that the
++[_cmdliner_generic] file can be looked up by [_completion_loader].
++
++With this setup, if you are using a cmdliner based tool named
++[thetool] that did not {{!install_tool_completion}install} a completion
++definition. You can always do it yourself by invoking:
++
++{@sh[
++_completion_loader _cmdliner_generic
++complete -F _cmdliner_generic thetool
++]}
++
++{b Note.} {{:https://github.com/scop/bash-completion/commit/9efc596735c4509001178f0cf28e02f66d1f7703}It seems} [_completion_loader] was deprecated in
++bash-completion [2.12] in favour of [_comp_load] but many distributions
++are on [< 2.12] and in [2.12] [_completion_loader] simply calls
++[_comp_load].
++
++{2:install_completion Install}
++
++Completion scripts need to be installed in subdirectories of a
++{{:https://refspecs.linuxfoundation.org/FHS_3.0/fhs/ch04s11.html}[share]}
++directory which we denote by the [$SHAREDIR] variable below. In a
++package installation script this variable is typically defined by:
++
++{@sh[
++SHAREDIR="$DESTDIR/$PREFIX/share"
++]}
++
++The final destination directory in [share] depends on the shell:
+ 
+ {ul
+-{- The option name [--cmdliner] is reserved by the library.}
+-{- The option name [--help], (and [--version] if you specify a version
+-   string) is reserved by the library. Using it as a term or option
+-   name may result in undefined behaviour.}
+-{- Defining the same option or command name via two different
+-   arguments or terms is illegal and raises [Invalid_argument].}}
++{- For [zsh] it is [$SHAREDIR/zsh/site-functions]}
++{- For [bash] it is [$SHAREDIR/bash-completion/completions]}}
++
++If that is unsatisfying you can output the completion scripts directly
++where you want with the [cmdliner generic-completion] and
++[cmdliner tool-completion] commands.
++
++{3:install_generic_completion Generic completion scripts}
++
++The generic completion scripts must be installed by the
++[cmdliner] library. They should not be part of your tool install.  If
++they are not installed you can inspect and install them with the
++following invocations, invoke with [--help] for more information.
++
++{@sh[
++cmdliner generic-completion zsh   # Output generic zsh script on stdout
++cmdliner install generic-completion $SHAREDIR             # All shells
++cmdliner install generic-completion --shell zsh $SHAREDIR # Only zsh
++]}
++
++Directories are created as needed. Use option [--dry-run] to see which
++paths would be written by an [install] invocation.
++
++{3:install_tool_completion Tool completion scripts}
++
++If your tool named [thetool] uses Cmdliner you should install completion
++definitions for them. They rely on the {{!install_generic_completion}generic
++scripts} to be installed. These tool specific scripts can be inspected
++and installed via these invocations:
++
++{@sh[
++cmdliner tool-completion zsh thetool  # Output tool zsh script on stdout.
++cmdliner install tool-completion thetool $SHAREDIR             # All shells
++cmdliner install tool-completion --shell zsh thetool $SHAREDIR # Only zsh
++]}
++
++Directories are created as needed. Use option [--dry-run] to see which
++paths would be written by an [install] invocation.
++
++If you are also {{!install_tool_manpages}installing manpages} rather
++use the [install tool-support] command, see this
++{{!page-cookbook.tip_tool_support}cookbook tip} which also has
++instructions on how to install if you are using [opam].
++
++{2:completion_protocol Completion protocol}
++
++There is no standard that allows tools and shells to interact to
++perform shell command line completion. Completion is supposed to
++happen through idiosyncratic, ad-hoc, obscure and brain damaging
++shell-specific completion scripts.
++
++To alleviate this, Cmdliner defines one generic script per shell and
++interacts with it using the protocol described below. The protocol can
++be used to implement generic completion scripts for other shells. The
++protocol is versioned but can change even between minor versions of
++Cmdliner. Generic scripts for popular shells can be inspected via
++the [cmdliner generic-completion] command.
++
++The protocol betwen the shell completion {e script} and a
++cmdliner based {e tool} is as follows:
++
++{ol
++{- When completion is requested the script invokes the tool with a
++   modified command line:
++   {ul
++   {- The first argument to the tool ([Sys.argv.(1)]) must be the
++       option [--__complete].}
++   {- The (possibly empty) argument [ARG] on which the completion is
++      requested must be replaced by {e exactly} [--__complete=ARG]. Note
++      that this can happen after the [--] token, this is the reason
++      why we have an explicit [--__complete] argument in [Sys.argv.(1)]:
++      it indicates the command line parser must operate in a special mode.}}}
++{- The tool responds by writing on standard output a list of
++   completion directives which match the [completions] rule of the grammar
++   given below.}
++{- The script interprets the completion directives according
++   to the given semantics below so that the shell can display the
++   completions. The script is free to ignore directives
++   or data that it is unable to present.}}
++
++The following ABNF grammar is described using the notations of
++{{:https://www.rfc-editor.org/rfc/rfc5234}RFC 5234} and
++{{:https://www.rfc-editor.org/rfc/rfc7405}RFC 7405}. A few constraints
++are not expressed by the grammar:
++
++{ul
++{- Except in the [completion] rule, the byte stream may contain ANSI escape
++   sequences introduced by the byte [0x1B].}
++{- After stripping the ANSI escape sequences, the resulting byte stream must
++   be valid UTF-8 text.}}
++
++{@abnf[
++completions = version nl directives
++version = "1"
++directives = *(directive nl)
++directive = message / group / %s"files" / %s"dirs" / %"restart"
++message = %s"message" nl text nl %s"message-end"
++group = %s"group" nl group_name nl *item
++group_name = *pchar
++item = %s"item" nl completion nl item_doc nl %s"item-end"
++completion = *pchar
++item_doc = text
++text = *(pchar / nl)
++nl = %0A
++pchar = %20-%7E / %8A-%FF
++]}
++
++The semantics of directives is as follows:
++
++{ul
++{- A [message] directive defines a message to be reported to the user.
++   It is multi-line ANSI styled text which cannot have a line that is
++   exactly made of the text [message-end] as it is used to signal the
++   end of the message. Messages should be reported in the order they
++   are received.}
++{- A [group] directive defines an informational [group_name] followed
++   by a possibly empty list of completion items that are part of the
++   group. An item provides a [completion] value, this is a string that
++   defines what the requested [ARG] value can be replaced with. It is
++   followed by an [item_doc], multi-line ANSI styled text which cannot
++   have a line that is exactly made of the text [item-end] as it is
++   used to signal the end of the item.}
++{- A [file] directive indicates that the script should add existing
++   files staring with [ARG] to completion values.}
++{- A [dir] directive indicates that the script should add existing
++   directories starting with [ARG] to completion values.}
++{- A [restart] directive indicates that the script should restart
++   shell completion as if the command line was starting after the leftmost
++   [--] disambiguation token. The directive never gets emited if
++   there is no [--] on the command line.}}
++
++You can easily inspect the completions of any cmdliner based tool by
++invoking it like the protocol suggests. For example for the [cmdliner]
++tool itself:
++
++{@shell[
++cmdliner --__complete --__complete=
++]}
++
++{1:error_message_styling Error message ANSI styling}
++
++Since Cmdliner 2.0 error messages printed on [stderr] use styled text
++with ANSI escapes unless one of the following conditions is met:
++
++{ul
++{- The [NO_COLOR] environment variable is set and different
++   from the empty string. Yes, even if you have [NO_COLOR=false], that's
++   what the particularly dumb {:https://no-color.org} standard says.}
++{- The [TERM] environment variable is [dumb].}
++{- The [TERM] environment variable is unset and {!Sys.backend_type} is
++   not [Other "js_of_ocaml"]. Yes, browser consoles support
++   ANSI escapes. Yes, you can run Cmdliner in your browser.}}
++
++{1:legacy_prefix_specification Legacy prefix specification}
++
++Before Cmdliner 2.0, command names, long option names and
++{!Cmdliner.Arg.enum} values could be specified by a prefix as long as
++the prefix was not ambiguous.
++
++This turned out to be a mistake. It makes the user experience of the
++tool unstable as it evolves: former user established shortcuts or
++invocations in scripts may be broken by new command, option and
++enumerant additions.
++
++Therefore this behaviour was unconditionally removed in Cmdliner
++2.0. If you happen to have scripts that rely on it, you can invoke
++them with [CMDLINER_LEGACY_PREFIXES=true] set in the environment to
++recover the old behaviour. {b However the scripts should be fixed: this
++escape hatch will be removed in the future.}
++
++The [CMDLINER_LEGACY_PREFIX=true] escape hatch should not be used for
++interactive tool interaction. In particular the behaviour of Cmdliner
++completion support under this setting is undefined.
+Only in v2.0.0/doc: cookbook.mld
+diff -ru v1.3.0/doc/examples.mld v2.0.0/doc/examples.mld
+--- v1.3.0/doc/examples.mld	2026-11-14 11:19:16.947135900 +0530
++++ v2.0.0/doc/examples.mld	2026-11-14 11:19:19.039971900 +0530
+@@ -1,9 +1,10 @@
+ {0 Examples}
+ 
+ The examples are self-contained, cut and paste them in a file to play
+-with them.
++with them. See also the suggested {{!page-cookbook.tip_src_structure}source
++code structure} and program {{!page-cookbook.blueprints}blueprints}.
+ 
+-{1:exrm A [rm] command}
++{1:example_rm A [rm] command}
+ 
+ We define the command line interface of an [rm] command with the
+ synopsis:
+@@ -25,20 +26,21 @@
+ value. If there is no occurrence the last value of the default list
+ [[Always]] is taken. This means the default prompt behaviour is [Always].
+ 
+-{[
++{@ocaml name=example_rm.ml[
+ (* Implementation of the command, we just print the args. *)
+ 
+ type prompt = Always | Once | Never
+ let prompt_str = function
+ | Always -> "always" | Once -> "once" | Never -> "never"
+ 
+-let rm prompt recurse files =
++let rm ~prompt ~recurse files =
+   Printf.printf "prompt = %s\nrecurse = %B\nfiles = %s\n"
+     (prompt_str prompt) recurse (String.concat ", " files)
+ 
+ (* Command line interface *)
+ 
+ open Cmdliner
++open Cmdliner.Term.Syntax
+ 
+ let files = Arg.(non_empty & pos_all file [] & info [] ~docv:"FILE")
+ let prompt =
+@@ -63,32 +65,34 @@
+   let doc = "Remove directories and their contents recursively." in
+   Arg.(value & flag & info ["r"; "R"; "recursive"] ~doc)
+ 
+-let cmd =
++let rm_cmd =
+   let doc = "Remove files or directories" in
+   let man = [
+     `S Manpage.s_description;
+-    `P "$(tname) removes each specified $(i,FILE). By default it does not
++    `P "$(cmd) removes each specified $(i,FILE). By default it does not
+         remove directories, to also remove them and their contents, use the
+         option $(b,--recursive) ($(b,-r) or $(b,-R)).";
+     `P "To remove a file whose name starts with a $(b,-), for example
+         $(b,-foo), use one of these commands:";
+-    `Pre "$(mname) $(b,-- -foo)"; `Noblank;
+-    `Pre "$(mname) $(b,./-foo)";
+-    `P "$(tname) removes symbolic links, not the files referenced by the
++    `Pre "$(cmd) $(b,-- -foo)"; `Noblank;
++    `Pre "$(cmd) $(b,./-foo)";
++    `P "$(cmd.name) removes symbolic links, not the files referenced by the
+         links.";
+     `S Manpage.s_bugs; `P "Report bugs to <bugs@example.org>.";
+     `S Manpage.s_see_also; `P "$(b,rmdir)(1), $(b,unlink)(2)" ]
+   in
+-  let info = Cmd.info "rm" ~version:"%%VERSION%%" ~doc ~man in
+-  Cmd.v info Term.(const rm $ prompt $ recursive $ files)
++  Cmd.make (Cmd.info "rm" ~version:"%%VERSION%%" ~doc ~man) @@
++  let+ prompt and+ recursive and+ files in
++  rm ~prompt ~recurse:recursive files
+ 
+-let main () = exit (Cmd.eval cmd)
+-let () = main ()
++let main () = Cmd.eval rm_cmd
++let () = if !Sys.interactive then () else exit (main ())
+ ]}
+ 
+-{1:excp A [cp] command}
++{1:example_cp A [cp] command}
+ 
+ We define the command line interface of a [cp] command with the synopsis:
++
+ {v
+ cp [OPTION]… SOURCE… DEST
+ v}
+@@ -97,16 +101,16 @@
+ [SOURCE]. This constraint is too complex to be expressed by the
+ combinators of {!Cmdliner.Arg}.
+ 
+-Hence we just give [DEST] the {!Cmdliner.Arg.string} type and verify the
+-constraint at the beginning of the implementation of [cp]. If the
++Hence we just give [DEST] the {!Cmdliner.Arg.string} type and verify
++the constraint at the beginning of the implementation of [cp]. If the
+ constraint is unsatisfied we return an [`Error] result. By using
+-{!Cmdliner.Term.val-ret} on the lifted result [cp_t] of [cp],
+-[Cmdliner] handles the error reporting.
++{!Cmdliner.Term.val-ret} on the command's term for [cp], [Cmdliner]
++handles the error reporting.
+ 
+-{[
++{@ocaml name=example_cp.ml[
+ (* Implementation, we check the dest argument and print the args *)
+ 
+-let cp verbose recurse force srcs dest =
++let cp ~verbose ~recurse ~force srcs dest =
+   let many = List.length srcs > 1 in
+   if many && (not (Sys.file_exists dest) || not (Sys.is_directory dest))
+   then `Error (false, dest ^ ": not a directory") else
+@@ -117,6 +121,7 @@
+ (* Command line interface *)
+ 
+ open Cmdliner
++open Cmdliner.Term.Syntax
+ 
+ let verbose =
+   let doc = "Print file names as they are copied." in
+@@ -140,24 +145,25 @@
+   let docv = "DEST" in
+   Arg.(required & pos ~rev:true 0 (some string) None & info [] ~docv ~doc)
+ 
+-let cmd =
++let cp_cmd =
+   let doc = "Copy files" in
+   let man_xrefs =
+-    [ `Tool "mv"; `Tool "scp"; `Page ("umask", 2); `Page ("symlink", 7) ]
++    [`Tool "mv"; `Tool "scp"; `Page ("umask", 2); `Page ("symlink", 7)]
+   in
+-  let man =
+-    [ `S Manpage.s_bugs;
+-      `P "Email them to <bugs@example.org>."; ]
++  let man = [
++    `S Manpage.s_bugs;
++    `P "Email them to <bugs@example.org>."; ]
+   in
+-  let info = Cmd.info "cp" ~version:"%%VERSION%%" ~doc ~man ~man_xrefs in
+-  Cmd.v info Term.(ret (const cp $ verbose $ recurse $ force $ srcs $ dest))
+-
++  Cmd.make (Cmd.info "cp" ~version:"%%VERSION%%" ~doc ~man ~man_xrefs) @@
++  Term.ret @@
++  let+ verbose and+ recurse and+ force and+ srcs and+ dest in
++  cp ~verbose ~recurse ~force srcs dest
+ 
+-let main () = exit (Cmd.eval cmd)
+-let () = main ()
++let main () = Cmd.eval cp_cmd
++let () = if !Sys.interactive then () else exit (main ())
+ ]}
+ 
+-{1:extail A [tail] command}
++{1:example_tail A [tail] command}
+ 
+ We define the command line interface of a [tail] command with the
+ synopsis:
+@@ -180,7 +186,7 @@
+ the command line, to [Some Descriptor] if present but without a value
+ and to [Some v] if present with a value [v] specified.
+ 
+-{[
++{@ocaml name=example_tail.ml[
+ (* Implementation of the command, we just print the args. *)
+ 
+ type loc = bool * int
+@@ -193,7 +199,7 @@
+ let follow_str = function Name -> "name" | Descriptor -> "descriptor"
+ let verb_str = function Verbose -> "verbose" | Quiet -> "quiet"
+ 
+-let tail lines follow verb pid files =
++let tail ~lines ~follow ~verb ~pid files =
+   Printf.printf
+     "lines = %s\nfollow = %s\nverb = %s\npid = %s\nfiles = %s\n"
+     (loc_str lines) (opt_str follow_str follow) (verb_str verb)
+@@ -202,17 +208,18 @@
+ (* Command line interface *)
+ 
+ open Cmdliner
++open Cmdliner.Term.Syntax
+ 
+ let loc_arg =
+-  let parse s =
++  let parser s =
+     try
+       if s <> "" && s.[0] <> '+'
+       then Ok (true, int_of_string s)
+       else Ok (false, int_of_string (String.sub s 1 (String.length s - 1)))
+-    with Failure _ -> Error (`Msg "unable to parse integer")
++    with Failure _ -> Error "unable to parse integer"
+   in
+-  let print ppf p = Format.fprintf ppf "%s" (loc_str p) in
+-  Arg.conv ~docv:"N" (parse, print)
++  let pp ppf p = Format.fprintf ppf "%s" (loc_str p) in
++  Arg.Conv.make ~docv:"N" ~parser ~pp ()
+ 
+ let lines =
+   let doc = "Output the last $(docv) lines or use $(i,+)$(docv) to start \
+@@ -246,27 +253,27 @@
+ 
+ let files = Arg.(value & (pos_all non_dir_file []) & info [] ~docv:"FILE")
+ 
+-let cmd =
++let tail_cmd =
+   let doc = "Display the last part of a file" in
+   let man = [
+     `S Manpage.s_description;
+-    `P "$(tname) prints the last lines of each $(i,FILE) to standard output. If
+-        no file is specified reads standard input. The number of printed
++    `P "$(cmd) prints the last lines of each $(i,FILE) to standard output.
++        If no file is specified reads standard input. The number of printed
+         lines can be  specified with the $(b,-n) option.";
+     `S Manpage.s_bugs;
+     `P "Report them to <bugs@example.org>.";
+     `S Manpage.s_see_also;
+     `P "$(b,cat)(1), $(b,head)(1)" ]
+   in
+-  let info = Cmd.info "tail" ~version:"%%VERSION%%" ~doc ~man in
+-  Cmd.v info Term.(const tail $ lines $ follow $ verb $ pid $ files)
+-
++  Cmd.make (Cmd.info "tail" ~version:"%%VERSION%%" ~doc ~man) @@
++  let+ lines and+ follow and+ verb and+ pid and+ files in
++  tail ~lines ~follow ~verb ~pid files
+ 
+-let main () = exit (Cmd.eval cmd)
+-let () = main ()
++let main () = Cmd.eval tail_cmd
++let () = if !Sys.interactive then () else exit (main ())
+ ]}
+ 
+-{1:exdarcs A [darcs] command}
++{1:example_darcs A [darcs] command}
+ 
+ We define the command line interface of a [darcs] command with the
+ synopsis:
+@@ -280,10 +287,8 @@
+ command we gather them in a record of type [copts]. By lifting the
+ record constructor [copts] into the term [copts_t] we now have a term
+ that we can pass to the commands to stand for an argument of type
+-[copts]. These options are documented in a section called [COMMON
+-OPTIONS], since we also want to put [--help] and [--version] in this
+-section, the term information of commands makes a judicious use of the
+-[sdocs] parameter of {!Cmdliner.Term.val-info}.
++[copts]. These options are documented in the section
++{!Cmdliner.Manpage.s_common_options}.
+ 
+ The [help] command shows help about commands or other topics. The help
+ shown for commands is generated by [Cmdliner] by making an appropriate
+@@ -291,9 +296,9 @@
+ 
+ If the program is invoked without a command we just want to show the
+ help of the program as printed by [Cmdliner] with [--help]. This is
+-done by the [default_cmd] term.
++done by the [default] term.
+ 
+-{[
++{@ocaml name=example_darcs.ml[
+ (* Implementations, just print the args. *)
+ 
+ type verb = Normal | Quiet | Verbose
+@@ -321,16 +326,18 @@
+ | None -> `Help (`Pager, None) (* help about the program. *)
+ | Some topic ->
+     let topics = "topics" :: "patterns" :: "environment" :: cmds in
+-    let conv, _ = Cmdliner.Arg.enum (List.rev_map (fun s -> (s, s)) topics) in
+-    match conv topic with
+-    | `Error e -> `Error (false, e)
+-    | `Ok t when t = "topics" -> List.iter print_endline topics; `Ok ()
+-    | `Ok t when List.mem t cmds -> `Help (man_format, Some t)
+-    | `Ok t ->
++    let conv = Cmdliner.Arg.enum (List.rev_map (fun s -> (s, s)) topics) in
++    let parse = Cmdliner.Arg.Conv.parser conv in
++    match parse topic with
++    | Error e -> `Error (false, e)
++    | Ok t when t = "topics" -> List.iter print_endline topics; `Ok ()
++    | Ok t when List.mem t cmds -> `Help (man_format, Some t)
++    | Ok t ->
+         let page = (topic, 7, "", "", ""), [`S topic; `P "Say something";] in
+         `Ok (Cmdliner.Manpage.print man_format Format.std_formatter page)
+ 
+ open Cmdliner
++open Cmdliner.Term.Syntax
+ 
+ (* Help sections common to all commands *)
+ 
+@@ -338,9 +345,9 @@
+  `S Manpage.s_common_options;
+  `P "These options are common to all commands.";
+  `S "MORE HELP";
+- `P "Use $(mname) $(i,COMMAND) --help for help on a single command.";`Noblank;
+- `P "Use $(mname) $(b,help patterns) for help on patch matching."; `Noblank;
+- `P "Use $(mname) $(b,help environment) for help on environment variables.";
++ `P "Use $(tool) $(i,COMMAND) --help for help on a single command.";`Noblank;
++ `P "Use $(tool) $(b,help patterns) for help on patch matching."; `Noblank;
++ `P "Use $(tool) $(b,help environment) for help on environment variables.";
+  `S Manpage.s_bugs; `P "Check bug reports at http://bugs.example.org.";]
+ 
+ (* Options common to all commands *)
+@@ -360,7 +367,7 @@
+     Arg.(last & vflag_all [Normal] [quiet; verbose])
+   in
+   let prehook =
+-    let doc = "Specify command to run before this $(mname) command." in
++    let doc = "Specify command to run before this $(tool) command." in
+     Arg.(value & opt (some string) None & info ["prehook"] ~docs ~doc)
+   in
+   Term.(const copts $ debug $ verb $ prehook)
+@@ -382,8 +389,9 @@
+        existing files and subdirectories become …";
+     `Blocks help_secs; ]
+   in
+-  let info = Cmd.info "initialize" ~doc ~sdocs ~man in
+-  Cmd.v info Term.(const initialize $ copts_t $ repodir)
++  Cmd.make (Cmd.info "initialize" ~doc ~sdocs ~man) @@
++  let+ copts_t and+ repodir in
++  initialize copts_t repodir
+ 
+ let record_cmd =
+   let pname =
+@@ -409,12 +417,12 @@
+   let man =
+     [`S Manpage.s_description;
+      `P "Creates a patch from changes in the working tree. If you specify
+-         a set of files …";
++         a set of files…";
+      `Blocks help_secs; ]
+   in
+-  let info = Cmd.info "record" ~doc ~sdocs ~man in
+-  Cmd.v info
+-    Term.(const record $ copts_t $ pname $ author $ all $ ask_deps $ files)
++  Cmd.make (Cmd.info "record" ~doc ~sdocs ~man) @@
++  let+ copts_t and+ pname and+ author and+ all and+ ask_deps and+ files in
++  record copts_t pname author all ask_deps files
+ 
+ let help_cmd =
+   let topic =
+@@ -427,10 +435,11 @@
+      `P "Prints help about darcs commands and other subjects…";
+      `Blocks help_secs; ]
+   in
+-  let info = Cmd.info "help" ~doc ~man in
+-  Cmd.v info
+-    Term.(ret (const help $ copts_t $ Arg.man_format $ Term.choice_names $
+-               topic))
++  Cmd.make (Cmd.info "help" ~doc ~man) @@
++  Term.ret @@
++  let+ copts_t and+ man_format = Arg.man_format
++  and+ choice_names = Term.choice_names and+ topic in
++  help copts_t man_format choice_names topic
+ 
+ let main_cmd =
+   let doc = "a revision control system" in
+@@ -439,5 +448,6 @@
+   let default = Term.(ret (const (fun _ -> `Help (`Pager, None)) $ copts_t)) in
+   Cmd.group info ~default [initialize_cmd; record_cmd; help_cmd]
+ 
+-let () = exit (Cmd.eval main_cmd)
++let main () = Cmd.eval main_cmd
++let () = if !Sys.interactive then () else exit (main ())
+ ]}
+diff -ru v1.3.0/doc/index.mld v2.0.0/doc/index.mld
+--- v1.3.0/doc/index.mld	2026-11-14 11:19:16.948141700 +0530
++++ v2.0.0/doc/index.mld	2026-11-14 11:19:19.041051100 +0530
+@@ -1,12 +1,13 @@
+ {0 Cmdliner {%html: <span class="version">%%VERSION%%</span>%}}
+ 
+-[Cmdliner] provides a simple and compositional mechanism
++Cmdliner provides a simple and compositional mechanism
+ to convert command line arguments to OCaml values and pass them to
+ your functions.
+ 
+-The library automatically handles syntax errors, help messages and
+-UNIX man page generation. It supports programs with single or multiple
+-commands (like [git]) and respect most of the
++The library automatically handles command line completion, syntax
++errors, help messages and UNIX man page generation. It supports
++programs with single or multiple commands (like [git]) and respect
++most of the
+ {{:http://www.opengroup.org/onlinepubs/009695399/basedefs/xbd_chap12.html}
+ POSIX} and
+ {{:http://www.gnu.org/software/libc/manual/html_node/Argument-Syntax.html}
+@@ -17,18 +18,29 @@
+ The following manuals are available.
+ 
+ {ul
+-{- The {{!page-tutorial}tutorial} gets you through the steps to write
+-   your first command line interface with Cmdliner.}
+-{- The {{!page-cli}Command line interface manual} describes how command
+-   lines and environment variables are parsed by Cmdliner.}
+-{- {{!page-tool_man}Tool man pages} describes how Cmdliner generates
+-   man pages for your tools and how you can format them.}
+-{- The {{!page-examples}examples page} has a few annoted examples that
+-   show to express the command line interface of a few classic tools with
+-   Cmdliner}}
++{- The {{!page-tutorial}tutorial} makes you write your first command line
++   interface with Cmdliner.}
++{- The {{!page-cookbook}cookbook} has a few off-the-shelf recipes,
++   tips about {{!page-cookbook.tip_src_structure}source code structure},
++   and {{!page-cookbook.blueprints}blueprints} to define your command lines
++   with Cmdliner.}
++{- The {{!page-cli}command line interface manual} describes how command
++   lines and environment variables are parsed by Cmdliner and how command line
++   completion is performed. This can be communicated to the users of your
++   tools.}
++{- The {{!page-tool_man}tool man page} manual describes how
++   Cmdliner generates man pages for your tools and their commands and how
++   you can format them.}
++{- The {{!page-examples}examples page} has examples of a some
++   classic UNIX tools with their command line interface implemented by
++   Cmdliner.}}
+ 
+-{1:api API}
++{1:library Library [cmdliner]}
+ 
++{!modules: Cmdliner}
+ {!modules:
+-Cmdliner
++Cmdliner.Arg
++Cmdliner.Cmd
++Cmdliner.Manpage
++Cmdliner.Term
+ }
+diff -ru v1.3.0/doc/tool_man.mld v2.0.0/doc/tool_man.mld
+--- v1.3.0/doc/tool_man.mld	2026-11-14 11:19:16.949468600 +0530
++++ v2.0.0/doc/tool_man.mld	2026-11-14 11:19:19.042046500 +0530
+@@ -1,11 +1,14 @@
+ {0:tool_man Tool man pages}
+ 
+-{1:manual Manual}
++See also the {{!page-cli.help}section} about man pages in the command
++line interface manual.
++
++{1:manual Man page generation}
+ 
+ Man page sections for a command are printed in the order specified by
+-manual as given to {!Cmdliner.Cmd.val-info}. Unless specified
+-explicitly in the command's manual the following sections are
+-automatically created and populated for you:
++the [man] value given to {!Cmdliner.Cmd.val-info}. Unless
++specified explicitly in the [man] value the following sections
++are automatically created and populated for you:
+ 
+ {ul
+ {- {{!Cmdliner.Manpage.s_name}[NAME]} section.}
+@@ -21,11 +24,10 @@
+    both the [docv] and [doc] string is specified by {!Cmdliner.Arg.val-info}.}
+ {- For optional arguments, see {!Cmdliner.Arg.val-info}.}
+ {- For exit statuses, see {!Cmdliner.Cmd.Exit.val-info}.}
+-{- For environment variables, see
+-   {!Cmdliner.Arg.val-env_var} and {!Cmdliner.Cmd.Env.val-info}.}}
++{- For environment variables, see {!Cmdliner.Cmd.Env.val-info}.}}
+ 
+ If a [docs] section name is mentioned and does not exist in the command's
+-manual, an empty section is created for it, after which the [doc] strings
++[man] value, an empty section is created for it, after which the [doc] strings
+ are inserted, possibly prefixed by boilerplate text (e.g. for
+ {!Cmdliner.Manpage.s_environment} and {!Cmdliner.Manpage.s_exit_status}).
+ 
+@@ -35,7 +37,7 @@
+     is inserted at the right place in the order specified
+     {{!Cmdliner.Manpage.standard_sections}here}, but after a
+     possible non-standard
+-    section explicitly specified by the command's manual since the latter
++    section explicitly specified by the command's [man] value since the latter
+     get the order number of the last previously specified standard section
+     or the order of {!Cmdliner.Manpage.s_synopsis} if there is no such section.}
+ {-  non-standard, it is inserted before the {!Cmdliner.Manpage.s_commands}
+@@ -51,20 +53,21 @@
+ 
+ {1:doclang Documentation markup language}
+ 
+-Manpage {{!Cmdliner.Manpage.block}blocks} and doc strings support the
+-following markup language.
++Manpage {{!Cmdliner.Manpage.block}blocks} and the doc strings of the
++various [info] values support the following markup language.
+ 
+ {ul
+ {- Markup directives [$(i,text)] and [$(b,text)], where [text] is raw
+    text respectively rendered in italics and bold.}
+ {- Outside markup directives, context dependent variables of the form
+-   [$(var)] are substituted by marked up data. For example in a term's
+-   man page [$(tname)] is substituted by the term name in bold.}
+-{- Characters $, (, ) and \ can respectively be escaped by \$, \(, \)
+-   and \\ (in OCaml strings this will be ["\\$"], ["\\("], ["\\)"],
+-   ["\\\\"]). Escaping $ and \ is mandatory everywhere. Escaping ) is
+-   mandatory only in markup directives. Escaping ( is only here for
++   [$(var)] are substituted by marked up data. For example in a command
++   man page [$(cmd)] is substituted by the command's invocation in
++   bold.}
++{- Characters '$', '(', ')' and '\' can respectively be escaped by \$, \(, \)
++   and \\ . In OCaml strings this will be ["\\$"], ["\\("], ["\\)"],
++   ["\\\\"]. Escaping '$' and '\' is mandatory everywhere. Escaping ')' is
++   mandatory only in markup directives. Escaping '(' is only here for
+    your symmetric pleasure. Any other sequence of characters starting
+-   with a \ is an illegal character sequence.}
++   with a '\' is an illegal character sequence.}
+ {- Referring to unknown markup directives or variables will generate
+    errors on standard error during documentation generation.}}
+diff -ru v1.3.0/doc/tutorial.mld v2.0.0/doc/tutorial.mld
+--- v1.3.0/doc/tutorial.mld	2026-11-14 11:19:16.950617000 +0530
++++ v2.0.0/doc/tutorial.mld	2026-11-14 11:19:19.042046500 +0530
+@@ -1,82 +1,117 @@
+ {0:tutorial Tutorial}
+ 
+-{1:started Getting started}
++See also the {{!page-cookbook}cookbook},
++{{!page-cookbook.blueprints}blueprints} and
++{{!page-examples}examples}.
++
++{1:terms Commands and terms}
+ 
+ With [Cmdliner] your tool's [main] function evaluates a command.
+ 
+ A command is a value of type {!Cmdliner.Cmd.t} which gathers a command
+-name and a term of type {!Cmdliner.Term.t}. A term is an expression to
+-be evaluated. The type parameter of the term (and the command)
++name and a term of type {!Cmdliner.Term.t}. A term represents both a
++command line syntax fragment and an expression to be evaluated that
++implements your tool. The type parameter of the term (and the command)
+ indicates the type of the result of the evaluation.
+ 
+ One way to create terms is by lifting regular OCaml values with
+ {!Cmdliner.Term.const}. Terms can be applied to terms evaluating to
+-functional values with {!Cmdliner.Term.($)}.
++functional values with {!Cmdliner.Term.app}.
+ 
+ For example, in a [revolt.ml] file, for the function:
+ 
+-{[
++{@ocaml name=example_revolt1.ml[
+ let revolt () = print_endline "Revolt!"
+ ]}
+ 
+ the term :
+ 
+-{[
++{@ocaml name=example_revolt1.ml[
+ open Cmdliner
+ 
+-let revolt_t = Term.(const revolt $ const ())
++let revolt_term = Term.app (Term.const revolt) (Term.const ())
+ ]}
+ 
+ is a term that evaluates to the result (and effect) of the [revolt]
+-function. This term can be attached to a command:
++function. This term can be associated to a command:
+ 
+-{[
+-let cmd = Cmd.v (Cmd.info "revolt") revolt_t
++{@ocaml name=example_revolt1.ml[
++let cmd_revolt = Cmd.make (Cmd.info "revolt") revolt_term
+ ]}
+ 
+ and evaluated with {!Cmdliner.Cmd.val-eval}:
+-{[
+-let () = exit (Cmd.eval cmd)
++{@ocaml name=example_revolt1.ml[
++let main () = Cmd.eval cmd_revolt
++let () = if !Sys.interactive then () else exit (main ())
+ ]}
+ 
+ This defines a command line tool named ["revolt"] (this name will be
+ used in error reporting and documentation generation), without command
+ line arguments, that just prints ["Revolt!"] on [stdout].
+ 
+-{[
++{@sh[
+ > ocamlfind ocamlopt -linkpkg -package cmdliner -o revolt revolt.ml
+ > ./revolt
+ Revolt!
+ ]}
+ 
++{1:term_syntax Term syntax}
++
++There is a special syntax that uses OCaml's
++{{:https://ocaml.org/manual/5.3/bindingops.html}binding operators} for
++writing terms which is less error prone when the number of arguments
++you want to give to your function grows. In particular it allows you to
++easily lift functions which have labels.
++
++So in fact the program we have just shown above is usually rather
++written this way:
++
++{@ocaml name=example_revolt2.ml[
++let revolt () = print_endline "Revolt!"
++
++open Cmdliner
++open Cmdliner.Term.Syntax
++
++let cmd_revolt =
++  Cmd.make (Cmd.info "revolt") @@
++  let+ () = Term.const () in
++  revolt ()
++
++let main () = Cmd.eval cmd_revolt
++let () = if !Sys.interactive then () else exit (main ())
++]}
++
++{1:args_as_terms Command line arguments as terms}
++
+ The combinators in the {!Cmdliner.Arg} module allow to extract command
+ line arguments as terms. These terms can then be applied to lifted
+-OCaml functions to be evaluated.
+-
+-Terms corresponding to command line argument data that are part of a
+-term evaluation implicitly define a command line syntax.  We show this
+-on an concrete example.
++OCaml functions to be evaluated. A term that uses terms that correspond
++to command line argument implicitely defines a command line syntax
++fragment. We show this on an concrete example.
+ 
+ In a [chorus.ml] file, consider the [chorus] function that prints
+ repeatedly a given message :
+ 
+-{[
+-let chorus count msg = for i = 1 to count do print_endline msg done
++{@ocaml name=example_chorus.ml[
++let chorus ~count msg = for i = 1 to count do print_endline msg done
+ ]}
+ 
+ we want to make it available from the command line with the synopsis:
+ 
+-{[
++{@sh[
+ chorus [-c COUNT | --count=COUNT] [MSG]
+ ]}
+ 
+ where [COUNT] defaults to [10] and [MSG] defaults to ["Revolt!"]. We
+ first define a term corresponding to the [--count] option:
+ 
+-{[
++{@ocaml name=example_chorus.ml[
++open Cmdliner
++open Cmdliner.Term.Syntax
++
+ let count =
+   let doc = "Repeat the message $(docv) times." in
+-  Arg.(value & opt int 10 & info ["c"; "count"] ~docv:"COUNT" ~doc)
++  Arg.(value & opt int 10 & info ["c"; "count"] ~doc ~docv:"COUNT")
+ ]}
+ 
+ This says that [count] is a term that evaluates to the value of an
+@@ -86,14 +121,14 @@
+ 
+ The term for the positional argument [MSG] is:
+ 
+-{[
++{@ocaml name=example_chorus.ml[
+ let msg =
+   let env =
+     let doc = "Overrides the default message to print." in
+     Cmd.Env.info "CHORUS_MSG" ~doc
+   in
+   let doc = "The message to print." in
+-  Arg.(value & pos 0 string "Revolt!" & info [] ~env ~docv:"MSG" ~doc)
++  Arg.(value & pos 0 string "Revolt!" & info [] ~env ~doc ~docv:"MSG")
+ ]}
+ 
+ which says that [msg] is a term whose value is the positional argument
+@@ -102,39 +137,37 @@
+ unspecified on the command line. Here again [doc] and [docv] are used
+ for the man page information.
+ 
+-The term for executing [chorus] with these command line arguments is :
+-
+-{[
+-let chorus_t = Term.(const chorus $ count $ msg)
+-]}
+-
+-We are now ready to define the [main] function of our tool:
+-
+-{[
+-let cmd =
+-  let doc = "print a customizable message repeatedly" in
++We can now define a term and command for invoking the [chorus] function
++using the {{!term_syntax}term syntax} and the obscure but handy
++{{:https://ocaml.org/manual/5.2/bindingops.html#ss%3Aletops-punning}
++let-punning} OCaml notation. This also shows that the
++value {!Cmdliner.Cmd.val-info} can be given more
++information about the term we execute which is notably used to
++to generate the tool's man page.
++
++{@ocaml name=example_chorus.ml[
++let chorus_cmd =
++  let doc = "Print a customizable message repeatedly" in
+   let man = [
+     `S Manpage.s_bugs;
+     `P "Email bug reports to <bugs@example.org>." ]
+   in
+-  let info = Cmd.info "chorus" ~version:"%‌%VERSION%%" ~doc ~man in
+-  Cmd.v info chorus_t
+-
+-let main () = exit (Cmd.eval cmd)
+-let () = main ()
+-]}
+-
+-The [info] value created with {!Cmdliner.Cmd.val-info} gives more
+-information about the term we execute and is used to generate the
+-tool's man page. Since we provided a [~version] string, the tool
+-will automatically respond to the [--version] option by printing this
+-string.
+-
+-A tool using {!Cmdliner.Cmd.val-eval} always responds to the [--help]
+-option by showing the tool's man page generated using the information
+-you provided with {!Cmdliner.Cmd.val-info} and
+-{!Cmdliner.Arg.val-info}.  Here is the output generated by our
+-example:
++  Cmd.make (Cmd.info "chorus" ~version:"%%VERSION%%" ~doc ~man) @@
++  let+ count and+ msg in
++  chorus ~count msg
++
++let main () = Cmd.eval chorus_cmd
++let () = if !Sys.interactive then () else exit (main ())
++]}
++
++Since we provided a [~version] string, the tool will automatically
++respond to the [--version] option by printing this string.
++
++Besides a tool using {!Cmdliner.Cmd.val-eval} always responds to the
++[--help] option by showing the tool's man page
++{{!page-tool_man.manual}generated} using the information you provided
++with {!Cmdliner.Cmd.val-info} and {!Cmdliner.Arg.val-info}. Here is
++the manual generated by our example:
+ 
+ {v
+ > ocamlfind ocamlopt -linkpkg -package cmdliner -o chorus chorus.ml
+@@ -189,15 +222,7 @@
+ by invoking the program with the option [--help=plain] or
+ [--help=groff].
+ 
+-For examples of more complex command line definitions look and run
+-the {{!page-examples}examples}.
+-
+-{1:subcommands Sub commands}
+-
+-[Cmdliner] also provides support for programs like [git] that have sub
+-commands each with their own command line syntax and manual:
+-
+-{[tool [COMMAND]… [OPTION]… ARG…]}
+-
+-These sub commands are defined by grouping them under a parent command
+-via the {!Cmdliner.Cmd.group} function.
++And with this you should master the basics of Cmdliner, for examples
++of more complex command line definitions consult the
++{{!page-examples}examples}. For more tips, off-the-shelf recipes and
++conventions have look at the {{!page-cookbook}cookbook}.
+\ No newline at end of file

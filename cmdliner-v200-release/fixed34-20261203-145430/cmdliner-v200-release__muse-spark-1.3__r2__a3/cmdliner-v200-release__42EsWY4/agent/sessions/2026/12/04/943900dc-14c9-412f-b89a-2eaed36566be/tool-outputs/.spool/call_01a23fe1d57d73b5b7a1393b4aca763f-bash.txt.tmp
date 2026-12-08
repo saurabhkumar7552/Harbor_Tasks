@@ -1,0 +1,150 @@
+diff --git a/src/cmdliner_base.ml b/src/cmdliner_base.ml
+index f1c659c..7544060 100644
+--- a/src/cmdliner_base.ml
++++ b/src/cmdliner_base.ml
+@@ -5,6 +5,12 @@
+ 
+ let strf = Printf.sprintf
+ 
++(* Legacy prefix specification, see the command line interface manual.
++   When [true] command names, long option names and enum values can
++   be specified by an unambiguous prefix. *)
++
++let legacy_prefixes = ref false
++
+ (* Unique ids *)
+ 
+ let uid =
+@@ -80,6 +86,21 @@ let pp_lines ppf s =
+   in
+   loop 0 s
+ 
++let collapse s =
++  (* Collapses ASCII whitespace runs to one space, trims both ends. *)
++  let len = String.length s in
++  let b = Buffer.create len in
++  let rec loop i pending =
++    if i >= len then () else
++    match s.[i] with
++    | ' ' | '\n' | '\r' | '\t' -> loop (i + 1) true
++    | c ->
++        if pending && Buffer.length b > 0 then Buffer.add_char b ' ';
++        Buffer.add_char b c;
++        loop (i + 1) false
++  in
++  loop 0 false; Buffer.contents b
++
+ let pp_tokens ~spaces ppf s = (* collapse white and hint spaces (maybe) *)
+   let is_space = function ' ' | '\n' | '\r' | '\t' -> true | _ -> false in
+   let i_max = String.length s - 1 in
+@@ -120,24 +141,23 @@ let err_multi_def ~kind name doc v v' =
+     kind name (doc v) (doc v')
+ 
+ let err_ambiguous ~kind s ~ambs =
+-  strf "%s %s ambiguous and could be %s" kind (quote s)
+-    (alts_str ~quoted:true ambs)
++  strf "%s $(b,%s) ambiguous and could be %s" kind s (alts_str ambs)
+ 
+ let err_unknown ?(dom = []) ?(hints = []) ~kind v =
+   let hints = match hints, dom with
+-  | [], [] -> "."
+-  | [], dom -> strf ", must be %s." (alts_str ~quoted:true dom)
+-  | hints, _ -> strf ", did you mean %s?" (alts_str ~quoted:true hints)
++  | [], [] -> ""
++  | [], dom -> strf ". Must be %s" (alts_str dom)
++  | hints, _ -> strf ". Did you mean %s?" (alts_str hints)
+   in
+-  strf "unknown %s %s%s" kind (quote v) hints
++  strf "$(r,unknown) %s $(b,%s)%s" kind v hints
+ 
+-let err_no kind s = strf "no %s %s" (quote s) kind
+-let err_not_dir s = strf "%s is not a directory" (quote s)
+-let err_is_dir s = strf "%s is a directory" (quote s)
++let err_no kind s = strf "no %s $(b,%s)" kind s
++let err_not_dir s = strf "$(b,%s) is not a directory" s
++let err_is_dir s = strf "$(b,%s) is a directory" s
+ let err_element kind s exp =
+-  strf "invalid element in %s ('%s'): %s" kind s exp
++  strf "invalid element in %s ($(b,%s)): %s" kind s exp
+ 
+-let err_invalid kind s exp = strf "invalid %s %s, %s" kind (quote s) exp
++let err_invalid kind s exp = strf "invalid %s $(b,%s), %s" kind s exp
+ let err_invalid_val = err_invalid "value"
+ let err_sep_miss sep s =
+   err_invalid_val s (strf "missing a '%c' separator" sep)
+@@ -167,7 +187,7 @@ let some' ?none (parse, print) =
+ let bool =
+   let parse s = try `Ok (bool_of_string s) with
+   | Invalid_argument _ ->
+-      `Error (err_invalid_val s (alts_str ~quoted:true ["true"; "false"]))
++      `Error (err_invalid_val s (alts_str ["true"; "false"]))
+   in
+   parse, Format.pp_print_bool
+ 
+@@ -204,14 +224,22 @@ let string = (fun s -> `Ok s), pp_str
+ let enum sl =
+   if sl = [] then invalid_arg err_empty_list else
+   let t = Cmdliner_trie.of_list sl in
+-  let parse s = match Cmdliner_trie.find t s with
++  let invalid s =
++    let alts = List.rev (List.rev_map (fun (s, _) -> s) sl) in
++    `Error (err_invalid_val s ("expected " ^ (alts_str alts)))
++  in
++  let parse_legacy s = match Cmdliner_trie.find t s with
+   | `Ok _ as r -> r
+   | `Ambiguous ->
+       let ambs = List.sort compare (Cmdliner_trie.ambiguities t s) in
+       `Error (err_ambiguous ~kind:"enum value" s ~ambs)
+-  | `Not_found ->
+-        let alts = List.rev (List.rev_map (fun (s, _) -> s) sl) in
+-        `Error (err_invalid_val s ("expected " ^ (alts_str ~quoted:true alts)))
++  | `Not_found -> invalid s
++  in
++  let parse s =
++    if !legacy_prefixes then parse_legacy s else
++    match (try Some (List.assoc s sl) with Not_found -> None) with
++    | Some v -> `Ok v
++    | None -> invalid s
+   in
+   let print ppf v =
+     let sl_inv = List.rev_map (fun (s,v) -> (v,s)) sl in
+@@ -337,5 +365,5 @@ let env_bool_parse s = match String.lowercase_ascii s with
+ | "" | "false" | "no" | "n" | "0" -> `Ok false
+ | "true" | "yes" | "y" | "1" -> `Ok true
+ | s ->
+-    let alts = alts_str ~quoted:true ["true"; "yes"; "false"; "no" ] in
++    let alts = alts_str ["true"; "yes"; "false"; "no" ] in
+     `Error (err_invalid_val s alts)
+diff --git a/src/cmdliner_cline.ml b/src/cmdliner_cline.ml
+index cc81702..c392882 100644
+--- a/src/cmdliner_cline.ml
++++ b/src/cmdliner_cline.ml
+@@ -87,7 +87,13 @@ let hint_matching_opt optidx s =
+   | true, [] -> [short_opt]
+   | true, l -> if List.mem short_opt l then l else short_opt :: l
+ 
+-let parse_opt_args ~peek_opts optidx cl args =
++let find_opt ~legacy optidx name =
++  if legacy then Cmdliner_trie.find optidx name else
++  match Cmdliner_trie.find_exact optidx name with
++  | Some a -> `Ok a
++  | None -> `Not_found
++
++let parse_opt_args ~peek_opts ~legacy optidx cl args =
+   (* returns an updated [cl] cmdline according to the options found in [args]
+      with the trie index [optidx]. Positional arguments are returned in order
+      in a list. *)
+@@ -97,13 +103,17 @@ let parse_opt_args ~peek_opts optidx cl args =
+   | s :: args ->
+       if not (is_opt s) then loop errs (k + 1) cl (s :: pargs) args else
+       let name, value = parse_opt_arg s in
+-      match Cmdliner_trie.find optidx name with
++      match find_opt ~legacy optidx name with
+       | `Ok a ->
+           let value, args = match value, Cmdliner_info.Arg.opt_kind a with
+           | Some v, Cmdliner_info.Arg.Flag when is_short_opt name ->
+               None, ("-" ^ v) :: args
+           | Some _, _ -> value, args
+           | None, Cmdliner_info.Arg.Flag -> value, args
++          | None, _ when name = "--help" ->
++              (* The --help option never takes a separate argument, only

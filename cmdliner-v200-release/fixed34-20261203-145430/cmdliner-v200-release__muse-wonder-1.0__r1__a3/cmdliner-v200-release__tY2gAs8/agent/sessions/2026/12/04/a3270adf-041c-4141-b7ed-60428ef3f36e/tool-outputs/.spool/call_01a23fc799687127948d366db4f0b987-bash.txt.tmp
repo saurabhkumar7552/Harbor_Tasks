@@ -1,0 +1,86 @@
+(*---------------------------------------------------------------------------
+   Copyright (c) 2011 The cmdliner programmers. All rights reserved.
+   SPDX-License-Identifier: ISC
+  ---------------------------------------------------------------------------*)
+
+(** Command line arguments as terms. *)
+
+module Completion : sig
+  type 'a directive =
+    | Value of 'a * string
+    | String of string * string
+    | Files
+    | Dirs
+    | Restart
+    | Message of string
+    | Raw of string
+
+  type ('ctx, 'a) func =
+    'ctx option -> token:string -> ('a directive list, string) result
+
+  type 'a complete =
+    | Complete : 'ctx Cmdliner_term.t option * ('ctx, 'a) func -> 'a complete
+
+  type 'a t
+
+  val value : ?doc:string -> 'a -> 'a directive
+  val string : ?doc:string -> string -> 'a directive
+  val files : 'a directive
+  val dirs : 'a directive
+  val restart : 'a directive
+  val message : string -> 'a directive
+  val raw : string -> 'a directive
+  val make : ?context:'ctx Cmdliner_term.t -> ('ctx, 'a) func -> 'a t
+  val complete : 'a t -> 'a complete
+  val complete_files : 'a t
+  val complete_dirs : 'a t
+  val complete_paths : 'a t
+  val complete_restart : 'a t
+end
+
+module Conv : sig
+  type 'a parser = string -> ('a, string) result
+  type 'a fmt = Format.formatter -> 'a -> unit
+  type 'a t
+  val make :
+    ?completion:'a Completion.t -> docv:string -> parser:'a parser ->
+    pp:'a fmt -> unit -> 'a t
+  val of_conv :
+    ?completion:'a Completion.t -> ?docv:string -> ?parser:'a parser ->
+    ?pp:'a fmt -> 'a t -> 'a t
+  val docv : 'a t -> string
+  val parser : 'a t -> 'a parser
+  val pp : 'a t -> 'a fmt
+  val completion : 'a t -> 'a Completion.t
+end
+
+type 'a conv = 'a Conv.t
+type 'a printer = 'a Conv.fmt
+
+val conv' : ?docv:string -> 'a Conv.parser * 'a Conv.fmt -> 'a conv
+  type ('ctx, 'a) func =
+    'ctx option -> token:string -> ('a directive list, string) result
+
+  type 'a complete =
+    | Complete : 'ctx Cmdliner_term.t option * ('ctx, 'a) func -> 'a complete
+
+  type 'a t = unit -> 'a complete
+
+  let value ?(doc = "") v = Value (v, doc)
+  let string ?(doc = "") s = String (s, doc)
+  let files = Files
+  let dirs = Dirs
+  let restart = Restart
+  let message s = Message s
+  let raw s = Raw s
+
+  let make ?context func () = Complete (context, func)
+  let complete c = c ()
+  let complete_files = make (fun _ ~token:_ -> Ok [Files])
+  let complete_dirs = make (fun _ ~token:_ -> Ok [Dirs])
+  let complete_paths = make (fun _ ~token:_ -> Ok [Files; Dirs])
+  let complete_restart = make (fun _ ~token:_ -> Ok [Restart])
+end
+
+let map_completion : type a b. (a -> b) -> a Completion.t -> b Completion.t =
+  fun f c ->
